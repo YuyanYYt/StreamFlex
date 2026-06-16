@@ -180,7 +180,7 @@ const filters = reactive({
 })
 const selectedVideoSnapshot = ref(null)
 
-const selectedMediaId = computed(() => route.query.mediaId?.toString() || '')
+const selectedMediaId = computed(() => route.params.mediaId?.toString() || '')
 
 const videoCards = computed(() => {
   const cards = new Map()
@@ -270,9 +270,8 @@ function loadSelectedComments() {
 function openMedia(video) {
   selectedVideoSnapshot.value = video
   router.replace({
-    path: '/Flex/admin',
-    query: {
-      tab: 'comments',
+    name: 'admin-comments',
+    params: {
       mediaId: video.id
     }
   })
@@ -281,10 +280,7 @@ function openMedia(video) {
 function backToCards() {
   selectedVideoSnapshot.value = null
   router.replace({
-    path: '/Flex/admin',
-    query: {
-      tab: 'comments'
-    }
+    name: 'admin-comments'
   })
 }
 

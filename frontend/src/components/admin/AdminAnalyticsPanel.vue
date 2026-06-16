@@ -105,7 +105,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AdminTrendChart from '@/components/admin/AdminTrendChart.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
@@ -149,17 +149,22 @@ onMounted(async () => {
     })
     mediaOptions.value = mediaPage.items
 
-    const mediaId = route.query.mediaId?.toString() || availableMedia.value[0]?.id || ''
-    if (mediaId) {
-      selectedMediaId.value = mediaId
-      await fetchAnalytics(mediaId)
-    }
+    await syncAnalyticsFromRoute({ preferFirst: true })
   } catch (error) {
     toastStore.error('分析数据加载失败')
   } finally {
     loadingSelection.value = false
   }
 })
+
+watch(
+  () => route.params.mediaId,
+  () => {
+    if (!loadingSelection.value) {
+      syncAnalyticsFromRoute()
+    }
+  }
+)
 
 async function refreshAll() {
   loadingSelection.value = true
@@ -184,7 +189,7 @@ async function refreshAll() {
 async function handleSelect() {
   if (!selectedMediaId.value) {
     adminStore.clearMediaAnalytics()
-    router.replace({ path: '/Flex/admin', query: { tab: 'analytics' } })
+    router.replace({ name: 'admin-analytics' })
     return
   }
 
@@ -194,10 +199,29 @@ async function handleSelect() {
 async function fetchAnalytics(mediaId) {
   try {
     await adminStore.fetchMediaAnalytics(mediaId)
-    router.replace({ path: '/Flex/admin', query: { tab: 'analytics', mediaId } })
+    if (route.params.mediaId?.toString() !== mediaId) {
+      router.replace({ name: 'admin-analytics', params: { mediaId } })
+    }
   } catch (error) {
     toastStore.error(error.message || '单视频分析加载失败')
   }
+}
+
+async function syncAnalyticsFromRoute({ preferFirst = false } = {}) {
+  const mediaId = route.params.mediaId?.toString() || (preferFirst ? availableMedia.value[0]?.id : '') || ''
+
+  if (!mediaId) {
+    selectedMediaId.value = ''
+    adminStore.clearMediaAnalytics()
+    return
+  }
+
+  if (selectedMediaId.value === mediaId && adminStore.mediaAnalytics) {
+    return
+  }
+
+  selectedMediaId.value = mediaId
+  await fetchAnalytics(mediaId)
 }
 
 function typeLabel(value) {

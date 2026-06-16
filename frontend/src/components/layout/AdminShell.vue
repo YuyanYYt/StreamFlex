@@ -2,7 +2,7 @@
   <div class="admin-shell">
     <aside class="admin-shell__sidebar">
       <div class="admin-shell__brand">
-        <RouterLink to="/Flex/admin" class="brand-link brand-link--light">
+        <RouterLink :to="{ name: 'admin-dashboard' }" class="brand-link brand-link--light">
           <span class="brand-link__icon">
             <i class="fa-solid fa-play"></i>
           </span>
@@ -15,7 +15,7 @@
         <RouterLink
           v-for="item in navItems"
           :key="item.value"
-          :to="tabLink(item.value)"
+          :to="{ name: item.routeName }"
           class="admin-shell__nav-link"
           :class="{ 'admin-shell__nav-link--active': activeTab === item.value }"
         >
@@ -66,22 +66,16 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const navItems = [
-  { value: 'dashboard', label: '仪表盘', note: '查看核心指标和站内趋势。', icon: 'fa-solid fa-chart-line' },
-  { value: 'media', label: '视频库', note: '维护视频资料、状态与排序。', icon: 'fa-solid fa-film' },
-  { value: 'uploads', label: '上传中心', note: '上传封面和视频并创建草稿。', icon: 'fa-solid fa-cloud-arrow-up' },
-  { value: 'analytics', label: '数据分析', note: '查看播放、完播和互动表现。', icon: 'fa-solid fa-wave-square' },
-  { value: 'users', label: '用户管理', note: '管理会员、停用状态和活跃用户。', icon: 'fa-solid fa-users' },
-  { value: 'comments', label: '评论管理', note: '审核评论并处理异常内容。', icon: 'fa-regular fa-comments' }
+  { value: 'dashboard', routeName: 'admin-dashboard', label: '仪表盘', note: '查看核心指标和站内趋势。', icon: 'fa-solid fa-chart-line' },
+  { value: 'media', routeName: 'admin-media', label: '视频库', note: '维护视频资料、状态与排序。', icon: 'fa-solid fa-film' },
+  { value: 'uploads', routeName: 'admin-uploads', label: '上传中心', note: '上传封面和视频并创建草稿。', icon: 'fa-solid fa-cloud-arrow-up' },
+  { value: 'analytics', routeName: 'admin-analytics', label: '数据分析', note: '查看播放、完播和互动表现。', icon: 'fa-solid fa-wave-square' },
+  { value: 'users', routeName: 'admin-users', label: '用户管理', note: '管理会员、停用状态和活跃用户。', icon: 'fa-solid fa-users' },
+  { value: 'comments', routeName: 'admin-comments', label: '评论管理', note: '审核评论并处理异常内容。', icon: 'fa-regular fa-comments' }
 ]
 
-const activeTab = computed(() => route.query.tab?.toString() || 'dashboard')
+const activeTab = computed(() => route.meta.adminSection || 'dashboard')
 const activeNav = computed(() => navItems.find((item) => item.value === activeTab.value))
-
-function tabLink(tab) {
-  return tab === 'dashboard'
-    ? { path: '/Flex/admin' }
-    : { path: '/Flex/admin', query: { tab } }
-}
 
 function logout() {
   authStore.logout()

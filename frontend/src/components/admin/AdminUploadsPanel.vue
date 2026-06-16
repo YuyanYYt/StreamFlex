@@ -214,7 +214,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { useAdminStore } from '@/stores/admin'
@@ -238,18 +238,17 @@ const posterUploadInfo = ref(null)
 const videoUploadInfo = ref(null)
 const form = reactive(createEmptyForm())
 
-onMounted(() => {
-  loadReferenceLists().then(() => {
-    const targetId = route.query.mediaId?.toString()
-    if (!targetId) {
-      return
-    }
-    const target = draftItems.value.find((item) => item.id === targetId)
-    if (target) {
-      loadItem(target)
-    }
-  })
+onMounted(async () => {
+  await loadReferenceLists()
+  await syncSelectionFromRoute()
 })
+
+watch(
+  () => route.params.mediaId,
+  async () => {
+    await syncSelectionFromRoute()
+  }
+)
 
 function createEmptyForm() {
   const now = new Date()
@@ -299,14 +298,46 @@ function createNew() {
 }
 
 function resetForm() {
+  clearForm()
+  router.replace({ name: 'admin-uploads' })
+}
+
+function clearForm() {
   editingId.value = ''
   posterUploadInfo.value = null
   videoUploadInfo.value = null
   Object.assign(form, createEmptyForm())
-  router.replace({ path: '/Flex/admin', query: { tab: 'uploads' } })
 }
 
-function loadItem(item) {
+async function syncSelectionFromRoute() {
+  const targetId = route.params.mediaId?.toString()
+
+  if (!targetId) {
+    if (editingId.value) {
+      clearForm()
+    }
+    return
+  }
+
+  if (editingId.value === targetId) {
+    return
+  }
+
+  let target = draftItems.value.find((item) => item.id === targetId)
+  if (!target) {
+    try {
+      target = await adminStore.findMediaById(targetId)
+    } catch (error) {
+      toastStore.error('目标草稿读取失败')
+    }
+  }
+
+  if (target) {
+    applyUploadItemToForm(target)
+  }
+}
+
+function applyUploadItemToForm(item) {
   editingId.value = item.id
   Object.assign(form, {
     type: item.type,
@@ -331,7 +362,11 @@ function loadItem(item) {
     creatorName: item.creatorName || '',
     creatorFollowers: item.creatorFollowers || ''
   })
-  router.replace({ path: '/Flex/admin', query: { tab: 'uploads', mediaId: item.id } })
+}
+
+function loadItem(item) {
+  applyUploadItemToForm(item)
+  router.replace({ name: 'admin-uploads', params: { mediaId: item.id } })
 }
 
 async function saveMedia() {
@@ -369,7 +404,7 @@ async function saveMedia() {
     editingId.value = saved.id
     toastStore.success(isEditing ? '上传内容已保存' : '新内容已创建')
     await Promise.allSettled([loadReferenceLists(), adminStore.fetchDashboard()])
-    router.replace({ path: '/Flex/admin', query: { tab: 'uploads', mediaId: saved.id } })
+    router.replace({ name: 'admin-uploads', params: { mediaId: saved.id } })
   } catch (error) {
     toastStore.error(error.message || '保存内容失败')
   }

@@ -264,7 +264,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { useAdminStore } from '@/stores/admin'
@@ -289,14 +289,43 @@ const form = reactive(createEmptyForm())
 
 onMounted(async () => {
   await loadMedia()
-  const targetId = route.query.mediaId?.toString()
-  if (targetId) {
-    const target = adminStore.mediaPage.items.find((item) => item.id === targetId)
-    if (target) {
-      editMedia(target)
+  await syncSelectionFromRoute()
+})
+
+watch(
+  () => route.params.mediaId,
+  async () => {
+    await syncSelectionFromRoute()
+  }
+)
+
+async function syncSelectionFromRoute() {
+  const targetId = route.params.mediaId?.toString()
+
+  if (!targetId) {
+    if (editingId.value) {
+      clearForm()
+    }
+    return
+  }
+
+  if (editingId.value === targetId) {
+    return
+  }
+
+  let target = adminStore.mediaPage.items.find((item) => item.id === targetId)
+  if (!target) {
+    try {
+      target = await adminStore.findMediaById(targetId)
+    } catch (error) {
+      toastStore.error('目标视频读取失败')
     }
   }
-})
+
+  if (target) {
+    applyMediaToForm(target)
+  }
+}
 
 function createEmptyForm() {
   const now = new Date()
@@ -364,11 +393,16 @@ function changePage(step) {
 }
 
 function resetForm() {
+  clearForm()
+  router.replace({ name: 'admin-media' })
+}
+
+function clearForm() {
   editingId.value = ''
   Object.assign(form, createEmptyForm())
 }
 
-function editMedia(item) {
+function applyMediaToForm(item) {
   editingId.value = item.id
   Object.assign(form, {
     type: item.type,
@@ -395,17 +429,22 @@ function editMedia(item) {
   })
 }
 
+function editMedia(item) {
+  applyMediaToForm(item)
+  router.replace({ name: 'admin-media', params: { mediaId: item.id } })
+}
+
 function goUploads(mediaId = '') {
-  router.push({
-    path: '/Flex/admin',
-    query: mediaId ? { tab: 'uploads', mediaId } : { tab: 'uploads' }
-  })
+  router.push(mediaId
+    ? { name: 'admin-uploads', params: { mediaId } }
+    : { name: 'admin-uploads' }
+  )
 }
 
 function goAnalytics(mediaId) {
   router.push({
-    path: '/Flex/admin',
-    query: { tab: 'analytics', mediaId }
+    name: 'admin-analytics',
+    params: { mediaId }
   })
 }
 

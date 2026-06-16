@@ -75,6 +75,31 @@ export const useAdminStore = defineStore('admin', {
         this.mediaLoading = false
       }
     },
+    async findMediaById(mediaId, params = {}) {
+      const pageSize = 50
+      let page = 1
+      let hasMore = true
+
+      while (hasMore) {
+        const { data } = await http.get('/admin/media', {
+          params: {
+            sort: 'updated',
+            ...params,
+            page,
+            pageSize
+          }
+        })
+        const match = data.items.find((item) => item.id === mediaId)
+        if (match) {
+          return match
+        }
+
+        hasMore = data.hasMore
+        page += 1
+      }
+
+      return null
+    },
     async fetchMediaAnalytics(mediaId) {
       this.mediaAnalyticsLoading = true
       try {
