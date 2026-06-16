@@ -108,7 +108,7 @@
         </p>
 
         <p v-if="mode === 'register'" class="auth-card__demo-tip">
-          注册后会自动登录；当前版本使用内存数据，重启后会重置新注册账号。
+          注册后会自动进入你的专属观影空间。
         </p>
       </footer>
     </div>

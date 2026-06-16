@@ -178,13 +178,14 @@ public class AdminService {
         return toAdminUserView(userService.updateDisabledStatus(userId, disabled));
     }
 
-    public AdminCommentPageResponse listComments(String keyword, String status, int page, int pageSize) {
+    public AdminCommentPageResponse listComments(String keyword, String status, String mediaId, int page, int pageSize) {
         int normalizedPage = normalizePage(page);
-        int normalizedPageSize = normalizePageSize(pageSize, 12, 60);
+        int normalizedPageSize = normalizePageSize(pageSize, 12, 200);
         CommentStatus requestedStatus = parseOptionalCommentStatus(status);
 
         List<AdminCommentView> filtered = contentService.listAllComments().stream()
             .filter(comment -> requestedStatus == null || comment.status() == requestedStatus)
+            .filter(comment -> !StringUtils.hasText(mediaId) || comment.mediaId().equals(mediaId))
             .map(this::toAdminCommentView)
             .filter(comment -> matchesCommentKeyword(comment, keyword))
             .toList();
@@ -262,13 +263,17 @@ public class AdminService {
     }
 
     private AdminCommentView toAdminCommentView(CommentItem commentItem) {
-        String mediaTitle = contentService.findMedia(commentItem.mediaId())
-            .map(MediaItem::title)
-            .orElse("内容已删除");
+        MediaItem mediaItem = contentService.findMedia(commentItem.mediaId()).orElse(null);
+        String mediaTitle = mediaItem == null ? "内容已删除" : mediaItem.title();
         return new AdminCommentView(
             commentItem.id(),
             commentItem.mediaId(),
             mediaTitle,
+            mediaItem == null ? "" : mediaItem.type(),
+            mediaItem == null ? 0 : mediaItem.year(),
+            mediaItem == null ? "" : mediaItem.region(),
+            mediaItem == null ? "" : mediaItem.quality(),
+            mediaItem == null ? "" : mediaItem.posterUrl(),
             commentItem.userId(),
             commentItem.nickname(),
             commentItem.content(),

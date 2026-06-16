@@ -32,8 +32,8 @@
         <p class="eyebrow">{{ detail.media.year }} · {{ detail.media.region }} · {{ detail.media.quality }}</p>
         <h1>{{ detail.media.title }}</h1>
         <p class="watch-panel__description">{{ detail.media.description }}</p>
-        <div class="tag-row">
-          <span v-for="tag in detail.media.tags" :key="tag" class="tag-chip">#{{ tag }}</span>
+        <div class="tag-row tag-row--light">
+          <span v-for="tag in detail.media.tags" :key="tag" class="tag-chip tag-chip--light">#{{ tag }}</span>
         </div>
       </div>
 
@@ -51,7 +51,7 @@
         <div class="watch-metric">
           <span>播放量</span>
           <strong>{{ detail.media.viewCount }}</strong>
-          <small>后台可实时查看增长</small>
+          <small>热度持续上升</small>
         </div>
         <button class="ghost-button" type="button" @click="$emit('toggle-favorite')">
           <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>

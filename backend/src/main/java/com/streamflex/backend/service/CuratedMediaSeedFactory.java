@@ -20,7 +20,39 @@ public final class CuratedMediaSeedFactory {
         "/images/poster-nightwatch.svg",
         "/images/poster-wild.svg",
         "/images/poster-darkweb.svg",
-        "/images/poster-earth.svg"
+        "/images/poster-earth.svg",
+        "/images/poster-neon-rain.svg",
+        "/images/poster-silent-forest.svg",
+        "/images/poster-golden-desert.svg",
+        "/images/poster-velvet-stage.svg",
+        "/images/poster-arctic-signal.svg",
+        "/images/poster-harbor-lights.svg"
+    );
+
+    private static final List<String> MOVIE_TITLES = List.of(
+        "雨夜霓虹", "沉默森林", "沙海遗城", "午夜舞台", "极地信号",
+        "港湾灯火", "逆光航线", "白塔回声", "云端猎手", "雾港来信"
+    );
+
+    private static final List<String> SERIES_TITLES = List.of(
+        "长夜档案", "群岛纪事", "边境回声", "蓝湾谜案", "山海旅人",
+        "城市慢镜", "银河邮差", "雨林季风", "旧街剧场", "星河饭店"
+    );
+
+    private static final List<String> MOVIE_DESCRIPTIONS = List.of(
+        "一场突如其来的城市停电，让两名陌生人在雨夜追踪同一卷失踪影像。",
+        "调查员进入多年无人踏足的森林保护区，却发现每个坐标都指向同一段往事。",
+        "沙漠深处的古城遗址重见天日，考古队必须在风暴抵达前解开石门密码。",
+        "退役舞者回到老剧院排练谢幕演出，却在灯光亮起时看见消失多年的搭档。",
+        "极地科考站收到无法解释的重复信号，值守小队被迫穿越暴雪寻找源头。"
+    );
+
+    private static final List<String> SERIES_DESCRIPTIONS = List.of(
+        "每一集都从一份尘封档案开始，串起城市夜色下互相牵连的人物命运。",
+        "群岛上的居民、旅人和救援队在台风季相遇，所有秘密都被潮汐带回岸边。",
+        "边境小镇的电台只在午夜播出，主持人收到的来信逐步揭开失踪案真相。",
+        "蓝湾警署重启旧案专组，年轻探员和退休法医在细节里找到新的突破口。",
+        "纪录式镜头跟随五位旅人穿过山海之间，记录亲情、选择与重新出发。"
     );
 
     private static final List<List<String>> MOVIE_GENRES = List.of(
@@ -80,13 +112,14 @@ public final class CuratedMediaSeedFactory {
         boolean vipOnly = index % 6 == 0;
         String badge = vipOnly ? "VIP 抢先" : BADGES.get(index % (BADGES.size() - 1));
         List<String> genres = MOVIE_GENRES.get(index % MOVIE_GENRES.size());
-        String title = "精选电影 " + String.format("%02d", index + 1);
+        String title = MOVIE_TITLES.get(index % MOVIE_TITLES.size());
+        String subtitle = List.of("雨幕特别篇", "导演珍藏版", "高分口碑片", "影院级修复", "本周热播").get(index % 5);
 
         return new MediaItem(
             "movie-extra-" + String.format("%02d", index + 1),
             "movie",
             title,
-            "特别剪辑 " + ((index % 5) + 1),
+            subtitle,
             genres,
             releaseDate.getYear(),
             REGIONS.get(index % REGIONS.size()),
@@ -96,8 +129,8 @@ public final class CuratedMediaSeedFactory {
             vipOnly,
             POSTERS.get(index % POSTERS.size()),
             "/media/streamflex-demo.mp4",
-            title + " 的演示简介，用于后台和片库联调测试。",
-            List.of("标签-" + (index % 4), genres.get(0), badge),
+            MOVIE_DESCRIPTIONS.get(index % MOVIE_DESCRIPTIONS.size()),
+            List.of(genres.get(0), REGIONS.get(index % REGIONS.size()), badge),
             82.0 + (index % 15),
             220_000L + index * 18_500L,
             publishedAt.toString(),
@@ -126,13 +159,14 @@ public final class CuratedMediaSeedFactory {
         boolean vipOnly = index % 5 == 0;
         String badge = vipOnly ? "会员连更" : List.of("口碑剧集", "本周上新", "追更推荐", "主编严选").get(index % 4);
         List<String> genres = SERIES_GENRES.get(index % SERIES_GENRES.size());
-        String title = "精选剧集 " + String.format("%02d", index + 1);
+        String title = SERIES_TITLES.get(index % SERIES_TITLES.size());
+        String subtitle = "第 " + ((index % 3) + 1) + " 季";
 
         return new MediaItem(
             "series-extra-" + String.format("%02d", index + 1),
             "series",
             title,
-            "第 " + ((index % 3) + 1) + " 季",
+            subtitle,
             genres,
             releaseDate.getYear(),
             REGIONS.get((index + 2) % REGIONS.size()),
@@ -142,8 +176,8 @@ public final class CuratedMediaSeedFactory {
             vipOnly,
             POSTERS.get((index + 3) % POSTERS.size()),
             "/media/streamflex-demo.mp4",
-            title + " 的演示简介，用于后台和片库联调测试。",
-            List.of("剧情线-" + (index % 5), genres.get(0), badge),
+            SERIES_DESCRIPTIONS.get(index % SERIES_DESCRIPTIONS.size()),
+            List.of(genres.get(0), REGIONS.get((index + 2) % REGIONS.size()), badge),
             84.0 + (index % 14),
             180_000L + index * 16_800L,
             publishedAt.toString(),

@@ -15,7 +15,7 @@
         <span class="admin-access__badge">后台独立入口</span>
         <h1>管理员工作台</h1>
         <p>
-          这里是专门给内容运营和审核使用的入口，不再和普通用户共用登录卡片与页面结构。
+          这里汇集内容发布、数据分析和评论审核，让运营工作更集中。
         </p>
 
         <div class="admin-access__highlights">
@@ -78,7 +78,7 @@
         </form>
 
         <div class="admin-access__footer">
-          <p>演示账号：admin@streamflex.dev / StreamFlexAdmin123!</p>
+          <p>请使用管理员账号进入运营工作台。</p>
           <div class="admin-access__links">
             <RouterLink to="/Flex/login">普通用户登录</RouterLink>
             <RouterLink to="/Flex">返回前台</RouterLink>

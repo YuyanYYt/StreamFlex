@@ -105,7 +105,7 @@
 
       <div v-if="!adminStore.usersPage.items.length" class="empty-state empty-state--compact">
         <h3>没有匹配的用户</h3>
-        <p>可以换个筛选条件再试试，或者先从前台注册一些演示账号。</p>
+        <p>可以换个筛选条件再试试。</p>
       </div>
 
       <div class="admin-pagination">

@@ -63,6 +63,7 @@ defineEmits(['select', 'logout'])
 
 const items = [
   { value: 'overview', label: '账号总览', icon: 'fa-regular fa-id-card' },
+  { value: 'edit', label: '编辑资料', icon: 'fa-regular fa-pen-to-square' },
   { value: 'favorites', label: '我的收藏', icon: 'fa-regular fa-bookmark' }
 ]
 

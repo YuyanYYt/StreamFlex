@@ -11,8 +11,8 @@
         >
           <header class="floating-ai__panel-header">
             <div>
-              <p class="floating-ai__eyebrow">Global AI Assistant</p>
-              <h2>随时聊一聊</h2>
+              <p class="floating-ai__eyebrow">StreamFlex 助手</p>
+              <h2>帮你找片</h2>
             </div>
             <button
               class="floating-ai__close"

@@ -12,6 +12,10 @@
         v-if="activeTab === 'overview'"
         :profile="profileStore.profile"
         :history="profileStore.history"
+      />
+      <ProfileEditPanel
+        v-else-if="activeTab === 'edit'"
+        :profile="profileStore.profile"
         :saving="profileStore.savingProfile"
         :error="profileStore.saveError"
         @save="saveProfile"
@@ -25,6 +29,7 @@
 <script setup>
 import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ProfileEditPanel from '@/components/profile/ProfileEditPanel.vue'
 import FavoritesPanel from '@/components/profile/FavoritesPanel.vue'
 import ProfileOverviewPanel from '@/components/profile/ProfileOverviewPanel.vue'
 import ProfileSidebar from '@/components/profile/ProfileSidebar.vue'
@@ -35,7 +40,15 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const profileStore = useProfileStore()
-const activeTab = computed(() => (route.query.tab === 'favorites' ? 'favorites' : 'overview'))
+const activeTab = computed(() => {
+  if (route.query.tab === 'favorites') {
+    return 'favorites'
+  }
+  if (route.query.tab === 'edit') {
+    return 'edit'
+  }
+  return 'overview'
+})
 
 onMounted(async () => {
   await profileStore.fetchProfile()
@@ -57,13 +70,14 @@ watch(
 function setTab(tab) {
   router.push({
     path: '/Flex/profile',
-    query: tab === 'favorites' ? { tab } : {}
+    query: tab === 'overview' ? {} : { tab }
   })
 }
 
 async function saveProfile(payload) {
   try {
     await profileStore.updateProfile(payload)
+    router.push('/Flex/profile')
   } catch (error) {
     // The form already displays a readable error message.
   }

@@ -146,12 +146,13 @@ public class AdminController {
     public AdminCommentPageResponse listComments(
         @RequestParam(required = false) String keyword,
         @RequestParam(required = false) String status,
+        @RequestParam(required = false) String mediaId,
         @RequestParam(defaultValue = "1") int page,
         @RequestParam(defaultValue = "12") int pageSize,
         Authentication authentication
     ) {
         requireAdmin(authentication);
-        return adminService.listComments(keyword, status, page, pageSize);
+        return adminService.listComments(keyword, status, mediaId, page, pageSize);
     }
 
     @PutMapping("/comments/{commentId}/status")
