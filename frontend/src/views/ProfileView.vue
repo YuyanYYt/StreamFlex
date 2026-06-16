@@ -33,6 +33,12 @@ import ProfileEditPanel from '@/components/profile/ProfileEditPanel.vue'
 import FavoritesPanel from '@/components/profile/FavoritesPanel.vue'
 import ProfileOverviewPanel from '@/components/profile/ProfileOverviewPanel.vue'
 import ProfileSidebar from '@/components/profile/ProfileSidebar.vue'
+import {
+  REALTIME_EVENTS,
+  debounceRefresh,
+  matchesUser,
+  useRealtimeRefresh
+} from '@/composables/useRealtimeRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
 
@@ -53,6 +59,26 @@ const activeTab = computed(() => {
 onMounted(async () => {
   await profileStore.fetchProfile()
   await Promise.all([profileStore.fetchFavorites(), profileStore.fetchHistory()])
+})
+
+const refreshProfile = debounceRefresh(() => {
+  profileStore.fetchProfile().catch(() => {})
+  if (activeTab.value === 'favorites') {
+    profileStore.fetchFavorites().catch(() => {})
+  }
+  if (activeTab.value === 'overview') {
+    profileStore.fetchHistory().catch(() => {})
+  }
+})
+
+useRealtimeRefresh((event) => {
+  if (!matchesUser(event, authStore.user?.id)) {
+    return
+  }
+
+  if ([REALTIME_EVENTS.USER_CHANGED, REALTIME_EVENTS.FAVORITES_CHANGED, REALTIME_EVENTS.HISTORY_CHANGED].includes(event.type)) {
+    refreshProfile()
+  }
 })
 
 watch(

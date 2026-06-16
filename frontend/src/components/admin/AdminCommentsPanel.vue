@@ -165,6 +165,12 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import {
+  REALTIME_EVENTS,
+  debounceRefresh,
+  matchesMedia,
+  useRealtimeRefresh
+} from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 import { useToastStore } from '@/stores/toast'
 
@@ -238,6 +244,18 @@ onMounted(() => {
 watch(selectedMediaId, () => {
   filters.page = 1
   loadCurrentView()
+})
+
+const refreshCommentsView = debounceRefresh(() => {
+  Promise.allSettled([loadCurrentView(), adminStore.fetchDashboard()])
+})
+
+useRealtimeRefresh((event) => {
+  if (event.type === REALTIME_EVENTS.COMMENTS_CHANGED || event.type === REALTIME_EVENTS.MEDIA_CHANGED) {
+    if (!selectedMediaId.value || matchesMedia(event, selectedMediaId.value)) {
+      refreshCommentsView()
+    }
+  }
 })
 
 function loadCurrentView() {

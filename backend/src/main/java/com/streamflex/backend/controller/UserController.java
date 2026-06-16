@@ -13,6 +13,7 @@ import com.streamflex.backend.model.UserAccount;
 import com.streamflex.backend.model.WatchHistoryItem;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.ContentService;
+import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import com.streamflex.backend.service.ViewMapper;
 import jakarta.validation.Valid;
@@ -35,11 +36,18 @@ public class UserController {
     private final UserService userService;
     private final ContentService contentService;
     private final ViewMapper viewMapper;
+    private final RealtimeEventService realtimeEventService;
 
-    public UserController(UserService userService, ContentService contentService, ViewMapper viewMapper) {
+    public UserController(
+        UserService userService,
+        ContentService contentService,
+        ViewMapper viewMapper,
+        RealtimeEventService realtimeEventService
+    ) {
         this.userService = userService;
         this.contentService = contentService;
         this.viewMapper = viewMapper;
+        this.realtimeEventService = realtimeEventService;
     }
 
     @GetMapping("/profile")
@@ -58,6 +66,7 @@ public class UserController {
     @PutMapping("/profile")
     public UserView updateProfile(@Valid @RequestBody UpdateProfileRequest request, Authentication authentication) {
         UserAccount updatedUser = userService.updateProfile(currentUser(authentication).getId(), request);
+        realtimeEventService.publishUserChanged("profile-updated", updatedUser.getId());
         return viewMapper.toUserView(updatedUser);
     }
 
@@ -71,6 +80,8 @@ public class UserController {
         UserAccount user = currentUser(authentication);
         contentService.requirePublicMedia(mediaId);
         user.addFavorite(mediaId);
+        realtimeEventService.publishFavoritesChanged("added", user.getId(), mediaId);
+        realtimeEventService.publishMediaMetricsChanged(mediaId);
         return new ToggleFavoriteResponse(true, mediaId);
     }
 
@@ -78,6 +89,8 @@ public class UserController {
     public ToggleFavoriteResponse removeFavorite(@PathVariable String mediaId, Authentication authentication) {
         UserAccount user = currentUser(authentication);
         user.removeFavorite(mediaId);
+        realtimeEventService.publishFavoritesChanged("removed", user.getId(), mediaId);
+        realtimeEventService.publishMediaMetricsChanged(mediaId);
         return new ToggleFavoriteResponse(false, mediaId);
     }
 
@@ -91,6 +104,7 @@ public class UserController {
         UserAccount user = currentUser(authentication);
         contentService.requirePublicMedia(request.mediaId());
         user.updateHistory(request.mediaId(), request.progressSeconds(), request.durationSeconds());
+        realtimeEventService.publishHistoryChanged("saved", user.getId(), request.mediaId());
         return new ActionResponse("观看进度已保存");
     }
 
@@ -98,6 +112,7 @@ public class UserController {
     public ActionResponse removeHistory(@PathVariable String mediaId, Authentication authentication) {
         UserAccount user = currentUser(authentication);
         user.removeHistory(mediaId);
+        realtimeEventService.publishHistoryChanged("removed", user.getId(), mediaId);
         return new ActionResponse("观看记录已删除");
     }
 
@@ -105,12 +120,14 @@ public class UserController {
     public ActionResponse clearHistory(Authentication authentication) {
         UserAccount user = currentUser(authentication);
         user.clearHistory();
+        realtimeEventService.publishHistoryChanged("cleared", user.getId(), null);
         return new ActionResponse("观看记录已清空");
     }
 
     @PostMapping("/vip/activate")
     public UserView activateVip(Authentication authentication) {
         UserAccount updatedUser = userService.activateVip(currentUser(authentication).getId());
+        realtimeEventService.publishUserChanged("vip-activated", updatedUser.getId());
         return viewMapper.toUserView(updatedUser);
     }
 

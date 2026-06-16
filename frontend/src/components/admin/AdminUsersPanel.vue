@@ -122,6 +122,7 @@
 <script setup>
 import { onMounted, reactive } from 'vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 import { useToastStore } from '@/stores/toast'
 
@@ -138,6 +139,16 @@ const filters = reactive({
 
 onMounted(() => {
   loadUsers()
+})
+
+const refreshUsers = debounceRefresh(() => {
+  Promise.allSettled([loadUsers(), adminStore.fetchDashboard()])
+})
+
+useRealtimeRefresh((event) => {
+  if (event.type === REALTIME_EVENTS.USER_CHANGED) {
+    refreshUsers()
+  }
 })
 
 function loadUsers() {

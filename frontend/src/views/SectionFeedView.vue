@@ -31,6 +31,7 @@ import http from '@/api/http'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import PageHero from '@/components/shared/PageHero.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 
 const route = useRoute()
 const sectionData = ref(null)
@@ -57,6 +58,18 @@ watch(
 
 watch(sentinel, () => {
   reconnectObserver()
+})
+
+const refreshSection = debounceRefresh(() => {
+  if (sectionData.value) {
+    fetchSection(sectionData.value.id)
+  }
+})
+
+useRealtimeRefresh((event) => {
+  if (isMediaRefreshEvent(event)) {
+    refreshSection()
+  }
 })
 
 onBeforeUnmount(() => {

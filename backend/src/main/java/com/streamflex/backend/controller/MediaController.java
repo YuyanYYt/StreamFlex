@@ -9,6 +9,7 @@ import com.streamflex.backend.dto.ViewTrackResponse;
 import com.streamflex.backend.model.UserAccount;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.ContentService;
+import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -29,10 +30,12 @@ public class MediaController {
 
     private final ContentService contentService;
     private final UserService userService;
+    private final RealtimeEventService realtimeEventService;
 
-    public MediaController(ContentService contentService, UserService userService) {
+    public MediaController(ContentService contentService, UserService userService, RealtimeEventService realtimeEventService) {
         this.contentService = contentService;
         this.userService = userService;
+        this.realtimeEventService = realtimeEventService;
     }
 
     @GetMapping
@@ -59,12 +62,15 @@ public class MediaController {
         @PathVariable String mediaId,
         @RequestHeader(value = "X-StreamFlex-Viewer", required = false) String viewerId
     ) {
-        return new ViewTrackResponse(mediaId, contentService.incrementViewCount(mediaId, viewerId));
+        long viewCount = contentService.incrementViewCount(mediaId, viewerId);
+        realtimeEventService.publishMediaMetricsChanged(mediaId);
+        return new ViewTrackResponse(mediaId, viewCount);
     }
 
     @PostMapping("/{mediaId}/completions")
     public ActionResponse trackCompletion(@PathVariable String mediaId) {
         contentService.recordCompletion(mediaId);
+        realtimeEventService.publishMediaMetricsChanged(mediaId);
         return new ActionResponse("播放完成事件已记录");
     }
 
@@ -79,23 +85,34 @@ public class MediaController {
         @Valid @RequestBody CommentRequest request,
         Authentication authentication
     ) {
-        return contentService.addComment(mediaId, requireUser(authentication), request.content());
+        UserAccount user = requireUser(authentication);
+        CommentResponse response = contentService.addComment(mediaId, user, request.content());
+        realtimeEventService.publishCommentsChanged("created", mediaId, response.id(), user.getId());
+        return response;
     }
 
     @DeleteMapping("/{mediaId}/comments/{commentId}")
     public ActionResponse deleteComment(@PathVariable String mediaId, @PathVariable String commentId, Authentication authentication) {
-        contentService.deleteComment(mediaId, commentId, requireUser(authentication));
+        UserAccount user = requireUser(authentication);
+        contentService.deleteComment(mediaId, commentId, user);
+        realtimeEventService.publishCommentsChanged("deleted", mediaId, commentId, user.getId());
         return new ActionResponse("评论已删除");
     }
 
     @PostMapping("/{mediaId}/comments/{commentId}/likes")
     public CommentResponse likeComment(@PathVariable String mediaId, @PathVariable String commentId, Authentication authentication) {
-        return contentService.setCommentLike(mediaId, commentId, requireUser(authentication), true);
+        UserAccount user = requireUser(authentication);
+        CommentResponse response = contentService.setCommentLike(mediaId, commentId, user, true);
+        realtimeEventService.publishCommentsChanged("liked", mediaId, commentId, user.getId());
+        return response;
     }
 
     @DeleteMapping("/{mediaId}/comments/{commentId}/likes")
     public CommentResponse unlikeComment(@PathVariable String mediaId, @PathVariable String commentId, Authentication authentication) {
-        return contentService.setCommentLike(mediaId, commentId, requireUser(authentication), false);
+        UserAccount user = requireUser(authentication);
+        CommentResponse response = contentService.setCommentLike(mediaId, commentId, user, false);
+        realtimeEventService.publishCommentsChanged("unliked", mediaId, commentId, user.getId());
+        return response;
     }
 
     private UserAccount resolveUser(Authentication authentication) {

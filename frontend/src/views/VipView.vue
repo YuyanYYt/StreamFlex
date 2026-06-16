@@ -21,6 +21,13 @@ import http from '@/api/http'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import VipHero from '@/components/vip/VipHero.vue'
+import {
+  REALTIME_EVENTS,
+  debounceRefresh,
+  isMediaRefreshEvent,
+  matchesUser,
+  useRealtimeRefresh
+} from '@/composables/useRealtimeRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
 
@@ -37,6 +44,19 @@ async function fetchVip() {
 
 onMounted(fetchVip)
 watch(() => authStore.user?.vipActive, fetchVip)
+
+const refreshVip = debounceRefresh(fetchVip)
+useRealtimeRefresh((event) => {
+  if (isMediaRefreshEvent(event)) {
+    refreshVip()
+    return
+  }
+
+  if (event.type === REALTIME_EVENTS.USER_CHANGED && matchesUser(event, authStore.user?.id)) {
+    authStore.fetchMe().catch(() => {})
+    refreshVip()
+  }
+})
 
 async function handleAction() {
   if (!authStore.isAuthenticated) {

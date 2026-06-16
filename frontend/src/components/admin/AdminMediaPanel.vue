@@ -267,6 +267,7 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 import { useToastStore } from '@/stores/toast'
 
@@ -298,6 +299,17 @@ watch(
     await syncSelectionFromRoute()
   }
 )
+
+const refreshMediaList = debounceRefresh(async () => {
+  await Promise.allSettled([loadMedia(), adminStore.fetchDashboard()])
+  await syncSelectionFromRoute()
+})
+
+useRealtimeRefresh((event) => {
+  if (isMediaRefreshEvent(event)) {
+    refreshMediaList()
+  }
+})
 
 async function syncSelectionFromRoute() {
   const targetId = route.params.mediaId?.toString()

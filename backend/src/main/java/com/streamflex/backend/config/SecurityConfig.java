@@ -34,6 +34,7 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .exceptionHandling(exception -> exception.authenticationEntryPoint(new HttpStatusEntryPoint(UNAUTHORIZED)))
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/ws/**").permitAll()
                 .requestMatchers("/images/**", "/media/**", "/uploads/**", "/error").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/home", "/api/media/**", "/api/rankings", "/api/vip", "/api/sections/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register", "/api/media/*/views", "/api/media/*/completions").permitAll()

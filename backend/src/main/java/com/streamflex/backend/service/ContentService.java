@@ -204,12 +204,13 @@ public class ContentService {
         removeComment(commentItem);
     }
 
-    public void deleteCommentAsAdmin(String commentId) {
+    public CommentItem deleteCommentAsAdmin(String commentId) {
         CommentItem commentItem = commentsById.get(commentId);
         if (commentItem == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
         }
         removeComment(commentItem);
+        return commentItem;
     }
 
     public CommentItem updateCommentStatusAsAdmin(String commentId, CommentStatus status) {

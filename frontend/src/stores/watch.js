@@ -28,6 +28,22 @@ export const useWatchStore = defineStore('watch', {
         this.loading = false
       }
     },
+    async fetchDetail(mediaId) {
+      const { data } = await http.get(`/media/${mediaId}`)
+      this.detail = data
+      return data
+    },
+    async fetchComments(mediaId) {
+      const { data } = await http.get(`/media/${mediaId}/comments`)
+      this.comments = data
+      if (this.detail) {
+        this.detail = {
+          ...this.detail,
+          commentsCount: data.length
+        }
+      }
+      return data
+    },
     async submitComment(mediaId, content) {
       this.submittingComment = true
       try {

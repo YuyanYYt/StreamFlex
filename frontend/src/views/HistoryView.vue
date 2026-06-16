@@ -76,12 +76,29 @@ import { onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageHero from '@/components/shared/PageHero.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import {
+  REALTIME_EVENTS,
+  debounceRefresh,
+  matchesUser,
+  useRealtimeRefresh
+} from '@/composables/useRealtimeRefresh'
+import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
 
+const authStore = useAuthStore()
 const profileStore = useProfileStore()
+const refreshHistory = debounceRefresh(() => {
+  profileStore.fetchHistory().catch(() => {})
+})
 
 onMounted(async () => {
   await profileStore.fetchHistory()
+})
+
+useRealtimeRefresh((event) => {
+  if (event.type === REALTIME_EVENTS.HISTORY_CHANGED && matchesUser(event, authStore.user?.id)) {
+    refreshHistory()
+  }
 })
 
 async function removeHistory(mediaId) {

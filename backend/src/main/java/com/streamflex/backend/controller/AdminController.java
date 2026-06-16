@@ -17,6 +17,7 @@ import com.streamflex.backend.dto.UploadResponse;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.AdminService;
 import com.streamflex.backend.service.FileStorageService;
+import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
@@ -39,11 +40,18 @@ public class AdminController {
     private final AdminService adminService;
     private final UserService userService;
     private final FileStorageService fileStorageService;
+    private final RealtimeEventService realtimeEventService;
 
-    public AdminController(AdminService adminService, UserService userService, FileStorageService fileStorageService) {
+    public AdminController(
+        AdminService adminService,
+        UserService userService,
+        FileStorageService fileStorageService,
+        RealtimeEventService realtimeEventService
+    ) {
         this.adminService = adminService;
         this.userService = userService;
         this.fileStorageService = fileStorageService;
+        this.realtimeEventService = realtimeEventService;
     }
 
     @GetMapping("/dashboard")
@@ -76,7 +84,9 @@ public class AdminController {
     @PostMapping("/media")
     public AdminMediaView createMedia(@Valid @RequestBody AdminMediaUpsertRequest request, Authentication authentication) {
         requireAdmin(authentication);
-        return adminService.createMedia(request);
+        AdminMediaView media = adminService.createMedia(request);
+        realtimeEventService.publishMediaChanged("created", media.id());
+        return media;
     }
 
     @PutMapping("/media/{mediaId}")
@@ -86,13 +96,16 @@ public class AdminController {
         Authentication authentication
     ) {
         requireAdmin(authentication);
-        return adminService.updateMedia(mediaId, request);
+        AdminMediaView media = adminService.updateMedia(mediaId, request);
+        realtimeEventService.publishMediaChanged("updated", media.id());
+        return media;
     }
 
     @DeleteMapping("/media/{mediaId}")
     public ActionResponse deleteMedia(@PathVariable String mediaId, Authentication authentication) {
         requireAdmin(authentication);
         adminService.deleteMedia(mediaId);
+        realtimeEventService.publishMediaChanged("deleted", mediaId);
         return new ActionResponse("内容已删除");
     }
 
@@ -129,7 +142,9 @@ public class AdminController {
         Authentication authentication
     ) {
         requireAdmin(authentication);
-        return adminService.updateUserVip(userId, request.vipActive());
+        AdminUserView user = adminService.updateUserVip(userId, request.vipActive());
+        realtimeEventService.publishUserChanged("vip-updated", user.id());
+        return user;
     }
 
     @PutMapping("/users/{userId}/status")
@@ -139,7 +154,9 @@ public class AdminController {
         Authentication authentication
     ) {
         requireAdmin(authentication);
-        return adminService.updateUserStatus(userId, request.disabled());
+        AdminUserView user = adminService.updateUserStatus(userId, request.disabled());
+        realtimeEventService.publishUserChanged("status-updated", user.id());
+        return user;
     }
 
     @GetMapping("/comments")
@@ -162,13 +179,16 @@ public class AdminController {
         Authentication authentication
     ) {
         requireAdmin(authentication);
-        return adminService.updateCommentStatus(commentId, request.status());
+        AdminCommentView comment = adminService.updateCommentStatus(commentId, request.status());
+        realtimeEventService.publishCommentsChanged("moderated", comment.mediaId(), comment.id(), comment.userId());
+        return comment;
     }
 
     @DeleteMapping("/comments/{commentId}")
     public ActionResponse deleteComment(@PathVariable String commentId, Authentication authentication) {
         requireAdmin(authentication);
-        adminService.deleteComment(commentId);
+        AdminCommentView comment = adminService.deleteComment(commentId);
+        realtimeEventService.publishCommentsChanged("deleted", comment.mediaId(), comment.id(), comment.userId());
         return new ActionResponse("评论已删除");
     }
 

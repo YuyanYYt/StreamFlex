@@ -38,11 +38,21 @@ import http from '@/api/http'
 import PageHero from '@/components/shared/PageHero.vue'
 import RankList from '@/components/shared/RankList.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 
 const rankings = ref(null)
 
-onMounted(async () => {
+onMounted(loadRankings)
+
+const refreshRankings = debounceRefresh(loadRankings)
+useRealtimeRefresh((event) => {
+  if (isMediaRefreshEvent(event)) {
+    refreshRankings()
+  }
+})
+
+async function loadRankings() {
   const { data } = await http.get('/rankings')
   rankings.value = data
-})
+}
 </script>

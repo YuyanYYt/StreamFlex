@@ -207,8 +207,8 @@ public class AdminService {
         return toAdminCommentView(contentService.updateCommentStatusAsAdmin(commentId, targetStatus));
     }
 
-    public void deleteComment(String commentId) {
-        contentService.deleteCommentAsAdmin(commentId);
+    public AdminCommentView deleteComment(String commentId) {
+        return toAdminCommentView(contentService.deleteCommentAsAdmin(commentId));
     }
 
     private AdminMediaView toAdminMediaView(MediaItem mediaItem) {

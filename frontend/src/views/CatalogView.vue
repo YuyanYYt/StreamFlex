@@ -52,6 +52,7 @@ import CatalogToolbar from '@/components/catalog/CatalogToolbar.vue'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import PageHero from '@/components/shared/PageHero.vue'
 import { useCatalogStore } from '@/stores/catalog'
+import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 
 const props = defineProps({
   mediaType: {
@@ -103,6 +104,19 @@ watch(
 
 watch(sentinel, () => {
   reconnectObserver()
+})
+
+const refreshCatalog = debounceRefresh(async () => {
+  catalogStore.syncFromRoute(route, props.mediaType)
+  await catalogStore.fetchCatalog()
+  await nextTick()
+  reconnectObserver()
+})
+
+useRealtimeRefresh((event) => {
+  if (isMediaRefreshEvent(event)) {
+    refreshCatalog()
+  }
 })
 
 onBeforeUnmount(() => {

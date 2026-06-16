@@ -6,7 +6,7 @@ import {
   resolveAuthAudience
 } from '@/utils/auth-session'
 
-function resolveViewerId() {
+export function resolveViewerId() {
   const existing = localStorage.getItem(VIEWER_STORAGE_KEY)
   if (existing) {
     return existing

@@ -116,6 +116,7 @@
 import { computed, onMounted } from 'vue'
 import AdminTrendChart from '@/components/admin/AdminTrendChart.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 
 const adminStore = useAdminStore()
@@ -139,6 +140,13 @@ const overviewCards = computed(() => {
 onMounted(() => {
   if (!adminStore.dashboard) {
     loadDashboard()
+  }
+})
+
+const refreshDashboard = debounceRefresh(loadDashboard)
+useRealtimeRefresh((event) => {
+  if (event.type !== 'CONNECTED' && event.type !== 'PONG') {
+    refreshDashboard()
   }
 })
 

@@ -48,6 +48,12 @@ import CommentList from '@/components/watch/CommentList.vue'
 import VideoPlayerPanel from '@/components/watch/VideoPlayerPanel.vue'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import {
+  REALTIME_EVENTS,
+  debounceRefresh,
+  matchesMedia,
+  useRealtimeRefresh
+} from '@/composables/useRealtimeRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
 import { useWatchStore } from '@/stores/watch'
@@ -64,6 +70,31 @@ const latestPlayback = ref({
   mediaId: '',
   progressSeconds: 0,
   durationSeconds: 0
+})
+const refreshDetail = debounceRefresh((mediaId) => {
+  if (mediaId) {
+    watchStore.fetchDetail(mediaId).catch(() => {})
+  }
+})
+const refreshComments = debounceRefresh((mediaId) => {
+  if (mediaId) {
+    watchStore.fetchComments(mediaId).catch(() => {})
+  }
+})
+
+useRealtimeRefresh((event) => {
+  const mediaId = route.params.id?.toString()
+  if (!mediaId || !matchesMedia(event, mediaId)) {
+    return
+  }
+
+  if (event.type === REALTIME_EVENTS.MEDIA_CHANGED || event.type === REALTIME_EVENTS.MEDIA_METRICS_CHANGED) {
+    refreshDetail(mediaId)
+  }
+
+  if (event.type === REALTIME_EVENTS.COMMENTS_CHANGED) {
+    refreshComments(mediaId)
+  }
 })
 
 watch(

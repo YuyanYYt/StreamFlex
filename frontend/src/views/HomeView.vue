@@ -42,6 +42,7 @@ import http from '@/api/http'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import PageHero from '@/components/shared/PageHero.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 
 const homeData = ref(null)
 const sectionRouteMap = {
@@ -50,8 +51,17 @@ const sectionRouteMap = {
   series: '/Flex/sections/series'
 }
 
-onMounted(async () => {
+onMounted(loadHome)
+
+const refreshHome = debounceRefresh(loadHome)
+useRealtimeRefresh((event) => {
+  if (isMediaRefreshEvent(event)) {
+    refreshHome()
+  }
+})
+
+async function loadHome() {
   const { data } = await http.get('/home')
   homeData.value = data
-})
+}
 </script>

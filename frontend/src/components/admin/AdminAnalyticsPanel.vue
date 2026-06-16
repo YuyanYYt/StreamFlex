@@ -109,6 +109,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AdminTrendChart from '@/components/admin/AdminTrendChart.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import {
+  REALTIME_EVENTS,
+  debounceRefresh,
+  isMediaRefreshEvent,
+  matchesMedia,
+  useRealtimeRefresh
+} from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 import { useToastStore } from '@/stores/toast'
 
@@ -165,6 +172,22 @@ watch(
     }
   }
 )
+
+const refreshAnalytics = debounceRefresh(() => {
+  refreshAll()
+})
+
+useRealtimeRefresh((event) => {
+  if (
+    isMediaRefreshEvent(event) ||
+    event.type === REALTIME_EVENTS.HISTORY_CHANGED ||
+    event.type === REALTIME_EVENTS.USER_CHANGED
+  ) {
+    if (!selectedMediaId.value || matchesMedia(event, selectedMediaId.value)) {
+      refreshAnalytics()
+    }
+  }
+})
 
 async function refreshAll() {
   loadingSelection.value = true

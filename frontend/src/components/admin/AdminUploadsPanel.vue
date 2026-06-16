@@ -217,6 +217,7 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 import { useToastStore } from '@/stores/toast'
 
@@ -249,6 +250,17 @@ watch(
     await syncSelectionFromRoute()
   }
 )
+
+const refreshReferenceLists = debounceRefresh(async () => {
+  await loadReferenceLists()
+  await syncSelectionFromRoute()
+})
+
+useRealtimeRefresh((event) => {
+  if (event.type === REALTIME_EVENTS.MEDIA_CHANGED) {
+    refreshReferenceLists()
+  }
+})
 
 function createEmptyForm() {
   const now = new Date()
