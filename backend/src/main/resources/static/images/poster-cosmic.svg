@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <circle cx="550" cy="85" r="56" fill="#f8fafc" opacity="0.85"/>
+  <circle cx="180" cy="140" r="120" fill="#93c5fd" opacity="0.18"/>
+  <path d="M120 320 C220 210, 410 160, 620 295" stroke="#bfdbfe" stroke-width="8" fill="none" opacity="0.7"/>
+  <text x="56" y="310" font-size="46" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">星际漫游者</text>
+  <text x="56" y="350" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#dbeafe">今日首映  ·  导演剪辑版</text>
+</svg>

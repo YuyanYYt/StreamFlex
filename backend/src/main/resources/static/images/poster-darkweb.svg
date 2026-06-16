@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="50%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <g stroke="#5eead4" stroke-width="2" opacity="0.3">
+    <path d="M120 95 H600"/>
+    <path d="M120 155 H600"/>
+    <path d="M120 215 H600"/>
+    <path d="M120 275 H600"/>
+    <path d="M180 60 V310"/>
+    <path d="M300 60 V310"/>
+    <path d="M420 60 V310"/>
+    <path d="M540 60 V310"/>
+  </g>
+  <text x="56" y="300" font-size="46" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">暗网迷踪</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#ccfbf1">Pro 自制悬疑剧</text>
+</svg>

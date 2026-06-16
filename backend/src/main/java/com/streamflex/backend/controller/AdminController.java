@@ -1,0 +1,178 @@
+package com.streamflex.backend.controller;
+
+import com.streamflex.backend.dto.ActionResponse;
+import com.streamflex.backend.dto.AdminCommentPageResponse;
+import com.streamflex.backend.dto.AdminCommentStatusRequest;
+import com.streamflex.backend.dto.AdminCommentView;
+import com.streamflex.backend.dto.AdminDashboardResponse;
+import com.streamflex.backend.dto.AdminMediaAnalyticsResponse;
+import com.streamflex.backend.dto.AdminMediaPageResponse;
+import com.streamflex.backend.dto.AdminMediaUpsertRequest;
+import com.streamflex.backend.dto.AdminMediaView;
+import com.streamflex.backend.dto.AdminUserPageResponse;
+import com.streamflex.backend.dto.AdminUserStatusRequest;
+import com.streamflex.backend.dto.AdminUserView;
+import com.streamflex.backend.dto.AdminUserVipRequest;
+import com.streamflex.backend.dto.UploadResponse;
+import com.streamflex.backend.security.AuthenticatedUser;
+import com.streamflex.backend.service.AdminService;
+import com.streamflex.backend.service.FileStorageService;
+import com.streamflex.backend.service.UserService;
+import jakarta.validation.Valid;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+@RestController
+@RequestMapping("/api/admin")
+public class AdminController {
+
+    private final AdminService adminService;
+    private final UserService userService;
+    private final FileStorageService fileStorageService;
+
+    public AdminController(AdminService adminService, UserService userService, FileStorageService fileStorageService) {
+        this.adminService = adminService;
+        this.userService = userService;
+        this.fileStorageService = fileStorageService;
+    }
+
+    @GetMapping("/dashboard")
+    public AdminDashboardResponse dashboard(Authentication authentication) {
+        requireAdmin(authentication);
+        return adminService.getDashboard();
+    }
+
+    @GetMapping("/media")
+    public AdminMediaPageResponse listMedia(
+        @RequestParam(required = false) String keyword,
+        @RequestParam(required = false) String type,
+        @RequestParam(required = false) String status,
+        @RequestParam(required = false) Boolean vipOnly,
+        @RequestParam(defaultValue = "updated") String sort,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "10") int pageSize,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.listMedia(keyword, type, status, vipOnly, sort, page, pageSize);
+    }
+
+    @GetMapping("/media/{mediaId}/analytics")
+    public AdminMediaAnalyticsResponse mediaAnalytics(@PathVariable String mediaId, Authentication authentication) {
+        requireAdmin(authentication);
+        return adminService.getMediaAnalytics(mediaId);
+    }
+
+    @PostMapping("/media")
+    public AdminMediaView createMedia(@Valid @RequestBody AdminMediaUpsertRequest request, Authentication authentication) {
+        requireAdmin(authentication);
+        return adminService.createMedia(request);
+    }
+
+    @PutMapping("/media/{mediaId}")
+    public AdminMediaView updateMedia(
+        @PathVariable String mediaId,
+        @Valid @RequestBody AdminMediaUpsertRequest request,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.updateMedia(mediaId, request);
+    }
+
+    @DeleteMapping("/media/{mediaId}")
+    public ActionResponse deleteMedia(@PathVariable String mediaId, Authentication authentication) {
+        requireAdmin(authentication);
+        adminService.deleteMedia(mediaId);
+        return new ActionResponse("内容已删除");
+    }
+
+    @PostMapping(value = "/uploads/poster", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public UploadResponse uploadPoster(@RequestParam("file") MultipartFile file, Authentication authentication) {
+        requireAdmin(authentication);
+        return fileStorageService.storePoster(file);
+    }
+
+    @PostMapping(value = "/uploads/video", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public UploadResponse uploadVideo(@RequestParam("file") MultipartFile file, Authentication authentication) {
+        requireAdmin(authentication);
+        return fileStorageService.storeVideo(file);
+    }
+
+    @GetMapping("/users")
+    public AdminUserPageResponse listUsers(
+        @RequestParam(required = false) String keyword,
+        @RequestParam(required = false) Boolean vip,
+        @RequestParam(required = false) Boolean admin,
+        @RequestParam(required = false) Boolean disabled,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "10") int pageSize,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.listUsers(keyword, vip, admin, disabled, page, pageSize);
+    }
+
+    @PutMapping("/users/{userId}/vip")
+    public AdminUserView updateUserVip(
+        @PathVariable String userId,
+        @RequestBody AdminUserVipRequest request,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.updateUserVip(userId, request.vipActive());
+    }
+
+    @PutMapping("/users/{userId}/status")
+    public AdminUserView updateUserStatus(
+        @PathVariable String userId,
+        @RequestBody AdminUserStatusRequest request,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.updateUserStatus(userId, request.disabled());
+    }
+
+    @GetMapping("/comments")
+    public AdminCommentPageResponse listComments(
+        @RequestParam(required = false) String keyword,
+        @RequestParam(required = false) String status,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "12") int pageSize,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.listComments(keyword, status, page, pageSize);
+    }
+
+    @PutMapping("/comments/{commentId}/status")
+    public AdminCommentView updateCommentStatus(
+        @PathVariable String commentId,
+        @RequestBody AdminCommentStatusRequest request,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return adminService.updateCommentStatus(commentId, request.status());
+    }
+
+    @DeleteMapping("/comments/{commentId}")
+    public ActionResponse deleteComment(@PathVariable String commentId, Authentication authentication) {
+        requireAdmin(authentication);
+        adminService.deleteComment(commentId);
+        return new ActionResponse("评论已删除");
+    }
+
+    private void requireAdmin(Authentication authentication) {
+        AuthenticatedUser authenticatedUser = (AuthenticatedUser) authentication.getPrincipal();
+        userService.requireAdmin(authenticatedUser.userId());
+    }
+}

@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: streamflex-backend
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  servlet:
+    multipart:
+      max-file-size: 500MB
+      max-request-size: 550MB
+
+streamflex:
+  security:
+    secret: streamflex-demo-secret-please-change-in-production
+  storage:
+    root-path: storage
+  ai:
+    enabled: false
+    base-url: https://api.openai.com/v1
+    chat-url:
+    api-key:
+    model: gpt-4o-mini
+    system-prompt: >
+      你是 StreamFlex 的 AI 观影助手。请优先围绕用户当前观看的内容回答问题，
+      支持剧情亮点、角色关系、风格介绍、同类推荐和平台使用指引。
+      如果用户的问题和当前内容无关，也可以简洁回答，但不要编造不存在的影片设定。
+    temperature: 0.7
+    read-timeout-seconds: 45

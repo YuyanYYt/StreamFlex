@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="55%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <path d="M0 280 L120 220 L240 260 L420 190 L720 280 L720 405 L0 405 Z" fill="#cbd5e1" opacity="0.22"/>
+  <text x="56" y="300" font-size="46" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">极寒之城</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#e2e8f0">冷战谍影  ·  4K 动作惊悚</text>
+</svg>

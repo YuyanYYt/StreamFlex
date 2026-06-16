@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14532d"/>
+      <stop offset="60%" stop-color="#365314"/>
+      <stop offset="100%" stop-color="#1c1917"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <path d="M0 250 L120 175 L210 245 L315 165 L430 250 L550 145 L720 250 L720 405 L0 405 Z" fill="#bbf7d0" opacity="0.22"/>
+  <text x="56" y="300" font-size="46" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">荒野独行</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#dcfce7">第三季  ·  极限生存记录</text>
+</svg>

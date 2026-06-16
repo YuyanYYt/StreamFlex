@@ -1,0 +1,29 @@
+[
+  {
+    "id": "u-demo",
+    "nickname": "探索者 07",
+    "email": "explorer@streamflex.dev",
+    "password": "StreamFlex123!",
+    "avatarUrl": null,
+    "phone": "13800138000",
+    "vipActive": false,
+    "vipExpireAt": null,
+    "favorites": ["movie-2", "series-1", "movie-1"],
+    "watchHistory": [
+      {
+        "mediaId": "movie-1",
+        "progressSeconds": 734.0,
+        "durationSeconds": 1695.0,
+        "progressPercent": 43.3,
+        "updatedAt": "2026-03-28T15:20:00Z"
+      },
+      {
+        "mediaId": "series-2",
+        "progressSeconds": 912.0,
+        "durationSeconds": 3000.0,
+        "progressPercent": 30.4,
+        "updatedAt": "2026-03-27T10:05:00Z"
+      }
+    ]
+  }
+]

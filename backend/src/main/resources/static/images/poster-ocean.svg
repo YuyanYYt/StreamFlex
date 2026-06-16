@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#082f49"/>
+      <stop offset="60%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#02131d"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <circle cx="540" cy="120" r="84" fill="#67e8f9" opacity="0.18"/>
+  <path d="M0 250 C120 225, 220 270, 360 240 C480 220, 560 170, 720 220 L720 405 L0 405 Z" fill="#67e8f9" opacity="0.18"/>
+  <text x="56" y="300" font-size="46" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">深海迷航</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#ccfbf1">海沟深处  ·  古文明遗迹</text>
+</svg>

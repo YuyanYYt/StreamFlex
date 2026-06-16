@@ -1,0 +1,658 @@
+package com.streamflex.backend.service;
+
+import com.streamflex.backend.dto.AdminMediaUpsertRequest;
+import com.streamflex.backend.dto.CommentResponse;
+import com.streamflex.backend.dto.HomeResponse;
+import com.streamflex.backend.dto.HomeSection;
+import com.streamflex.backend.dto.MediaDetailResponse;
+import com.streamflex.backend.dto.MediaListResponse;
+import com.streamflex.backend.dto.MediaSummaryView;
+import com.streamflex.backend.dto.RankingEntry;
+import com.streamflex.backend.dto.RankingResponse;
+import com.streamflex.backend.dto.SectionFeedResponse;
+import com.streamflex.backend.dto.VipResponse;
+import com.streamflex.backend.model.CommentItem;
+import com.streamflex.backend.model.CommentStatus;
+import com.streamflex.backend.model.MediaItem;
+import com.streamflex.backend.model.MediaStatus;
+import com.streamflex.backend.model.UserAccount;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import org.springframework.web.server.ResponseStatusException;
+
+@Service
+public class ContentService {
+
+    private final ViewMapper viewMapper;
+    private final MediaAnalyticsService mediaAnalyticsService;
+    private final Map<String, MediaItem> mediaById = new LinkedHashMap<>();
+    private final Map<String, CopyOnWriteArrayList<CommentItem>> commentsByMedia = new ConcurrentHashMap<>();
+    private final Map<String, CommentItem> commentsById = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> likedUserIdsByComment = new ConcurrentHashMap<>();
+
+    public ContentService(
+        SeedDataService seedDataService,
+        ViewMapper viewMapper,
+        MediaAnalyticsService mediaAnalyticsService
+    ) {
+        this.viewMapper = viewMapper;
+        this.mediaAnalyticsService = mediaAnalyticsService;
+        seedDataService.mediaItems().forEach(item -> mediaById.put(item.id(), item));
+        seedDataService.commentItems().forEach(this::registerComment);
+    }
+
+    public HomeResponse getHome() {
+        MediaItem hero = findPublicMedia("movie-1")
+            .orElseGet(() -> streamPublicMedia().findFirst().orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在")
+            ));
+        List<HomeSection> sections = List.of(
+            previewSection("popular", 5),
+            previewSection("latest", 5),
+            previewSection("series", 5)
+        );
+        return new HomeResponse(toMediaSummary(hero), hero.badge(), sections);
+    }
+
+    public MediaListResponse getCatalog(
+        String type,
+        String keyword,
+        String genre,
+        String year,
+        String region,
+        String sort,
+        int page,
+        int pageSize
+    ) {
+        int normalizedPage = normalizePage(page);
+        int normalizedPageSize = normalizePageSize(pageSize, 24, 48);
+
+        List<MediaItem> baseItems = streamPublicMedia()
+            .filter(item -> !StringUtils.hasText(type) || item.type().equalsIgnoreCase(type))
+            .toList();
+
+        Stream<MediaItem> filteredStream = baseItems.stream();
+        if (StringUtils.hasText(keyword)) {
+            String normalizedKeyword = keyword.trim().toLowerCase();
+            filteredStream = filteredStream.filter(item ->
+                item.title().toLowerCase().contains(normalizedKeyword)
+                    || item.subtitle().toLowerCase().contains(normalizedKeyword)
+                    || item.description().toLowerCase().contains(normalizedKeyword)
+                    || item.tags().stream().anyMatch(tag -> tag.toLowerCase().contains(normalizedKeyword))
+            );
+        }
+        if (StringUtils.hasText(genre)) {
+            filteredStream = filteredStream.filter(item -> item.genres().contains(genre));
+        }
+        if (StringUtils.hasText(year)) {
+            filteredStream = filteredStream.filter(item -> String.valueOf(item.year()).equals(year));
+        }
+        if (StringUtils.hasText(region)) {
+            filteredStream = filteredStream.filter(item -> item.region().equals(region));
+        }
+
+        List<MediaItem> filteredItems = filteredStream.sorted(resolveSort(sort)).toList();
+        int total = filteredItems.size();
+        List<MediaSummaryView> items = paginate(filteredItems, normalizedPage, normalizedPageSize).stream()
+            .map(this::toMediaSummary)
+            .toList();
+
+        List<String> genres = baseItems.stream().flatMap(item -> item.genres().stream()).distinct().sorted().toList();
+        List<Integer> years = baseItems.stream().map(MediaItem::year).distinct().sorted(Comparator.reverseOrder()).toList();
+        List<String> regions = baseItems.stream().map(MediaItem::region).distinct().sorted().toList();
+
+        return new MediaListResponse(
+            total,
+            normalizedPage,
+            normalizedPageSize,
+            normalizedPage * normalizedPageSize < total,
+            items,
+            genres,
+            years,
+            regions
+        );
+    }
+
+    public SectionFeedResponse getSection(String sectionId, int page, int pageSize) {
+        SectionDefinition definition = sectionDefinition(sectionId);
+        int normalizedPage = normalizePage(page);
+        int normalizedPageSize = normalizePageSize(pageSize, 18, 36);
+        List<MediaItem> sourceItems = resolveSectionItems(sectionId);
+        int total = sourceItems.size();
+
+        return new SectionFeedResponse(
+            definition.id(),
+            definition.title(),
+            definition.description(),
+            total,
+            normalizedPage,
+            normalizedPageSize,
+            normalizedPage * normalizedPageSize < total,
+            paginate(sourceItems, normalizedPage, normalizedPageSize).stream().map(this::toMediaSummary).toList()
+        );
+    }
+
+    public MediaDetailResponse getMediaDetail(String mediaId, UserAccount userAccount) {
+        MediaItem mediaItem = requirePublicMedia(mediaId);
+        boolean favorited = userAccount != null && userAccount.hasFavorite(mediaId);
+        boolean locked = mediaItem.vipOnly() && (userAccount == null || !userAccount.isVipActive());
+        List<MediaSummaryView> recommendations = streamPublicMedia()
+            .filter(item -> !item.id().equals(mediaId))
+            .filter(item -> item.type().equals(mediaItem.type()))
+            .sorted(byRank())
+            .limit(4)
+            .map(this::toMediaSummary)
+            .toList();
+        long commentsCount = countVisibleCommentsForMedia(mediaId);
+
+        return new MediaDetailResponse(
+            toMediaSummary(mediaItem),
+            mediaItem.creatorName(),
+            mediaItem.creatorFollowers(),
+            favorited,
+            locked,
+            commentsCount,
+            recommendations
+        );
+    }
+
+    public List<CommentResponse> getComments(String mediaId, UserAccount userAccount) {
+        requirePublicMedia(mediaId);
+        String currentUserId = userAccount == null ? null : userAccount.getId();
+        return commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>())
+            .stream()
+            .filter(comment -> comment.status().isVisible())
+            .sorted(Comparator.comparing(CommentItem::createdAt).reversed())
+            .map(commentItem -> toCommentResponse(commentItem, currentUserId))
+            .toList();
+    }
+
+    public CommentResponse addComment(String mediaId, UserAccount userAccount, String content) {
+        requirePublicMedia(mediaId);
+        CommentItem commentItem = new CommentItem(
+            "comment-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+            mediaId,
+            userAccount.getId(),
+            userAccount.getNickname(),
+            content.trim(),
+            0,
+            Instant.now(),
+            CommentStatus.VISIBLE
+        );
+        registerComment(commentItem);
+        return toCommentResponse(commentItem, userAccount.getId());
+    }
+
+    public void deleteComment(String mediaId, String commentId, UserAccount userAccount) {
+        CommentItem commentItem = requireComment(mediaId, commentId);
+        if (!commentItem.userId().equals(userAccount.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "只能删除自己的评论");
+        }
+        removeComment(commentItem);
+    }
+
+    public void deleteCommentAsAdmin(String commentId) {
+        CommentItem commentItem = commentsById.get(commentId);
+        if (commentItem == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
+        }
+        removeComment(commentItem);
+    }
+
+    public CommentItem updateCommentStatusAsAdmin(String commentId, CommentStatus status) {
+        CommentItem commentItem = commentsById.get(commentId);
+        if (commentItem == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
+        }
+
+        CommentItem updated = new CommentItem(
+            commentItem.id(),
+            commentItem.mediaId(),
+            commentItem.userId(),
+            commentItem.nickname(),
+            commentItem.content(),
+            commentItem.likeCount(),
+            commentItem.createdAt(),
+            status
+        );
+        replaceComment(updated);
+        return updated;
+    }
+
+    public CommentResponse setCommentLike(String mediaId, String commentId, UserAccount userAccount, boolean shouldLike) {
+        requirePublicMedia(mediaId);
+        CommentItem commentItem = requireVisibleComment(mediaId, commentId);
+        Set<String> likedUsers = likedUserIdsByComment.computeIfAbsent(commentId, ignored -> ConcurrentHashMap.newKeySet());
+        if (shouldLike) {
+            likedUsers.add(userAccount.getId());
+        } else {
+            likedUsers.remove(userAccount.getId());
+        }
+        return toCommentResponse(commentItem, userAccount.getId());
+    }
+
+    public RankingResponse getRankings() {
+        List<RankingEntry> overall = toRankingEntries(streamPublicMedia().sorted(byRank()).limit(10).toList());
+        List<RankingEntry> movies = toRankingEntries(streamPublicMedia().filter(item -> "movie".equals(item.type())).sorted(byRank()).limit(10).toList());
+        List<RankingEntry> series = toRankingEntries(streamPublicMedia().filter(item -> "series".equals(item.type())).sorted(byRank()).limit(10).toList());
+        return new RankingResponse(Instant.now().toString(), overall, movies, series);
+    }
+
+    public VipResponse getVip(UserAccount userAccount) {
+        boolean vipActive = userAccount != null && userAccount.isVipActive();
+        String vipExpireAt = userAccount != null && userAccount.getVipExpireAt() != null
+            ? userAccount.getVipExpireAt().toString()
+            : null;
+
+        String heroTitle = vipActive
+            ? "欢迎回来，" + userAccount.getNickname()
+            : "开启你的专属影院";
+        String heroDescription = vipActive
+            ? "你已解锁全站会员权益，继续探索 4K、杜比视界与独家剧集。"
+            : "成为 Pro 会员，解锁独家首播、4K 影院与更完整的观影体验。";
+        String ctaLabel = vipActive ? "立即看片" : "立即开通 Pro";
+
+        List<HomeSection> sections = List.of(
+            new HomeSection(
+                "vip-premiere",
+                "Pro 会员独家首播",
+                "第一时间看到会员独占的新内容。",
+                sortedMedia(streamPublicMedia().filter(MediaItem::vipOnly), byRank(), 4)
+            ),
+            new HomeSection(
+                "vip-cinema",
+                "4K / 杜比视界影院",
+                "适合大屏和耳机一起打开的高规格内容。",
+                sortedMedia(streamPublicMedia().filter(MediaItem::vipOnly), byRating(), 4)
+            )
+        );
+
+        return new VipResponse(
+            userAccount != null,
+            vipActive,
+            vipExpireAt,
+            heroTitle,
+            heroDescription,
+            ctaLabel,
+            List.of("会员独家首播", "4K HDR / 杜比视界", "无广告沉浸观影", "精选片单与高规格音效"),
+            sections
+        );
+    }
+
+    public long incrementViewCount(String mediaId, String viewerId) {
+        MediaItem mediaItem = requirePublicMedia(mediaId);
+        long additionalViews = mediaAnalyticsService.recordView(mediaId, viewerId);
+        return mediaItem.viewCount() + additionalViews;
+    }
+
+    public long recordCompletion(String mediaId) {
+        requirePublicMedia(mediaId);
+        return mediaAnalyticsService.recordCompletion(mediaId);
+    }
+
+    public long resolveViewCount(String mediaId) {
+        MediaItem mediaItem = requireMedia(mediaId);
+        return resolveViewCount(mediaItem);
+    }
+
+    public long getTotalViews() {
+        return mediaById.values().stream().mapToLong(this::resolveViewCount).sum();
+    }
+
+    public long countComments() {
+        return commentsById.size();
+    }
+
+    public long countCommentsForMedia(String mediaId) {
+        return commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()).size();
+    }
+
+    public long countVisibleCommentsForMedia(String mediaId) {
+        return commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>())
+            .stream()
+            .filter(comment -> comment.status().isVisible())
+            .count();
+    }
+
+    public List<CommentItem> listAllComments() {
+        return commentsById.values().stream()
+            .sorted(Comparator.comparing(CommentItem::createdAt).reversed())
+            .toList();
+    }
+
+    public List<MediaItem> listMediaItems() {
+        return mediaById.values().stream()
+            .sorted(Comparator.comparing(MediaItem::updatedAt).reversed().thenComparing(byRank()))
+            .toList();
+    }
+
+    public MediaItem createMedia(AdminMediaUpsertRequest request) {
+        String normalizedType = normalizeType(request.type());
+        MediaStatus normalizedStatus = normalizeStatus(request.status());
+        String now = Instant.now().toString();
+        MediaItem mediaItem = new MediaItem(
+            normalizedType + "-admin-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+            normalizedType,
+            request.title().trim(),
+            safeText(request.subtitle()),
+            normalizeList(request.genres()),
+            request.year(),
+            request.region().trim(),
+            request.rating(),
+            request.duration().trim(),
+            request.quality().trim(),
+            request.vipOnly(),
+            request.posterUrl().trim(),
+            request.videoUrl().trim(),
+            request.description().trim(),
+            normalizeList(request.tags()),
+            request.rankScore(),
+            0,
+            request.publishedAt().trim(),
+            request.releaseDate().trim(),
+            safeText(request.badge()),
+            safeText(request.creatorName()),
+            safeText(request.creatorFollowers()),
+            normalizedStatus,
+            now,
+            now
+        );
+        mediaById.put(mediaItem.id(), mediaItem);
+        return mediaItem;
+    }
+
+    public MediaItem updateMedia(String mediaId, AdminMediaUpsertRequest request) {
+        MediaItem existing = requireMedia(mediaId);
+        String normalizedType = normalizeType(request.type());
+        MediaStatus normalizedStatus = normalizeStatus(request.status());
+        MediaItem updated = new MediaItem(
+            existing.id(),
+            normalizedType,
+            request.title().trim(),
+            safeText(request.subtitle()),
+            normalizeList(request.genres()),
+            request.year(),
+            request.region().trim(),
+            request.rating(),
+            request.duration().trim(),
+            request.quality().trim(),
+            request.vipOnly(),
+            request.posterUrl().trim(),
+            request.videoUrl().trim(),
+            request.description().trim(),
+            normalizeList(request.tags()),
+            request.rankScore(),
+            existing.viewCount(),
+            request.publishedAt().trim(),
+            request.releaseDate().trim(),
+            safeText(request.badge()),
+            safeText(request.creatorName()),
+            safeText(request.creatorFollowers()),
+            normalizedStatus,
+            existing.createdAt(),
+            Instant.now().toString()
+        );
+        mediaById.put(mediaId, updated);
+        return updated;
+    }
+
+    public void deleteMedia(String mediaId) {
+        requireMedia(mediaId);
+        mediaById.remove(mediaId);
+        mediaAnalyticsService.purgeMedia(mediaId);
+        commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()).forEach(comment -> {
+            commentsById.remove(comment.id());
+            likedUserIdsByComment.remove(comment.id());
+        });
+        commentsByMedia.remove(mediaId);
+    }
+
+    public List<MediaSummaryView> getMediaSummaries(Iterable<String> mediaIds) {
+        List<MediaSummaryView> items = new ArrayList<>();
+        for (String mediaId : mediaIds) {
+            findPublicMedia(mediaId).ifPresent(mediaItem -> items.add(toMediaSummary(mediaItem)));
+        }
+        return items;
+    }
+
+    public Optional<MediaItem> findMedia(String mediaId) {
+        return Optional.ofNullable(mediaById.get(mediaId));
+    }
+
+    public Optional<MediaItem> findPublicMedia(String mediaId) {
+        return findMedia(mediaId).filter(mediaItem -> mediaItem.status().isPubliclyVisible());
+    }
+
+    public MediaItem requireMedia(String mediaId) {
+        MediaItem mediaItem = mediaById.get(mediaId);
+        if (mediaItem == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在");
+        }
+        return mediaItem;
+    }
+
+    public MediaItem requirePublicMedia(String mediaId) {
+        MediaItem mediaItem = requireMedia(mediaId);
+        if (!mediaItem.status().isPubliclyVisible()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在");
+        }
+        return mediaItem;
+    }
+
+    public int countCommentsByUser(String userId) {
+        return commentsByMedia.values().stream()
+            .flatMap(List::stream)
+            .mapToInt(comment -> comment.userId().equals(userId) ? 1 : 0)
+            .sum();
+    }
+
+    private void registerComment(CommentItem commentItem) {
+        commentsByMedia.computeIfAbsent(commentItem.mediaId(), ignored -> new CopyOnWriteArrayList<>()).add(commentItem);
+        commentsById.put(commentItem.id(), commentItem);
+    }
+
+    private void replaceComment(CommentItem updatedComment) {
+        CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.computeIfAbsent(updatedComment.mediaId(), ignored -> new CopyOnWriteArrayList<>());
+        comments.removeIf(item -> item.id().equals(updatedComment.id()));
+        comments.add(updatedComment);
+        commentsById.put(updatedComment.id(), updatedComment);
+    }
+
+    private void removeComment(CommentItem commentItem) {
+        CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.get(commentItem.mediaId());
+        if (comments != null) {
+            comments.removeIf(item -> item.id().equals(commentItem.id()));
+        }
+        commentsById.remove(commentItem.id());
+        likedUserIdsByComment.remove(commentItem.id());
+    }
+
+    private MediaSummaryView toMediaSummary(MediaItem mediaItem) {
+        return viewMapper.toMediaSummary(mediaItem, resolveViewCount(mediaItem));
+    }
+
+    private List<MediaSummaryView> sortedMedia(Stream<MediaItem> items, Comparator<MediaItem> comparator, int limit) {
+        return items.sorted(comparator).limit(limit).map(this::toMediaSummary).toList();
+    }
+
+    private List<RankingEntry> toRankingEntries(List<MediaItem> mediaItems) {
+        List<RankingEntry> entries = new ArrayList<>();
+        for (int index = 0; index < mediaItems.size(); index++) {
+            entries.add(new RankingEntry(index + 1, toMediaSummary(mediaItems.get(index))));
+        }
+        return entries;
+    }
+
+    private Comparator<MediaItem> resolveSort(String sort) {
+        if ("rating".equalsIgnoreCase(sort)) {
+            return byRating();
+        }
+        if ("hottest".equalsIgnoreCase(sort)) {
+            return byViews();
+        }
+        return byPublishedAt();
+    }
+
+    private Comparator<MediaItem> byRank() {
+        return Comparator.comparingDouble(MediaItem::rankScore).reversed()
+            .thenComparing(byViews());
+    }
+
+    private Comparator<MediaItem> byRating() {
+        return Comparator.comparingDouble(MediaItem::rating).reversed()
+            .thenComparing(byRank());
+    }
+
+    private Comparator<MediaItem> byPublishedAt() {
+        return Comparator.comparing(MediaItem::publishedAt).reversed()
+            .thenComparing(byRank());
+    }
+
+    private Comparator<MediaItem> byViews() {
+        return Comparator.comparingLong((MediaItem item) -> resolveViewCount(item)).reversed()
+            .thenComparing(Comparator.comparingDouble(MediaItem::rankScore).reversed());
+    }
+
+    private Stream<MediaItem> streamMedia() {
+        return mediaById.values().stream();
+    }
+
+    private Stream<MediaItem> streamPublicMedia() {
+        return streamMedia().filter(item -> item.status().isPubliclyVisible());
+    }
+
+    private HomeSection previewSection(String sectionId, int previewLimit) {
+        SectionDefinition definition = sectionDefinition(sectionId);
+        return new HomeSection(
+            definition.id(),
+            definition.title(),
+            definition.description(),
+            resolveSectionItems(sectionId).stream().limit(previewLimit).map(this::toMediaSummary).toList()
+        );
+    }
+
+    private SectionDefinition sectionDefinition(String sectionId) {
+        return switch (sectionId) {
+            case "popular" -> new SectionDefinition("popular", "热门推荐", "本周播放热度最高的内容");
+            case "latest" -> new SectionDefinition("latest", "最新上架", "刚刚加入片库的新鲜内容");
+            case "series" -> new SectionDefinition("series", "精选剧集", "适合持续追更的剧集内容");
+            default -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, "专区不存在");
+        };
+    }
+
+    private List<MediaItem> resolveSectionItems(String sectionId) {
+        return switch (sectionId) {
+            case "popular" -> streamPublicMedia()
+                .filter(item -> !item.vipOnly())
+                .sorted(byRank())
+                .toList();
+            case "latest" -> streamPublicMedia()
+                .sorted(byPublishedAt())
+                .toList();
+            case "series" -> streamPublicMedia()
+                .filter(item -> "series".equals(item.type()))
+                .sorted(byRating())
+                .toList();
+            default -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, "专区不存在");
+        };
+    }
+
+    private <T> List<T> paginate(List<T> items, int page, int pageSize) {
+        int fromIndex = Math.max(0, (page - 1) * pageSize);
+        if (fromIndex >= items.size()) {
+            return List.of();
+        }
+        int toIndex = Math.min(items.size(), fromIndex + pageSize);
+        return items.subList(fromIndex, toIndex);
+    }
+
+    private int normalizePage(int page) {
+        return Math.max(1, page);
+    }
+
+    private int normalizePageSize(int pageSize, int defaultValue, int maxValue) {
+        if (pageSize <= 0) {
+            return defaultValue;
+        }
+        return Math.min(pageSize, maxValue);
+    }
+
+    private CommentItem requireComment(String mediaId, String commentId) {
+        CommentItem commentItem = commentsById.get(commentId);
+        if (commentItem == null || !commentItem.mediaId().equals(mediaId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
+        }
+        return commentItem;
+    }
+
+    private CommentItem requireVisibleComment(String mediaId, String commentId) {
+        CommentItem commentItem = requireComment(mediaId, commentId);
+        if (!commentItem.status().isVisible()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
+        }
+        return commentItem;
+    }
+
+    private CommentResponse toCommentResponse(CommentItem commentItem, String currentUserId) {
+        Set<String> likedUsers = likedUserIdsByComment.getOrDefault(commentItem.id(), Set.of());
+        boolean ownedByCurrentUser = currentUserId != null && currentUserId.equals(commentItem.userId());
+        boolean likedByMe = currentUserId != null && likedUsers.contains(currentUserId);
+        return viewMapper.toCommentResponse(
+            commentItem,
+            commentItem.likeCount() + likedUsers.size(),
+            ownedByCurrentUser,
+            likedByMe
+        );
+    }
+
+    private long resolveViewCount(MediaItem mediaItem) {
+        return mediaItem.viewCount() + mediaAnalyticsService.getAdditionalViews(mediaItem.id());
+    }
+
+    private String normalizeType(String type) {
+        String normalizedType = type == null ? "" : type.trim().toLowerCase();
+        if (!"movie".equals(normalizedType) && !"series".equals(normalizedType)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "内容类型仅支持 movie 或 series");
+        }
+        return normalizedType;
+    }
+
+    private MediaStatus normalizeStatus(String status) {
+        MediaStatus normalizedStatus = MediaStatus.from(status, null);
+        if (normalizedStatus == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "内容状态只支持 DRAFT、PUBLISHED 或 HIDDEN");
+        }
+        return normalizedStatus;
+    }
+
+    private List<String> normalizeList(List<String> values) {
+        if (values == null) {
+            return List.of();
+        }
+        return values.stream()
+            .filter(StringUtils::hasText)
+            .map(String::trim)
+            .distinct()
+            .toList();
+    }
+
+    private String safeText(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private record SectionDefinition(String id, String title, String description) {
+    }
+}

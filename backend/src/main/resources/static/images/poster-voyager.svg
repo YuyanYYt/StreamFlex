@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="45%" stop-color="#7c2d12"/>
+      <stop offset="100%" stop-color="#030712"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <path d="M420 65 L610 145 L420 225 Z" fill="#fbbf24" opacity="0.3"/>
+  <path d="M180 105 L320 220 L120 250 Z" fill="#fb923c" opacity="0.22"/>
+  <text x="56" y="300" font-size="42" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">流浪者之歌：起源</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#fde68a">Pro 会员独家首播</text>
+</svg>

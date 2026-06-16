@@ -1,0 +1,38 @@
+[
+  {
+    "id": "comment-1",
+    "mediaId": "movie-1",
+    "userId": "u-demo",
+    "nickname": "探索者 07",
+    "content": "24:10 的反转真的封神，导演剪辑版把前面所有伏笔都串起来了。",
+    "likeCount": 1280,
+    "createdAt": "2026-03-28T12:30:00Z"
+  },
+  {
+    "id": "comment-2",
+    "mediaId": "movie-1",
+    "userId": "u-reader",
+    "nickname": "SciFi_Lover",
+    "content": "虫洞跃迁那段的镜头语言太强了，配合你的解析更有意思。",
+    "likeCount": 856,
+    "createdAt": "2026-03-28T14:50:00Z"
+  },
+  {
+    "id": "comment-3",
+    "mediaId": "movie-2",
+    "userId": "u-cold",
+    "nickname": "柏林热线",
+    "content": "动作设计非常利落，最后十分钟完全没法挪开眼。",
+    "likeCount": 462,
+    "createdAt": "2026-03-24T08:15:00Z"
+  },
+  {
+    "id": "comment-4",
+    "mediaId": "series-2",
+    "userId": "u-demo",
+    "nickname": "探索者 07",
+    "content": "这一季节奏更稳了，第三集暴风雪那段求生戏非常抓人。",
+    "likeCount": 198,
+    "createdAt": "2026-03-27T18:42:00Z"
+  }
+]

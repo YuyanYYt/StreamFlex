@@ -1,0 +1,968 @@
+<template>
+  <Teleport to="body">
+    <div class="floating-ai">
+      <transition name="floating-ai-panel">
+        <section
+          v-if="isOpen"
+          ref="panelRef"
+          class="floating-ai__panel"
+          :style="panelStyle"
+          @wheel="handlePanelWheel"
+        >
+          <header class="floating-ai__panel-header">
+            <div>
+              <p class="floating-ai__eyebrow">Global AI Assistant</p>
+              <h2>随时聊一聊</h2>
+            </div>
+            <button
+              class="floating-ai__close"
+              type="button"
+              aria-label="收起聊天助手"
+              @click="closePanel"
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </header>
+
+          <div ref="scrollBodyRef" class="floating-ai__body">
+            <div class="floating-ai__context">
+              <i :class="currentMediaId ? 'fa-solid fa-clapperboard' : 'fa-solid fa-compass'"></i>
+              <span>{{ contextLabel }}</span>
+            </div>
+
+            <div class="floating-ai__messages">
+              <article
+                v-for="message in currentMessages"
+                :key="message.id"
+                class="floating-ai__message"
+                :class="message.role === 'user' ? 'floating-ai__message--user' : 'floating-ai__message--assistant'"
+              >
+                <div class="floating-ai__message-avatar">
+                  <i :class="message.role === 'user' ? 'fa-regular fa-user' : 'fa-solid fa-robot'"></i>
+                </div>
+                <div class="floating-ai__message-bubble">
+                  <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
+                  <p>{{ message.content }}</p>
+                </div>
+              </article>
+
+              <div v-if="isCurrentContextLoading" class="floating-ai__typing">
+                <span></span>
+                <span></span>
+                <span></span>
+              </div>
+            </div>
+
+            <div class="floating-ai__prompts">
+              <button
+                v-for="prompt in quickPrompts"
+                :key="prompt"
+                class="floating-ai__prompt"
+                type="button"
+                :disabled="isCurrentContextLoading"
+                @click="usePrompt(prompt)"
+              >
+                {{ prompt }}
+              </button>
+            </div>
+
+            <p v-if="currentErrorMessage" class="floating-ai__error">{{ currentErrorMessage }}</p>
+          </div>
+
+          <div class="floating-ai__composer">
+            <textarea
+              v-model="draft"
+              class="floating-ai__input"
+              rows="3"
+              :disabled="isCurrentContextLoading"
+              :placeholder="inputPlaceholder"
+              @keydown.enter.exact.prevent="submitMessage"
+            />
+            <div class="floating-ai__composer-footer">
+              <span>{{ footerHint }}</span>
+              <button
+                class="floating-ai__send"
+                type="button"
+                :disabled="isCurrentContextLoading || !draft.trim()"
+                @click="submitMessage"
+              >
+                <i class="fa-solid fa-paper-plane"></i>
+              </button>
+            </div>
+          </div>
+        </section>
+      </transition>
+
+      <button
+        class="floating-ai__bubble"
+        :class="{ 'floating-ai__bubble--dragging': isDragging }"
+        :style="bubbleStyle"
+        type="button"
+        aria-label="打开 AI 助手"
+        @pointerdown="handleBubblePointerDown"
+        @click="handleBubbleClick"
+      >
+        <span class="floating-ai__bubble-halo"></span>
+        <span class="floating-ai__bubble-core">
+          <i class="fa-solid fa-robot"></i>
+        </span>
+      </button>
+    </div>
+  </Teleport>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { chatWithAssistant } from '@/api/assistant'
+import { useWatchStore } from '@/stores/watch'
+
+const BUBBLE_SIZE = 60
+const VIEWPORT_MARGIN = 14
+const PANEL_GAP = 14
+const POSITION_STORAGE_KEY = 'streamflex-floating-ai-position'
+
+const route = useRoute()
+const watchStore = useWatchStore()
+const isOpen = ref(false)
+const isDragging = ref(false)
+const draft = ref('')
+const bubblePosition = ref({ x: 0, y: 0 })
+const viewport = ref({ width: 0, height: 0 })
+const panelMetrics = ref({ width: 360, height: 460 })
+const panelRef = ref(null)
+const scrollBodyRef = ref(null)
+const conversations = ref({})
+const loadingContextKeys = ref([])
+const errors = ref({})
+const pointerState = {
+  id: null,
+  startX: 0,
+  startY: 0,
+  originX: 0,
+  originY: 0
+}
+const suppressClickUntil = ref(0)
+
+const currentMediaId = computed(() => (
+  route.name === 'watch' && route.params.id ? String(route.params.id) : ''
+))
+
+const currentMediaTitle = computed(() => {
+  if (!currentMediaId.value) {
+    return ''
+  }
+  return watchStore.detail?.media?.id === currentMediaId.value
+    ? watchStore.detail.media.title
+    : ''
+})
+
+const currentContextKey = computed(() => (
+  currentMediaId.value ? `watch:${currentMediaId.value}` : `route:${String(route.name ?? route.path)}`
+))
+
+const currentMessages = computed(() => conversations.value[currentContextKey.value] ?? [])
+const isCurrentContextLoading = computed(() => loadingContextKeys.value.includes(currentContextKey.value))
+const currentErrorMessage = computed(() => errors.value[currentContextKey.value] ?? '')
+
+const contextLabel = computed(() => {
+  if (currentMediaId.value) {
+    return currentMediaTitle.value
+      ? `当前影片：${currentMediaTitle.value}`
+      : '当前影片上下文已接入'
+  }
+
+  return route.meta.title
+    ? `当前页面：${route.meta.title}`
+    : '当前页面：StreamFlex'
+})
+
+const quickPrompts = computed(() => {
+  if (currentMediaId.value) {
+    const title = currentMediaTitle.value ? `《${currentMediaTitle.value}》` : '这部内容'
+    return [
+      `不剧透介绍一下${title}的看点`,
+      `${title}适合什么观众`,
+      '再推荐几部风格相近的内容'
+    ]
+  }
+
+  return [
+    '帮我推荐今晚适合看的内容',
+    '新用户从哪里开始看比较好',
+    '我想找轻松一点的剧集'
+  ]
+})
+
+const inputPlaceholder = computed(() => (
+  currentMediaId.value
+    ? '比如：这部内容最大的看点是什么？'
+    : '比如：帮我推荐一部节奏快的电影'
+))
+
+const footerHint = computed(() => (
+  currentMediaId.value
+    ? '会结合当前影片内容回答'
+    : '可以问推荐、找片和平台内容'
+))
+
+const bubbleStyle = computed(() => ({
+  left: `${bubblePosition.value.x}px`,
+  top: `${bubblePosition.value.y}px`
+}))
+
+const panelStyle = computed(() => {
+  const width = panelMetrics.value.width
+  const height = panelMetrics.value.height
+  const bubbleX = bubblePosition.value.x
+  const bubbleY = bubblePosition.value.y
+  const canOpenRight = bubbleX + BUBBLE_SIZE + PANEL_GAP + width <= viewport.value.width - VIEWPORT_MARGIN
+  const shouldOpenRight = canOpenRight || bubbleX < viewport.value.width / 2
+
+  let left = shouldOpenRight
+    ? bubbleX + BUBBLE_SIZE + PANEL_GAP
+    : bubbleX - width - PANEL_GAP
+  left = clamp(left, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, viewport.value.width - width - VIEWPORT_MARGIN))
+
+  let top = bubbleY + (BUBBLE_SIZE / 2) - (height / 2)
+  top = clamp(top, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, viewport.value.height - height - VIEWPORT_MARGIN))
+
+  return {
+    left: `${left}px`,
+    top: `${top}px`,
+    transformOrigin: `${shouldOpenRight ? 'left' : 'right'} center`
+  }
+})
+
+watch(
+  currentContextKey,
+  async () => {
+    ensureConversation()
+    draft.value = ''
+    if (isOpen.value) {
+      await nextTick()
+      measurePanel()
+      scrollToBottom()
+    }
+  },
+  { immediate: true }
+)
+
+watch(currentMessages, async () => {
+  if (!isOpen.value) {
+    return
+  }
+  await nextTick()
+  measurePanel()
+  scrollToBottom()
+}, { deep: true })
+
+watch(isOpen, async (open) => {
+  if (!open) {
+    return
+  }
+  await nextTick()
+  measurePanel()
+  scrollToBottom()
+})
+
+onMounted(() => {
+  syncViewport()
+  bubblePosition.value = clampPosition(readStoredPosition() ?? defaultBubblePosition())
+  window.addEventListener('resize', handleResize)
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
+  window.removeEventListener('keydown', handleKeydown)
+  removePointerListeners()
+})
+
+async function submitMessage() {
+  const content = draft.value.trim()
+  if (!content || isCurrentContextLoading.value) {
+    return
+  }
+
+  ensureConversation()
+
+  const contextKey = currentContextKey.value
+  const mediaId = currentMediaId.value || null
+  const userMessage = {
+    id: createMessageId(),
+    role: 'user',
+    content
+  }
+
+  const nextMessages = [...(conversations.value[contextKey] ?? []), userMessage]
+  setMessagesForContext(contextKey, nextMessages)
+  clearErrorForContext(contextKey)
+  draft.value = ''
+
+  loadingContextKeys.value = [...loadingContextKeys.value, contextKey]
+  try {
+    const response = await chatWithAssistant({
+      mediaId: mediaId || undefined,
+      messages: buildPayloadMessages(nextMessages)
+    })
+
+    appendMessageForContext(contextKey, {
+      id: createMessageId(),
+      role: 'assistant',
+      content: response.reply
+    })
+  } catch (error) {
+    setErrorForContext(contextKey, error.response?.data?.message ?? 'AI 助手暂时不可用，请稍后再试。')
+  } finally {
+    loadingContextKeys.value = loadingContextKeys.value.filter((key) => key !== contextKey)
+  }
+}
+
+function usePrompt(prompt) {
+  draft.value = prompt
+  submitMessage()
+}
+
+function handleBubbleClick() {
+  if (Date.now() < suppressClickUntil.value) {
+    return
+  }
+
+  isOpen.value = !isOpen.value
+}
+
+function handleBubblePointerDown(event) {
+  if (event.pointerType === 'mouse' && event.button !== 0) {
+    return
+  }
+
+  pointerState.id = event.pointerId
+  pointerState.startX = event.clientX
+  pointerState.startY = event.clientY
+  pointerState.originX = bubblePosition.value.x
+  pointerState.originY = bubblePosition.value.y
+  isDragging.value = false
+
+  window.addEventListener('pointermove', handlePointerMove)
+  window.addEventListener('pointerup', handlePointerUp)
+  window.addEventListener('pointercancel', handlePointerUp)
+}
+
+function handlePointerMove(event) {
+  if (event.pointerId !== pointerState.id) {
+    return
+  }
+
+  const deltaX = event.clientX - pointerState.startX
+  const deltaY = event.clientY - pointerState.startY
+
+  if (!isDragging.value && Math.hypot(deltaX, deltaY) > 6) {
+    isDragging.value = true
+  }
+
+  if (!isDragging.value) {
+    return
+  }
+
+  bubblePosition.value = clampPosition({
+    x: pointerState.originX + deltaX,
+    y: pointerState.originY + deltaY
+  })
+}
+
+function handlePointerUp(event) {
+  if (event.pointerId !== pointerState.id) {
+    return
+  }
+
+  if (isDragging.value) {
+    suppressClickUntil.value = Date.now() + 200
+    persistPosition()
+  }
+
+  pointerState.id = null
+  isDragging.value = false
+  removePointerListeners()
+}
+
+function removePointerListeners() {
+  window.removeEventListener('pointermove', handlePointerMove)
+  window.removeEventListener('pointerup', handlePointerUp)
+  window.removeEventListener('pointercancel', handlePointerUp)
+}
+
+function closePanel() {
+  isOpen.value = false
+}
+
+function handleResize() {
+  syncViewport()
+  bubblePosition.value = clampPosition(bubblePosition.value)
+  persistPosition()
+  if (isOpen.value) {
+    nextTick(() => {
+      measurePanel()
+    })
+  }
+}
+
+function handleKeydown(event) {
+  if (event.key === 'Escape' && isOpen.value) {
+    isOpen.value = false
+  }
+}
+
+function handlePanelWheel(event) {
+  const scrollContainer = scrollBodyRef.value
+  if (!scrollContainer) {
+    return
+  }
+
+  const deltaY = event.deltaY
+  if (deltaY === 0) {
+    return
+  }
+
+  const target = event.target instanceof HTMLElement ? event.target : null
+  const textarea = target?.closest('.floating-ai__input')
+  if (textarea instanceof HTMLTextAreaElement) {
+    const textareaCanScroll = textarea.scrollHeight > textarea.clientHeight
+    const textareaAtTop = textarea.scrollTop <= 0
+    const textareaAtBottom = Math.ceil(textarea.scrollTop + textarea.clientHeight) >= textarea.scrollHeight
+
+    if (
+      textareaCanScroll
+      && ((deltaY < 0 && !textareaAtTop) || (deltaY > 0 && !textareaAtBottom))
+    ) {
+      event.stopPropagation()
+      return
+    }
+  }
+
+  const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight)
+  if (maxScrollTop <= 0) {
+    event.preventDefault()
+    return
+  }
+
+  scrollContainer.scrollTop = clamp(scrollContainer.scrollTop + deltaY, 0, maxScrollTop)
+  event.preventDefault()
+}
+
+function ensureConversation() {
+  const contextKey = currentContextKey.value
+  if (conversations.value[contextKey]) {
+    return
+  }
+
+  setMessagesForContext(contextKey, [buildWelcomeMessage()])
+}
+
+function buildWelcomeMessage() {
+  if (currentMediaId.value) {
+    const title = currentMediaTitle.value ? `《${currentMediaTitle.value}》` : '当前这部内容'
+    return {
+      id: createMessageId(),
+      role: 'assistant',
+      content: `我是 StreamFlex 助手。我们可以围绕${title}聊看点、人物关系、风格特色和相似推荐。`,
+      localOnly: true
+    }
+  }
+
+  return {
+    id: createMessageId(),
+    role: 'assistant',
+    content: '我是 StreamFlex 助手。把我拖到任意位置后，随时都可以问我找片、推荐和站内内容。',
+    localOnly: true
+  }
+}
+
+function buildPayloadMessages(messages) {
+  return messages
+    .filter((message) => !message.localOnly)
+    .map(({ role, content }) => ({ role, content }))
+}
+
+function setMessagesForContext(contextKey, messages) {
+  conversations.value = {
+    ...conversations.value,
+    [contextKey]: messages
+  }
+}
+
+function appendMessageForContext(contextKey, message) {
+  const previousMessages = conversations.value[contextKey] ?? []
+  setMessagesForContext(contextKey, [...previousMessages, message])
+}
+
+function setErrorForContext(contextKey, message) {
+  errors.value = {
+    ...errors.value,
+    [contextKey]: message
+  }
+}
+
+function clearErrorForContext(contextKey) {
+  if (!errors.value[contextKey]) {
+    return
+  }
+
+  const nextErrors = { ...errors.value }
+  delete nextErrors[contextKey]
+  errors.value = nextErrors
+}
+
+function syncViewport() {
+  viewport.value = {
+    width: window.innerWidth,
+    height: window.innerHeight
+  }
+}
+
+function clampPosition(position) {
+  const maxX = Math.max(VIEWPORT_MARGIN, viewport.value.width - BUBBLE_SIZE - VIEWPORT_MARGIN)
+  const maxY = Math.max(VIEWPORT_MARGIN, viewport.value.height - BUBBLE_SIZE - VIEWPORT_MARGIN)
+
+  return {
+    x: clamp(position.x, VIEWPORT_MARGIN, maxX),
+    y: clamp(position.y, VIEWPORT_MARGIN, maxY)
+  }
+}
+
+function defaultBubblePosition() {
+  return {
+    x: Math.max(VIEWPORT_MARGIN, viewport.value.width - BUBBLE_SIZE - 24),
+    y: Math.max(VIEWPORT_MARGIN, viewport.value.height - BUBBLE_SIZE - 30)
+  }
+}
+
+function persistPosition() {
+  localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(bubblePosition.value))
+}
+
+function readStoredPosition() {
+  try {
+    const value = localStorage.getItem(POSITION_STORAGE_KEY)
+    if (!value) {
+      return null
+    }
+
+    const parsed = JSON.parse(value)
+    if (typeof parsed?.x !== 'number' || typeof parsed?.y !== 'number') {
+      return null
+    }
+
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function measurePanel() {
+  if (!panelRef.value) {
+    return
+  }
+
+  panelMetrics.value = {
+    width: panelRef.value.offsetWidth,
+    height: panelRef.value.offsetHeight
+  }
+}
+
+function scrollToBottom() {
+  if (!scrollBodyRef.value) {
+    return
+  }
+  scrollBodyRef.value.scrollTop = scrollBodyRef.value.scrollHeight
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max)
+}
+
+function createMessageId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID()
+  }
+  return `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+</script>
+
+<style scoped>
+.floating-ai {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+}
+
+.floating-ai__bubble,
+.floating-ai__panel {
+  pointer-events: auto;
+}
+
+.floating-ai__bubble {
+  position: fixed;
+  width: 60px;
+  height: 60px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+.floating-ai__bubble--dragging {
+  cursor: grabbing;
+}
+
+.floating-ai__bubble-halo {
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.4), transparent 72%);
+  animation: floating-ai-pulse 2.6s infinite ease-in-out;
+}
+
+.floating-ai__bubble-core {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  color: white;
+  font-size: 1.45rem;
+  background:
+    radial-gradient(circle at 28% 24%, rgba(255, 255, 255, 0.34), transparent 32%),
+    linear-gradient(135deg, #0f172a, #1d4ed8 58%, #14b8a6);
+  box-shadow: 0 16px 34px rgba(15, 23, 42, 0.24);
+}
+
+.floating-ai__panel {
+  position: fixed;
+  width: min(360px, calc(100vw - 24px));
+  height: min(560px, calc(100vh - 28px));
+  max-height: min(560px, calc(100vh - 28px));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0.8rem;
+  padding: 1rem;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 28px;
+  background:
+    radial-gradient(circle at top right, rgba(96, 165, 250, 0.16), transparent 28%),
+    rgba(255, 255, 255, 0.92);
+  box-shadow: 0 28px 64px rgba(15, 23, 42, 0.22);
+  backdrop-filter: blur(22px);
+  overscroll-behavior: contain;
+}
+
+.floating-ai__panel-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.floating-ai__eyebrow {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.floating-ai__panel-header h2 {
+  margin: 0.3rem 0 0;
+  font-size: 1.2rem;
+}
+
+.floating-ai__close {
+  width: 2.2rem;
+  height: 2.2rem;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.floating-ai__context {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0.55rem 0.8rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--text-subtle);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.floating-ai__context span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floating-ai__body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+
+.floating-ai__body::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.floating-ai__messages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.floating-ai__message {
+  display: grid;
+  grid-template-columns: 2.4rem minmax(0, 1fr);
+  gap: 0.7rem;
+  align-items: start;
+  min-width: 0;
+}
+
+.floating-ai__message-avatar {
+  width: 2.4rem;
+  height: 2.4rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: white;
+  background: linear-gradient(135deg, var(--primary-soft), #14b8a6);
+}
+
+.floating-ai__message--user .floating-ai__message-avatar {
+  background: linear-gradient(135deg, #334155, #111827);
+}
+
+.floating-ai__message-bubble {
+  min-width: 0;
+  padding: 0.8rem 0.9rem;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  overflow: visible;
+}
+
+.floating-ai__message--user .floating-ai__message-bubble {
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.98), rgba(51, 65, 85, 0.94));
+  color: white;
+}
+
+.floating-ai__message-label {
+  display: inline-block;
+  margin-bottom: 0.35rem;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.floating-ai__message--user .floating-ai__message-label {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.floating-ai__message-bubble p {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.65;
+  font-size: 0.95rem;
+}
+
+.floating-ai__typing {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-self: start;
+  padding: 0.75rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.floating-ai__typing span {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  animation: floating-ai-bounce 1s infinite ease-in-out;
+}
+
+.floating-ai__typing span:nth-child(2) {
+  animation-delay: 0.12s;
+}
+
+.floating-ai__typing span:nth-child(3) {
+  animation-delay: 0.24s;
+}
+
+.floating-ai__prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.floating-ai__prompt {
+  min-height: 2rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--text-subtle);
+  cursor: pointer;
+  font-size: 0.84rem;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.floating-ai__prompt:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.08);
+}
+
+.floating-ai__prompt:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.floating-ai__error {
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  border-radius: 14px;
+  background: rgba(254, 242, 242, 0.96);
+  color: #b91c1c;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.floating-ai__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-height: 0;
+}
+
+.floating-ai__input {
+  width: 100%;
+  min-height: 88px;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--text-main);
+  outline: none;
+  resize: none;
+}
+
+.floating-ai__input:focus {
+  border-color: rgba(59, 130, 246, 0.38);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.12);
+}
+
+.floating-ai__composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.floating-ai__composer-footer span {
+  color: var(--text-soft);
+  font-size: 0.84rem;
+}
+
+.floating-ai__send {
+  width: 2.7rem;
+  height: 2.7rem;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #0f172a, #1d4ed8);
+  color: white;
+  cursor: pointer;
+  box-shadow: 0 14px 28px rgba(15, 23, 42, 0.2);
+}
+
+.floating-ai__send:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  box-shadow: none;
+}
+
+.floating-ai-panel-enter-active,
+.floating-ai-panel-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.floating-ai-panel-enter-from,
+.floating-ai-panel-leave-to {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+@keyframes floating-ai-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+
+  50% {
+    transform: scale(1.06);
+    opacity: 0.9;
+  }
+}
+
+@keyframes floating-ai-bounce {
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+@media (max-width: 560px) {
+  .floating-ai__panel {
+    width: calc(100vw - 20px);
+    height: min(560px, calc(100vh - 20px));
+    max-height: calc(100vh - 20px);
+    padding: 0.9rem;
+    border-radius: 24px;
+  }
+
+  .floating-ai__composer-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .floating-ai__send {
+    width: 100%;
+  }
+}
+</style>

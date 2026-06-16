@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1f2937"/>
+      <stop offset="50%" stop-color="#4b5563"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <g fill="#f8fafc" opacity="0.16">
+    <circle cx="160" cy="160" r="92"/>
+    <circle cx="310" cy="190" r="110"/>
+    <circle cx="470" cy="150" r="100"/>
+    <circle cx="620" cy="190" r="90"/>
+  </g>
+  <text x="56" y="300" font-size="46" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">迷雾之城</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#e5e7eb">VIP 抢先  ·  迷雾悬案</text>
+</svg>

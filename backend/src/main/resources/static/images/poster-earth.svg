@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="405" viewBox="0 0 720 405">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="405" fill="url(#bg)"/>
+  <circle cx="515" cy="150" r="88" fill="#22c55e" opacity="0.2"/>
+  <circle cx="515" cy="150" r="56" fill="#38bdf8" opacity="0.28"/>
+  <text x="56" y="300" font-size="42" font-family="Segoe UI, Arial, sans-serif" fill="#ffffff" font-weight="700">地球脉动：未来篇</text>
+  <text x="56" y="344" font-size="22" font-family="Segoe UI, Arial, sans-serif" fill="#ccfbf1">4K Dolby Atmos 特别版</text>
+</svg>
