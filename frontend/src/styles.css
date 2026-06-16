@@ -69,6 +69,22 @@ video {
   min-height: 100vh;
 }
 
+.route-transition-frame {
+  width: 100%;
+  transform-origin: 50% 2rem;
+  will-change: opacity, transform;
+}
+
+.route-transition-frame--admin-page {
+  transform-origin: 0 1rem;
+}
+
+.auth-route-shell {
+  min-height: 100vh;
+  transform-origin: 50% 2rem;
+  will-change: opacity, transform;
+}
+
 .app-shell {
   position: relative;
   min-height: 100vh;
@@ -2549,5 +2565,24 @@ video {
     top: 1rem;
     right: 1rem;
     width: calc(100vw - 1.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .route-transition-frame {
+    transform: none !important;
+    will-change: auto;
   }
 }

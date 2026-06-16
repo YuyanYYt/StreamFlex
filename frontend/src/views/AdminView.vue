@@ -20,13 +20,14 @@
       </div>
     </section>
 
-    <RouterView />
+    <AnimatedRouterView scope="admin-page" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { RouterView, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import AnimatedRouterView from '@/components/shared/AnimatedRouterView.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 
