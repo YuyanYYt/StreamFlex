@@ -3,26 +3,103 @@ spring:
     name: streamflex-backend
   autoconfigure:
     exclude:
-      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+      - org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
   servlet:
     multipart:
       max-file-size: 500MB
       max-request-size: 550MB
+  datasource:
+    url: ${DATABASE_URL:jdbc:h2:file:./data/streamflex;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH}
+    username: ${DATABASE_USERNAME:sa}
+    password: ${DATABASE_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:40}
+      minimum-idle: ${DB_POOL_MIN_IDLE:8}
+      connection-timeout: 3000
+      validation-timeout: 1000
+      max-lifetime: 1800000
+      leak-detection-threshold: 60000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+  flyway:
+    baseline-on-migrate: ${FLYWAY_BASELINE_ON_MIGRATE:true}
+  data:
+    redis:
+      repositories:
+        enabled: false
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 1500ms
+      connect-timeout: 1000ms
+
+server:
+  compression:
+    enabled: true
+    min-response-size: 1024
+  tomcat:
+    threads:
+      max: ${SERVER_MAX_THREADS:240}
+      min-spare: 20
+    accept-count: 400
 
 streamflex:
+  redis:
+    enabled: ${REDIS_ENABLED:true}
+    key-prefix: ${REDIS_KEY_PREFIX:streamflex:}
+  bootstrap:
+    seed-demo-users: ${SEED_DEMO_USERS:true}
+    admin-email: ${ADMIN_BOOTSTRAP_EMAIL:admin@streamflex.dev}
+    admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:StreamFlexAdmin123!}
   security:
-    secret: streamflex-demo-secret-please-change-in-production
+    secret: ${JWT_SECRET:streamflex-development-jwt-secret-change-me-2026-at-least-32-bytes}
+    issuer: ${JWT_ISSUER:streamflex-api}
+    audience: ${JWT_AUDIENCE:streamflex-web}
+    access-token-minutes: ${JWT_ACCESS_TOKEN_MINUTES:120}
+    cors-origins: ${CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173}
+    auth-attempts-per-minute: ${AUTH_ATTEMPTS_PER_MINUTE:20}
   storage:
     root-path: storage
   ai:
-    enabled: false
-    base-url: https://api.openai.com/v1
+    enabled: ${AI_ENABLED:true}
+    base-url: ${ARK_BASE_URL:https://ark.cn-beijing.volces.com/api/v3}
     chat-url:
     api-key:
-    model: gpt-4o-mini
+    model: ${ARK_MODEL:doubao-seed-evolving}
+    agent-url: ${AI_AGENT_URL:http://127.0.0.1:8090}
+    agent-token: ${AGENT_INTERNAL_TOKEN:}
     system-prompt: >
       你是 StreamFlex 的 AI 观影助手。请优先围绕用户当前观看的内容回答问题，
       支持剧情亮点、角色关系、风格介绍、同类推荐和平台使用指引。
       如果用户的问题和当前内容无关，也可以简洁回答，但不要编造不存在的影片设定。
     temperature: 0.7
-    read-timeout-seconds: 45
+    read-timeout-seconds: ${AI_READ_TIMEOUT_SECONDS:600}
+    max-concurrent-requests: ${AI_MAX_CONCURRENT_REQUESTS:12}
+    video-analysis-fps: ${AI_VIDEO_ANALYSIS_FPS:0.5}
+    max-inline-video-bytes: ${AI_MAX_INLINE_VIDEO_BYTES:20971520}
+  payment:
+    provider: ${PAYMENT_PROVIDER:mock}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:streamflex-development-payment-webhook-secret}
+    mock-enabled: ${PAYMENT_MOCK_ENABLED:true}
+    order-expire-minutes: ${PAYMENT_ORDER_EXPIRE_MINUTES:15}
+
+management:
+  health:
+    redis:
+      enabled: ${REDIS_HEALTH_ENABLED:false}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true

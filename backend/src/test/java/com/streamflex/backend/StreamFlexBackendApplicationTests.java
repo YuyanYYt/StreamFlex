@@ -10,6 +10,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.containsString;
@@ -27,6 +28,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
 class StreamFlexBackendApplicationTests {
 
@@ -256,6 +258,51 @@ class StreamFlexBackendApplicationTests {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.vipActive").value(true))
             .andExpect(jsonPath("$.heroTitle", containsString("07")));
+    }
+
+    @Test
+    void paymentOrderCreationIsIdempotentAndMockPaymentActivatesVip() throws Exception {
+        String token = loginDemoUser();
+        String requestBody = """
+            {
+              "planId": "pro-year"
+            }
+            """;
+
+        String firstOrder = mockMvc.perform(post("/api/payments/orders")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("Idempotency-Key", "payment-test-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("PENDING"))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+
+        String secondOrder = mockMvc.perform(post("/api/payments/orders")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("Idempotency-Key", "payment-test-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+
+        String firstOrderId = objectMapper.readTree(firstOrder).get("id").asText();
+        String secondOrderId = objectMapper.readTree(secondOrder).get("id").asText();
+        org.junit.jupiter.api.Assertions.assertEquals(firstOrderId, secondOrderId);
+
+        mockMvc.perform(post("/api/payments/orders/{orderId}/mock-pay", firstOrderId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("PAID"));
+
+        mockMvc.perform(get("/api/auth/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.vipActive").value(true));
     }
 
     @Test

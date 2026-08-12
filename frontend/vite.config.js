@@ -1,37 +1,43 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 
-export default defineConfig({
-  plugins: [vue()],
-  resolve: {
-    alias: {
-      '@': resolve(__dirname, './src')
-    }
-  },
-  server: {
-    host: '127.0.0.1',
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true
-      },
-      '/media': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true
-      },
-      '/images': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true
-      },
-      '/uploads': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true
-      },
-      '/ws': {
-        target: 'ws://127.0.0.1:8080',
-        ws: true,
-        changeOrigin: true
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+  const backendUrl = env.VITE_BACKEND_URL || 'http://127.0.0.1:8080'
+  const backendWsUrl = backendUrl.replace(/^http/, 'ws')
+
+  return {
+    plugins: [vue()],
+    resolve: {
+      alias: {
+        '@': resolve(__dirname, './src')
+      }
+    },
+    server: {
+      host: '127.0.0.1',
+      proxy: {
+        '/api': {
+          target: backendUrl,
+          changeOrigin: true
+        },
+        '/media': {
+          target: backendUrl,
+          changeOrigin: true
+        },
+        '/images': {
+          target: backendUrl,
+          changeOrigin: true
+        },
+        '/uploads': {
+          target: backendUrl,
+          changeOrigin: true
+        },
+        '/ws': {
+          target: backendWsUrl,
+          ws: true,
+          changeOrigin: true
+        }
       }
     }
   }

@@ -11,8 +11,8 @@
         >
           <header class="floating-ai__panel-header">
             <div>
-              <p class="floating-ai__eyebrow">StreamFlex 助手</p>
-              <h2>帮你找片</h2>
+              <p class="floating-ai__eyebrow">{{ currentMediaId ? '影片解析' : 'StreamFlex 助手' }}</p>
+              <h2>{{ currentMediaId ? '剧情 AI' : '帮你找片' }}</h2>
             </div>
             <button
               class="floating-ai__close"
@@ -43,6 +43,30 @@
                 <div class="floating-ai__message-bubble">
                   <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
                   <p>{{ message.content }}</p>
+                  <div
+                    v-if="message.recommendations?.length"
+                    class="floating-ai__recommendations"
+                    aria-label="推荐影片"
+                  >
+                    <RouterLink
+                      v-for="item in message.recommendations"
+                      :key="item.id"
+                      class="floating-ai__recommendation-card"
+                      :data-testid="`recommendation-card-${item.id}`"
+                      :to="{ name: 'watch', params: { id: item.id } }"
+                      @click="closePanel"
+                    >
+                      <img :src="item.posterUrl" :alt="item.title">
+                      <span class="floating-ai__recommendation-copy">
+                        <strong>{{ item.title }}</strong>
+                        <small>{{ item.year }} · {{ item.region }} · {{ item.quality }}</small>
+                        <span class="floating-ai__recommendation-action">
+                          查看详情
+                          <i class="fa-solid fa-arrow-right"></i>
+                        </span>
+                      </span>
+                    </RouterLink>
+                  </div>
                 </div>
               </article>
 
@@ -72,6 +96,7 @@
           <div class="floating-ai__composer">
             <textarea
               v-model="draft"
+              :data-testid="currentMediaId ? 'story-ai-input' : 'recommendation-ai-input'"
               class="floating-ai__input"
               rows="3"
               :disabled="isCurrentContextLoading"
@@ -82,6 +107,7 @@
               <span>{{ footerHint }}</span>
               <button
                 class="floating-ai__send"
+                :data-testid="currentMediaId ? 'story-ai-send' : 'recommendation-ai-send'"
                 type="button"
                 :disabled="isCurrentContextLoading || !draft.trim()"
                 @click="submitMessage"
@@ -95,6 +121,7 @@
 
       <button
         class="floating-ai__bubble"
+        :data-testid="currentMediaId ? 'story-ai-bubble' : 'recommendation-ai-bubble'"
         :class="{ 'floating-ai__bubble--dragging': isDragging }"
         :style="bubbleStyle"
         type="button"
@@ -114,7 +141,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { chatWithAssistant } from '@/api/assistant'
+import { chatWithAssistant, chatWithStoryAi } from '@/api/assistant'
 import { useWatchStore } from '@/stores/watch'
 
 const BUBBLE_SIZE = 60
@@ -181,9 +208,9 @@ const quickPrompts = computed(() => {
   if (currentMediaId.value) {
     const title = currentMediaTitle.value ? `《${currentMediaTitle.value}》` : '这部内容'
     return [
-      `不剧透介绍一下${title}的看点`,
-      `${title}适合什么观众`,
-      '再推荐几部风格相近的内容'
+      `按时间线概括${title}的内容`,
+      `${title}的核心观点是什么`,
+      '这段视频讲了哪些关键产品或技术'
     ]
   }
 
@@ -302,7 +329,8 @@ async function submitMessage() {
 
   loadingContextKeys.value = [...loadingContextKeys.value, contextKey]
   try {
-    const response = await chatWithAssistant({
+    const chatApi = mediaId ? chatWithStoryAi : chatWithAssistant
+    const response = await chatApi({
       mediaId: mediaId || undefined,
       messages: buildPayloadMessages(nextMessages)
     })
@@ -310,7 +338,8 @@ async function submitMessage() {
     appendMessageForContext(contextKey, {
       id: createMessageId(),
       role: 'assistant',
-      content: response.reply
+      content: response.reply,
+      recommendations: mediaId ? [] : (response.recommendations ?? [])
     })
   } catch (error) {
     setErrorForContext(contextKey, error.response?.data?.message ?? 'AI 助手暂时不可用，请稍后再试。')
@@ -465,7 +494,7 @@ function buildWelcomeMessage() {
     return {
       id: createMessageId(),
       role: 'assistant',
-      content: `我是 StreamFlex 助手。我们可以围绕${title}聊看点、人物关系、风格特色和相似推荐。`,
+      content: `我是这部视频的剧情 AI。可以依据${title}一次解析后保存在本地的摘要、梗概和章节，回答视频讲了什么；不会检索其他影片。`,
       localOnly: true
     }
   }
@@ -790,6 +819,72 @@ function createMessageId() {
   white-space: pre-wrap;
   line-height: 1.65;
   font-size: 0.95rem;
+}
+
+.floating-ai__recommendations {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+}
+
+.floating-ai__recommendation-card {
+  display: grid;
+  grid-template-columns: 4.2rem minmax(0, 1fr);
+  gap: 0.65rem;
+  padding: 0.55rem;
+  border: 1px solid rgba(59, 130, 246, 0.14);
+  border-radius: 15px;
+  color: inherit;
+  background: rgba(239, 246, 255, 0.78);
+  text-decoration: none;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.floating-ai__recommendation-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(37, 99, 235, 0.32);
+  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.12);
+}
+
+.floating-ai__recommendation-card img {
+  width: 4.2rem;
+  height: 5.4rem;
+  object-fit: cover;
+  border-radius: 11px;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.floating-ai__recommendation-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.24rem;
+}
+
+.floating-ai__recommendation-copy strong {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-main);
+  font-size: 0.9rem;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.floating-ai__recommendation-copy small {
+  color: var(--text-soft);
+  font-size: 0.75rem;
+}
+
+.floating-ai__recommendation-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: auto;
+  color: #1d4ed8;
+  font-size: 0.78rem;
+  font-weight: 800;
 }
 
 .floating-ai__typing {

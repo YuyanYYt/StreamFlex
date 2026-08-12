@@ -2,45 +2,59 @@ package com.streamflex.backend.service;
 
 import com.streamflex.backend.dto.RegisterRequest;
 import com.streamflex.backend.dto.UpdateProfileRequest;
+import com.streamflex.backend.config.BootstrapProperties;
 import com.streamflex.backend.model.SeedUserAccount;
 import com.streamflex.backend.model.UserAccount;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.Base64;
+import com.streamflex.backend.repository.UserRepository;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class UserService {
 
-    private final Map<String, UserAccount> usersById = new ConcurrentHashMap<>();
-    private final Map<String, String> userIdsByEmail = new ConcurrentHashMap<>();
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final BootstrapProperties bootstrapProperties;
 
-    public UserService(SeedDataService seedDataService) {
-        seedDataService.userItems().forEach(this::registerSeedUser);
-        registerDefaultAdmin();
+    public UserService(
+        UserRepository userRepository,
+        PasswordEncoder passwordEncoder,
+        SeedDataService seedDataService,
+        BootstrapProperties bootstrapProperties
+    ) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.bootstrapProperties = bootstrapProperties;
+        initializeSeedUsers(seedDataService);
     }
 
+    @Transactional(readOnly = true)
     public Optional<UserAccount> findById(String userId) {
-        return Optional.ofNullable(usersById.get(userId));
+        return userRepository.findById(userId);
     }
 
+    @Transactional(readOnly = true)
     public Optional<UserAccount> findActiveById(String userId) {
         return findById(userId).filter(user -> !user.isDisabled());
     }
 
+    @Transactional(readOnly = true)
     public UserAccount requireUser(String userId) {
         return findById(userId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在"));
     }
 
+    @Transactional(readOnly = true)
     public UserAccount requireAdmin(String userId) {
         UserAccount user = requireUser(userId);
         if (!user.isAdmin()) {
@@ -49,9 +63,10 @@ public class UserService {
         return user;
     }
 
+    @Transactional
     public UserAccount register(RegisterRequest request) {
         String email = normalizeEmail(request.email());
-        if (userIdsByEmail.containsKey(email)) {
+        if (userRepository.existsByEmailIgnoreCase(email)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该邮箱已注册");
         }
 
@@ -59,34 +74,27 @@ public class UserService {
             "u-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
             request.nickname().trim(),
             email,
-            hashPassword(request.password()),
+            passwordEncoder.encode(request.password()),
             null,
-            request.phone(),
+            normalizeNullable(request.phone()),
             false,
             null,
             false,
             false
         );
 
-        usersById.put(user.getId(), user);
-        userIdsByEmail.put(email, user.getId());
-        return user;
+        try {
+            return userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException exception) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该邮箱已注册");
+        }
     }
 
+    @Transactional(readOnly = true)
     public UserAccount authenticate(String email, String rawPassword) {
-        String userId = userIdsByEmail.get(normalizeEmail(email));
-        if (userId == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "邮箱或密码错误");
-        }
-
-        UserAccount user = usersById.get(userId);
-        if (
-            user == null ||
-            !MessageDigest.isEqual(
-                user.getPasswordHash().getBytes(StandardCharsets.UTF_8),
-                hashPassword(rawPassword).getBytes(StandardCharsets.UTF_8)
-            )
-        ) {
+        UserAccount user = userRepository.findByEmailIgnoreCase(normalizeEmail(email))
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "邮箱或密码错误"));
+        if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "邮箱或密码错误");
         }
         if (user.isDisabled()) {
@@ -95,115 +103,175 @@ public class UserService {
         return user;
     }
 
+    @Transactional
     public UserAccount activateVip(String userId) {
-        UserAccount user = requireUser(userId);
-        user.activateVip();
-        return user;
+        return activateVip(userId, 365);
     }
 
+    @Transactional
+    public UserAccount activateVip(String userId, int durationDays) {
+        UserAccount user = requireUser(userId);
+        user.activateVip(durationDays);
+        return userRepository.save(user);
+    }
+
+    @Transactional
     public UserAccount updateVipStatus(String userId, boolean active) {
         UserAccount user = requireUser(userId);
         user.updateVipStatus(active);
-        return user;
+        return userRepository.save(user);
     }
 
+    @Transactional
     public UserAccount updateDisabledStatus(String userId, boolean disabled) {
         UserAccount user = requireUser(userId);
         if ("u-admin".equals(user.getId()) && disabled) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "默认管理员不能被停用");
         }
         user.updateDisabledStatus(disabled);
-        return user;
+        return userRepository.save(user);
     }
 
+    @Transactional
     public UserAccount updateProfile(String userId, UpdateProfileRequest request) {
         UserAccount user = requireUser(userId);
-        String phone = request.phone() == null || request.phone().isBlank() ? null : request.phone().trim();
-        String avatarUrl = request.avatarUrl() == null || request.avatarUrl().isBlank() ? null : request.avatarUrl().trim();
-        user.updateProfile(request.nickname().trim(), phone, avatarUrl);
-        return user;
+        user.updateProfile(
+            request.nickname().trim(),
+            normalizeNullable(request.phone()),
+            normalizeNullable(request.avatarUrl())
+        );
+        return userRepository.save(user);
     }
 
+    @Transactional
+    public UserAccount addFavorite(String userId, String mediaId) {
+        UserAccount user = requireUser(userId);
+        user.addFavorite(mediaId);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public UserAccount removeFavorite(String userId, String mediaId) {
+        UserAccount user = requireUser(userId);
+        user.removeFavorite(mediaId);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public UserAccount updateHistory(String userId, String mediaId, double progressSeconds, double durationSeconds) {
+        UserAccount user = requireUser(userId);
+        user.updateHistory(mediaId, progressSeconds, durationSeconds);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public UserAccount removeHistory(String userId, String mediaId) {
+        UserAccount user = requireUser(userId);
+        user.removeHistory(mediaId);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public UserAccount clearHistory(String userId) {
+        UserAccount user = requireUser(userId);
+        user.clearHistory();
+        return userRepository.save(user);
+    }
+
+    @Transactional(readOnly = true)
     public List<UserAccount> listUsers() {
-        return usersById.values().stream()
+        return userRepository.findAll().stream()
             .sorted(Comparator.comparing(UserAccount::getEmail))
             .toList();
     }
 
+    @Transactional(readOnly = true)
     public long countUsers() {
-        return usersById.size();
+        return userRepository.count();
     }
 
+    @Transactional(readOnly = true)
     public long countVipUsers() {
-        return usersById.values().stream().filter(UserAccount::isVipActive).count();
+        return userRepository.countActiveVipUsers(LocalDate.now(ZoneOffset.UTC));
     }
 
+    @Transactional(readOnly = true)
     public long countDisabledUsers() {
-        return usersById.values().stream().filter(UserAccount::isDisabled).count();
+        return userRepository.countByDisabledTrue();
     }
 
+    @Transactional(readOnly = true)
     public long countTotalFavorites() {
-        return usersById.values().stream().mapToLong(user -> user.getFavoritesSnapshot().size()).sum();
+        return userRepository.countAllFavorites();
     }
 
+    @Transactional(readOnly = true)
     public long countFavoritesForMedia(String mediaId) {
-        return usersById.values().stream().filter(user -> user.hasFavorite(mediaId)).count();
+        return userRepository.countFavoritesForMedia(mediaId);
     }
 
+    @Transactional(readOnly = true)
     public long countTotalHistoryEntries() {
-        return usersById.values().stream().mapToLong(UserAccount::getHistoryCount).sum();
+        return userRepository.countAllHistoryEntries();
     }
 
+    @Transactional
     public void purgeMediaReferences(String mediaId) {
-        usersById.values().forEach(user -> user.purgeMediaReferences(mediaId));
+        userRepository.findAll().forEach(user -> user.purgeMediaReferences(mediaId));
     }
 
-    private void registerSeedUser(SeedUserAccount seedUserAccount) {
+    private void initializeSeedUsers(SeedDataService seedDataService) {
+        if (bootstrapProperties.isSeedDemoUsers()) {
+            seedDataService.userItems().forEach(this::registerSeedUserIfMissing);
+        }
+        registerDefaultAdminIfMissing();
+    }
+
+    private void registerSeedUserIfMissing(SeedUserAccount seed) {
+        if (userRepository.existsById(seed.id()) || userRepository.existsByEmailIgnoreCase(seed.email())) {
+            return;
+        }
         UserAccount user = new UserAccount(
-            seedUserAccount.id(),
-            seedUserAccount.nickname(),
-            normalizeEmail(seedUserAccount.email()),
-            hashPassword(seedUserAccount.password()),
-            seedUserAccount.avatarUrl(),
-            seedUserAccount.phone(),
-            seedUserAccount.vipActive(),
-            seedUserAccount.vipExpireAt(),
+            seed.id(),
+            seed.nickname(),
+            normalizeEmail(seed.email()),
+            passwordEncoder.encode(seed.password()),
+            seed.avatarUrl(),
+            seed.phone(),
+            seed.vipActive(),
+            seed.vipExpireAt(),
             false,
-            seedUserAccount.disabled()
+            seed.disabled()
         );
-        user.addFavorites(seedUserAccount.favorites());
-        user.addHistory(seedUserAccount.watchHistory());
-        usersById.put(user.getId(), user);
-        userIdsByEmail.put(user.getEmail(), user.getId());
+        user.addFavorites(seed.favorites());
+        user.addHistory(seed.watchHistory());
+        userRepository.save(user);
     }
 
-    private void registerDefaultAdmin() {
-        UserAccount admin = new UserAccount(
+    private void registerDefaultAdminIfMissing() {
+        String adminEmail = normalizeEmail(bootstrapProperties.getAdminEmail());
+        if (userRepository.existsById("u-admin") || userRepository.existsByEmailIgnoreCase(adminEmail)) {
+            return;
+        }
+        userRepository.save(new UserAccount(
             "u-admin",
             "StreamFlex 管理员",
-            normalizeEmail("admin@streamflex.dev"),
-            hashPassword("StreamFlexAdmin123!"),
+            adminEmail,
+            passwordEncoder.encode(bootstrapProperties.getAdminPassword()),
             null,
             null,
             true,
-            null,
+            LocalDate.now(ZoneOffset.UTC).plusYears(100),
             true,
             false
-        );
-        usersById.put(admin.getId(), admin);
-        userIdsByEmail.put(admin.getEmail(), admin.getId());
+        ));
     }
 
     private String normalizeEmail(String email) {
         return email.trim().toLowerCase();
     }
 
-    private String hashPassword(String value) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return Base64.getEncoder().encodeToString(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception exception) {
-            throw new IllegalStateException("Unable to hash password", exception);
-        }
+    private String normalizeNullable(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

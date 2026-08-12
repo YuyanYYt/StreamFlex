@@ -47,15 +47,27 @@ public class FileStorageService {
 
     public UploadResponse storePoster(MultipartFile file) {
         validateFile(file, POSTER_TYPES, 2 * 1024 * 1024L, "请上传 JPG、PNG、WEBP 或 SVG 图片，大小不超过 2MB");
-        return store(file, posterDirectory, "/uploads/posters/");
+        return store(file, posterDirectory, "/uploads/posters/").response();
     }
 
-    public UploadResponse storeVideo(MultipartFile file) {
+    public StoredUpload storeVideoForValidation(MultipartFile file) {
         validateFile(file, VIDEO_TYPES, 500 * 1024 * 1024L, "请上传 MP4 或 WEBM 视频，大小不超过 500MB");
         return store(file, videoDirectory, "/uploads/videos/");
     }
 
-    private UploadResponse store(MultipartFile file, Path targetDirectory, String publicPrefix) {
+    public void deleteStoredFile(Path path) {
+        try {
+            Path normalized = path.toAbsolutePath().normalize();
+            Path allowedRoot = Paths.get(storageProperties.rootPath()).toAbsolutePath().normalize();
+            if (normalized.startsWith(allowedRoot)) {
+                Files.deleteIfExists(normalized);
+            }
+        } catch (IOException ignored) {
+            // 失败回滚时尽力清理，原异常仍由调用方返回。
+        }
+    }
+
+    private StoredUpload store(MultipartFile file, Path targetDirectory, String publicPrefix) {
         String extension = extractExtension(file.getOriginalFilename());
         String filename = UUID.randomUUID().toString().replace("-", "") + extension;
         Path targetPath = targetDirectory.resolve(filename).normalize();
@@ -66,11 +78,14 @@ public class FileStorageService {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "文件保存失败");
         }
 
-        return new UploadResponse(
-            publicPrefix + filename,
-            filename,
-            file.getContentType(),
-            file.getSize()
+        return new StoredUpload(
+            UploadResponse.storedOnly(
+                publicPrefix + filename,
+                filename,
+                file.getContentType(),
+                file.getSize()
+            ),
+            targetPath
         );
     }
 
@@ -94,5 +109,8 @@ public class FileStorageService {
             return "";
         }
         return originalFilename.substring(originalFilename.lastIndexOf('.')).toLowerCase(Locale.ROOT);
+    }
+
+    public record StoredUpload(UploadResponse response, Path path) {
     }
 }

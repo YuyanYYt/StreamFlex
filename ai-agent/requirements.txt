@@ -1,0 +1,10 @@
+# Python 3.11-3.14. The ranges keep macOS ARM64 wheels installable while
+# preventing silent major-version API breaks.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+pydantic>=2.9,<3
+python-dotenv>=1.0,<2
+volcengine-python-sdk[ark]>=4.0,<6
+av>=16,<19
+numpy>=2.0,<3
+pillow>=11,<13

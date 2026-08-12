@@ -1,0 +1,28 @@
+spring:
+  datasource:
+    url: ${DATABASE_URL}
+    username: ${DATABASE_USERNAME}
+    password: ${DATABASE_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    baseline-on-migrate: ${FLYWAY_BASELINE_ON_MIGRATE:false}
+
+streamflex:
+  redis:
+    enabled: ${REDIS_ENABLED:true}
+  bootstrap:
+    seed-demo-users: false
+    admin-email: ${ADMIN_BOOTSTRAP_EMAIL}
+    admin-password: ${ADMIN_BOOTSTRAP_PASSWORD}
+  security:
+    secret: ${JWT_SECRET}
+  payment:
+    mock-enabled: false
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET}
+
+management:
+  health:
+    redis:
+      enabled: ${REDIS_HEALTH_ENABLED:true}

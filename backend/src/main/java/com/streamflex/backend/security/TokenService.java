@@ -1,84 +1,70 @@
 package com.streamflex.backend.security;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.streamflex.backend.model.UserAccount;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Instant;
-import java.util.Base64;
-import java.util.Map;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
 import java.util.Optional;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
+import java.util.UUID;
+import javax.crypto.SecretKey;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
 public class TokenService {
 
-    private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
-    private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
+    private final SecretKey signingKey;
+    private final String issuer;
+    private final String audience;
+    private final long accessTokenMinutes;
 
-    private final ObjectMapper objectMapper;
-
-    @Value("${streamflex.security.secret}")
-    private String secret;
-
-    public TokenService(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+    public TokenService(
+        @Value("${streamflex.security.secret}") String secret,
+        @Value("${streamflex.security.issuer}") String issuer,
+        @Value("${streamflex.security.audience}") String audience,
+        @Value("${streamflex.security.access-token-minutes}") long accessTokenMinutes
+    ) {
+        this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.issuer = issuer;
+        this.audience = audience;
+        this.accessTokenMinutes = Math.max(5, accessTokenMinutes);
     }
 
     public String generateToken(UserAccount user) {
-        try {
-            String header = encode(Map.of("alg", "HS256", "typ", "JWT"));
-            String payload = encode(
-                Map.of(
-                    "sub", user.getId(),
-                    "email", user.getEmail(),
-                    "nickname", user.getNickname(),
-                    "exp", Instant.now().plusSeconds(60L * 60L * 24L * 7L).getEpochSecond()
-                )
-            );
-            String signature = sign(header + "." + payload);
-            return header + "." + payload + "." + signature;
-        } catch (Exception exception) {
-            throw new IllegalStateException("Unable to create token", exception);
-        }
+        Instant issuedAt = Instant.now();
+        Instant expiresAt = issuedAt.plus(accessTokenMinutes, ChronoUnit.MINUTES);
+        return Jwts.builder()
+            .subject(user.getId())
+            .issuer(issuer)
+            .audience().add(audience).and()
+            .issuedAt(Date.from(issuedAt))
+            .expiration(Date.from(expiresAt))
+            .id(UUID.randomUUID().toString())
+            .claim("email", user.getEmail())
+            .claim("nickname", user.getNickname())
+            .claim("admin", user.isAdmin())
+            .signWith(signingKey, Jwts.SIG.HS256)
+            .compact();
     }
 
     public Optional<TokenPayload> parseToken(String token) {
         try {
-            String[] parts = token.split("\\.");
-            if (parts.length != 3) {
-                return Optional.empty();
-            }
-
-            String expectedSignature = sign(parts[0] + "." + parts[1]);
-            if (!MessageDigest.isEqual(expectedSignature.getBytes(StandardCharsets.UTF_8), parts[2].getBytes(StandardCharsets.UTF_8))) {
-                return Optional.empty();
-            }
-
-            byte[] payloadBytes = URL_DECODER.decode(parts[1]);
-            Map<String, Object> payload = objectMapper.readValue(payloadBytes, new TypeReference<>() {});
-            long expiresAt = ((Number) payload.get("exp")).longValue();
-            if (Instant.now().getEpochSecond() > expiresAt) {
-                return Optional.empty();
-            }
-            return Optional.of(new TokenPayload(String.valueOf(payload.get("sub"))));
-        } catch (Exception exception) {
+            Claims claims = Jwts.parser()
+                .verifyWith(signingKey)
+                .requireIssuer(issuer)
+                .requireAudience(audience)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+            return Optional.of(new TokenPayload(claims.getSubject()));
+        } catch (JwtException | IllegalArgumentException exception) {
             return Optional.empty();
         }
-    }
-
-    private String encode(Map<String, Object> payload) throws Exception {
-        return URL_ENCODER.encodeToString(objectMapper.writeValueAsBytes(payload));
-    }
-
-    private String sign(String value) throws Exception {
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        return URL_ENCODER.encodeToString(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
     }
 
     public record TokenPayload(String userId) {

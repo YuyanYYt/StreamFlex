@@ -13,10 +13,15 @@ public class AiProperties {
     private String baseUrl = "https://api.openai.com/v1";
     private String chatUrl = "";
     private String apiKey = "";
-    private String model = "gpt-4o-mini";
+    private String model = "doubao-seed-evolving";
+    private String agentUrl = "http://127.0.0.1:8090";
+    private String agentToken = "";
     private String systemPrompt = "";
     private double temperature = 0.7;
     private int readTimeoutSeconds = 45;
+    private int maxConcurrentRequests = 12;
+    private double videoAnalysisFps = 0.5;
+    private long maxInlineVideoBytes = 20 * 1024 * 1024L;
 
     public boolean isEnabled() {
         return enabled;
@@ -58,6 +63,22 @@ public class AiProperties {
         this.model = model;
     }
 
+    public String getAgentUrl() {
+        return agentUrl;
+    }
+
+    public void setAgentUrl(String agentUrl) {
+        this.agentUrl = agentUrl;
+    }
+
+    public String getAgentToken() {
+        return agentToken;
+    }
+
+    public void setAgentToken(String agentToken) {
+        this.agentToken = agentToken;
+    }
+
     public String getSystemPrompt() {
         return systemPrompt;
     }
@@ -82,10 +103,33 @@ public class AiProperties {
         this.readTimeoutSeconds = readTimeoutSeconds;
     }
 
+    public int getMaxConcurrentRequests() {
+        return maxConcurrentRequests;
+    }
+
+    public void setMaxConcurrentRequests(int maxConcurrentRequests) {
+        this.maxConcurrentRequests = maxConcurrentRequests;
+    }
+
+    public double getVideoAnalysisFps() {
+        return videoAnalysisFps;
+    }
+
+    public void setVideoAnalysisFps(double videoAnalysisFps) {
+        this.videoAnalysisFps = videoAnalysisFps;
+    }
+
+    public long getMaxInlineVideoBytes() {
+        return maxInlineVideoBytes;
+    }
+
+    public void setMaxInlineVideoBytes(long maxInlineVideoBytes) {
+        this.maxInlineVideoBytes = maxInlineVideoBytes;
+    }
+
     public boolean isConfigured() {
         return enabled
-            && StringUtils.hasText(resolveBaseUrl())
-            && StringUtils.hasText(model);
+            && StringUtils.hasText(agentUrl);
     }
 
     public String resolveBaseUrl() {

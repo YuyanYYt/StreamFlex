@@ -1,28 +1,89 @@
 package com.streamflex.backend.model;
 
+import jakarta.persistence.CollectionTable;
+import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
+@Entity
+@Table(
+    name = "users",
+    uniqueConstraints = @UniqueConstraint(name = "uk_users_email", columnNames = "email")
+)
 public class UserAccount {
 
-    private final String id;
+    @Id
+    @Column(length = 32, nullable = false, updatable = false)
+    private String id;
+
+    @Column(length = 80, nullable = false)
     private String nickname;
-    private final String email;
-    private final String passwordHash;
+
+    @Column(length = 190, nullable = false, updatable = false)
+    private String email;
+
+    @Column(length = 100, nullable = false)
+    private String passwordHash;
+
+    @Column(columnDefinition = "TEXT")
     private String avatarUrl;
+
+    @Column(length = 32)
     private String phone;
-    private final Set<String> favorites = ConcurrentHashMap.newKeySet();
-    private final Map<String, WatchHistoryItem> watchHistory = new ConcurrentHashMap<>();
-    private volatile boolean vipActive;
-    private volatile LocalDate vipExpireAt;
-    private final boolean admin;
-    private volatile boolean disabled;
+
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(
+        name = "user_favorites",
+        joinColumns = @JoinColumn(name = "user_id"),
+        uniqueConstraints = @UniqueConstraint(
+            name = "uk_user_favorites_user_media",
+            columnNames = {"user_id", "media_id"}
+        )
+    )
+    @Column(name = "media_id", length = 64, nullable = false)
+    private Set<String> favorites = new HashSet<>();
+
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(
+        name = "watch_history",
+        joinColumns = @JoinColumn(name = "user_id"),
+        uniqueConstraints = @UniqueConstraint(
+            name = "uk_watch_history_user_media",
+            columnNames = {"user_id", "media_id"}
+        )
+    )
+    private List<WatchHistoryItem> watchHistory = new ArrayList<>();
+
+    @Column(nullable = false)
+    private boolean vipActive;
+
+    private LocalDate vipExpireAt;
+
+    @Column(nullable = false, updatable = false)
+    private boolean admin;
+
+    @Column(nullable = false)
+    private boolean disabled;
+
+    @Version
+    private long version;
+
+    protected UserAccount() {
+    }
 
     public UserAccount(
         String id,
@@ -101,8 +162,14 @@ public class UserAccount {
     }
 
     public void activateVip() {
+        activateVip(365);
+    }
+
+    public void activateVip(int durationDays) {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate baseDate = isVipActive() && vipExpireAt != null ? vipExpireAt : today;
         this.vipActive = true;
-        this.vipExpireAt = LocalDate.now(ZoneOffset.UTC).plusDays(365);
+        this.vipExpireAt = baseDate.plusDays(Math.max(1, durationDays));
     }
 
     public void updateVipStatus(boolean active) {
@@ -144,7 +211,10 @@ public class UserAccount {
         if (items == null) {
             return;
         }
-        items.forEach(item -> watchHistory.put(item.mediaId(), item));
+        items.forEach(item -> {
+            watchHistory.removeIf(existing -> existing.mediaId().equals(item.mediaId()));
+            watchHistory.add(item);
+        });
     }
 
     public void updateHistory(String mediaId, double progressSeconds, double durationSeconds) {
@@ -152,14 +222,12 @@ public class UserAccount {
         double percent = normalizedDuration > 0
             ? Math.min(100.0, Math.max(0.0, progressSeconds / normalizedDuration * 100.0))
             : 0.0;
-        watchHistory.put(
-            mediaId,
-            new WatchHistoryItem(mediaId, progressSeconds, normalizedDuration, percent, Instant.now())
-        );
+        watchHistory.removeIf(item -> item.mediaId().equals(mediaId));
+        watchHistory.add(new WatchHistoryItem(mediaId, progressSeconds, normalizedDuration, percent, Instant.now()));
     }
 
     public void removeHistory(String mediaId) {
-        watchHistory.remove(mediaId);
+        watchHistory.removeIf(item -> item.mediaId().equals(mediaId));
     }
 
     public void clearHistory() {
@@ -168,12 +236,11 @@ public class UserAccount {
 
     public void purgeMediaReferences(String mediaId) {
         favorites.remove(mediaId);
-        watchHistory.remove(mediaId);
+        removeHistory(mediaId);
     }
 
     public List<WatchHistoryItem> getHistorySnapshot() {
-        return watchHistory.values()
-            .stream()
+        return watchHistory.stream()
             .sorted(Comparator.comparing(WatchHistoryItem::updatedAt).reversed())
             .toList();
     }

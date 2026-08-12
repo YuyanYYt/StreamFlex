@@ -91,17 +91,47 @@ export const useProfileStore = defineStore('profile', {
     },
     async activateVip() {
       const authStore = useAuthStore()
+      const toastStore = useToastStore()
       this.activatingVip = true
       try {
-        const { data } = await http.post('/users/me/vip/activate')
+        const { data: plans } = await http.get('/payments/plans')
+        const plan = plans.find((item) => item.availableStock > 0)
+        if (!plan) {
+          throw new Error('会员方案当前已售罄')
+        }
+
+        const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `vip-${Date.now()}-${Math.random().toString(16).slice(2)}`
+        const { data: order } = await http.post(
+          '/payments/orders',
+          { planId: plan.id },
+          { headers: { 'Idempotency-Key': idempotencyKey } }
+        )
+
+        if (!order.checkoutUrl) {
+          throw new Error('订单已创建，但支付平台地址尚未配置')
+        }
+        const checkoutPath = order.checkoutUrl.replace(/^\/api/, '')
+        const { data: paidOrder } = await http.post(checkoutPath)
+        if (paidOrder.status !== 'PAID') {
+          throw new Error(`支付未完成，当前状态：${paidOrder.status}`)
+        }
+
+        const data = await authStore.fetchMe()
         if (this.profile) {
           this.profile = {
             ...this.profile,
             user: data
           }
         }
-        authStore.user = data
+        toastStore.success('StreamFlex Pro 已开通', '支付成功')
         return data
+      } catch (error) {
+        toastStore.error(
+          error.response?.data?.message || error.message || '会员支付失败，请稍后重试'
+        )
+        throw error
       } finally {
         this.activatingVip = false
       }

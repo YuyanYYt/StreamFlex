@@ -14,11 +14,16 @@ import com.streamflex.backend.dto.AdminUserStatusRequest;
 import com.streamflex.backend.dto.AdminUserView;
 import com.streamflex.backend.dto.AdminUserVipRequest;
 import com.streamflex.backend.dto.UploadResponse;
+import com.streamflex.backend.dto.MediaAnalysisResponse;
+import com.streamflex.backend.dto.KnowledgeStatusResponse;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.AdminService;
 import com.streamflex.backend.service.FileStorageService;
 import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
+import com.streamflex.backend.service.VideoAnalysisService;
+import com.streamflex.backend.service.ValidatedVideoUploadService;
+import com.streamflex.backend.service.RagKnowledgeService;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
@@ -41,17 +46,26 @@ public class AdminController {
     private final UserService userService;
     private final FileStorageService fileStorageService;
     private final RealtimeEventService realtimeEventService;
+    private final VideoAnalysisService videoAnalysisService;
+    private final ValidatedVideoUploadService validatedVideoUploadService;
+    private final RagKnowledgeService ragKnowledgeService;
 
     public AdminController(
         AdminService adminService,
         UserService userService,
         FileStorageService fileStorageService,
-        RealtimeEventService realtimeEventService
+        RealtimeEventService realtimeEventService,
+        VideoAnalysisService videoAnalysisService,
+        ValidatedVideoUploadService validatedVideoUploadService,
+        RagKnowledgeService ragKnowledgeService
     ) {
         this.adminService = adminService;
         this.userService = userService;
         this.fileStorageService = fileStorageService;
         this.realtimeEventService = realtimeEventService;
+        this.videoAnalysisService = videoAnalysisService;
+        this.validatedVideoUploadService = validatedVideoUploadService;
+        this.ragKnowledgeService = ragKnowledgeService;
     }
 
     @GetMapping("/dashboard")
@@ -81,10 +95,32 @@ public class AdminController {
         return adminService.getMediaAnalytics(mediaId);
     }
 
+    @PostMapping("/media/{mediaId}/analysis")
+    public MediaAnalysisResponse analyzeMedia(@PathVariable String mediaId, Authentication authentication) {
+        requireAdmin(authentication);
+        return videoAnalysisService.queue(mediaId);
+    }
+
+    @GetMapping("/media/{mediaId}/analysis")
+    public MediaAnalysisResponse mediaAnalysis(@PathVariable String mediaId, Authentication authentication) {
+        requireAdmin(authentication);
+        return videoAnalysisService.get(mediaId);
+    }
+
+    @GetMapping("/media/{mediaId}/knowledge")
+    public KnowledgeStatusResponse mediaKnowledge(
+        @PathVariable String mediaId,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return ragKnowledgeService.knowledgeStatus(mediaId);
+    }
+
     @PostMapping("/media")
     public AdminMediaView createMedia(@Valid @RequestBody AdminMediaUpsertRequest request, Authentication authentication) {
         requireAdmin(authentication);
         AdminMediaView media = adminService.createMedia(request);
+        bindUploadedKnowledge(request.videoUrl(), media);
         realtimeEventService.publishMediaChanged("created", media.id());
         return media;
     }
@@ -97,6 +133,7 @@ public class AdminController {
     ) {
         requireAdmin(authentication);
         AdminMediaView media = adminService.updateMedia(mediaId, request);
+        bindUploadedKnowledge(request.videoUrl(), media);
         realtimeEventService.publishMediaChanged("updated", media.id());
         return media;
     }
@@ -118,7 +155,7 @@ public class AdminController {
     @PostMapping(value = "/uploads/video", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public UploadResponse uploadVideo(@RequestParam("file") MultipartFile file, Authentication authentication) {
         requireAdmin(authentication);
-        return fileStorageService.storeVideo(file);
+        return validatedVideoUploadService.uploadAndIndex(file);
     }
 
     @GetMapping("/users")
@@ -195,5 +232,11 @@ public class AdminController {
     private void requireAdmin(Authentication authentication) {
         AuthenticatedUser authenticatedUser = (AuthenticatedUser) authentication.getPrincipal();
         userService.requireAdmin(authenticatedUser.userId());
+    }
+
+    private void bindUploadedKnowledge(String videoUrl, AdminMediaView media) {
+        if (videoUrl != null && videoUrl.startsWith("/uploads/videos/")) {
+            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
+        }
     }
 }

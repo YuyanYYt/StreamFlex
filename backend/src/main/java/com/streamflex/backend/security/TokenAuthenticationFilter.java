@@ -7,9 +7,10 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.Collections;
+import java.util.List;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -45,10 +46,13 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
 
     private void setAuthentication(UserAccount user) {
         AuthenticatedUser principal = new AuthenticatedUser(user.getId(), user.getNickname(), user.getEmail());
+        List<SimpleGrantedAuthority> authorities = user.isAdmin()
+            ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+            : List.of(new SimpleGrantedAuthority("ROLE_USER"));
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
             principal,
             null,
-            Collections.emptyList()
+            authorities
         );
         SecurityContextHolder.getContext().setAuthentication(authentication);
     }

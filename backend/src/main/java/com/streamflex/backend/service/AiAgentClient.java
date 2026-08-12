@@ -1,0 +1,188 @@
+package com.streamflex.backend.service;
+
+import com.streamflex.backend.config.AiProperties;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+@Component
+public class AiAgentClient {
+
+    private final RestClient restClient;
+    private final Semaphore requestSlots;
+    private final ObjectMapper objectMapper;
+
+    public AiAgentClient(AiProperties properties, ObjectMapper objectMapper) {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(3));
+        requestFactory.setReadTimeout(Duration.ofSeconds(Math.max(5, properties.getReadTimeoutSeconds())));
+
+        RestClient.Builder builder = RestClient.builder()
+            .baseUrl(properties.getAgentUrl())
+            .requestFactory(requestFactory);
+        if (StringUtils.hasText(properties.getAgentToken())) {
+            builder.defaultHeader("X-Agent-Token", properties.getAgentToken());
+        }
+        this.restClient = builder.build();
+        this.requestSlots = new Semaphore(Math.max(1, properties.getMaxConcurrentRequests()), true);
+        this.objectMapper = objectMapper;
+    }
+
+    public AgentChatResponse chat(String systemPrompt, List<AgentChatMessage> messages) {
+        return execute("/v1/chat", new AgentChatRequest(systemPrompt, messages), AgentChatResponse.class);
+    }
+
+    public AgentChatResponse storyChat(String systemPrompt, List<AgentChatMessage> messages) {
+        return execute("/v1/story-chat", new AgentChatRequest(systemPrompt, messages), AgentChatResponse.class);
+    }
+
+    public AgentVideoAnalysisResponse analyzeVideo(AgentVideoAnalysisRequest request) {
+        return execute("/v1/analyze-video", request, AgentVideoAnalysisResponse.class);
+    }
+
+    public AgentRecommendationResponse recommend(AgentRecommendationRequest request) {
+        return execute("/v1/recommend", request, AgentRecommendationResponse.class);
+    }
+
+    public AgentVectorizeResponse vectorize(List<String> texts) {
+        return execute("/v1/vectorize", new AgentVectorizeRequest(texts), AgentVectorizeResponse.class);
+    }
+
+    private <T> T execute(String path, Object request, Class<T> responseType) {
+        boolean acquired = false;
+        try {
+            acquired = requestSlots.tryAcquire(2, TimeUnit.SECONDS);
+            if (!acquired) {
+                throw new AgentUnavailableException("AI 请求繁忙，请稍后重试");
+            }
+            T response = restClient.post()
+                .uri(path)
+                .body(request)
+                .retrieve()
+                .body(responseType);
+            if (response == null) {
+                throw new AgentUnavailableException("AI Agent 返回空响应");
+            }
+            return response;
+        } catch (AgentUnavailableException exception) {
+            throw exception;
+        } catch (RestClientResponseException exception) {
+            throw new AgentUnavailableException(
+                extractAgentError(exception)
+            );
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new AgentUnavailableException("AI Agent 请求被中断");
+        } catch (Exception exception) {
+            throw new AgentUnavailableException("AI Agent 不可用：" + exception.getMessage());
+        } finally {
+            if (acquired) {
+                requestSlots.release();
+            }
+        }
+    }
+
+    private String extractAgentError(RestClientResponseException exception) {
+        try {
+            Map<?, ?> payload = objectMapper.readValue(exception.getResponseBodyAsString(), Map.class);
+            Object detail = payload.get("detail");
+            if (detail instanceof String text && StringUtils.hasText(text)) {
+                return text;
+            }
+        } catch (Exception ignored) {
+            // Agent 未返回标准 JSON 时保留 HTTP 状态。
+        }
+        return "AI Agent 调用失败（HTTP " + exception.getStatusCode().value() + "）";
+    }
+
+    public record AgentChatMessage(String role, String content) {
+    }
+
+    public record AgentChatRequest(String systemPrompt, List<AgentChatMessage> messages) {
+    }
+
+    public record AgentChatResponse(String reply, String model) {
+    }
+
+    public record AgentVideoAnalysisRequest(
+        String mediaId,
+        String title,
+        String description,
+        String videoUrl,
+        String localPath,
+        double fps
+    ) {
+    }
+
+    public record AgentVideoAnalysisResponse(
+        String summary,
+        String plot,
+        List<String> genres,
+        List<String> tags,
+        List<String> characters,
+        List<String> safetyNotes,
+        List<AgentVideoChapter> chapters,
+        int audioSummarySegmentCount,
+        boolean audioTrackPresent,
+        String audioSummaryModel,
+        String model,
+        String samplingMode,
+        int sampledFrames
+    ) {
+    }
+
+    public record AgentVideoChapter(
+        double startSeconds,
+        double endSeconds,
+        String title,
+        String summary
+    ) {
+    }
+
+    public record AgentRecommendationCandidate(
+        String id,
+        String title,
+        String type,
+        List<String> genres,
+        List<String> tags,
+        String description,
+        double rating,
+        double rankScore
+    ) {
+    }
+
+    public record AgentRecommendationRequest(
+        String currentMediaId,
+        String currentTitle,
+        List<String> preferredGenres,
+        List<String> preferredTags,
+        List<String> recentMediaIds,
+        List<AgentRecommendationCandidate> candidates,
+        int limit
+    ) {
+    }
+
+    public record AgentRecommendationResponse(List<String> mediaIds, String reason, String model) {
+    }
+
+    public record AgentVectorizeRequest(List<String> texts) {
+    }
+
+    public record AgentVectorizeResponse(List<List<Double>> vectors, String model, int dimensions) {
+    }
+
+    public static class AgentUnavailableException extends RuntimeException {
+
+        public AgentUnavailableException(String message) {
+            super(message);
+        }
+    }
+}

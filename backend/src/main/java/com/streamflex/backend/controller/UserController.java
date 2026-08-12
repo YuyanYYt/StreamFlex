@@ -13,6 +13,7 @@ import com.streamflex.backend.model.UserAccount;
 import com.streamflex.backend.model.WatchHistoryItem;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.ContentService;
+import com.streamflex.backend.service.PaymentService;
 import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import com.streamflex.backend.service.ViewMapper;
@@ -37,17 +38,20 @@ public class UserController {
     private final ContentService contentService;
     private final ViewMapper viewMapper;
     private final RealtimeEventService realtimeEventService;
+    private final PaymentService paymentService;
 
     public UserController(
         UserService userService,
         ContentService contentService,
         ViewMapper viewMapper,
-        RealtimeEventService realtimeEventService
+        RealtimeEventService realtimeEventService,
+        PaymentService paymentService
     ) {
         this.userService = userService;
         this.contentService = contentService;
         this.viewMapper = viewMapper;
         this.realtimeEventService = realtimeEventService;
+        this.paymentService = paymentService;
     }
 
     @GetMapping("/profile")
@@ -79,7 +83,7 @@ public class UserController {
     public ToggleFavoriteResponse addFavorite(@PathVariable String mediaId, Authentication authentication) {
         UserAccount user = currentUser(authentication);
         contentService.requirePublicMedia(mediaId);
-        user.addFavorite(mediaId);
+        userService.addFavorite(user.getId(), mediaId);
         realtimeEventService.publishFavoritesChanged("added", user.getId(), mediaId);
         realtimeEventService.publishMediaMetricsChanged(mediaId);
         return new ToggleFavoriteResponse(true, mediaId);
@@ -88,7 +92,7 @@ public class UserController {
     @DeleteMapping("/favorites/{mediaId}")
     public ToggleFavoriteResponse removeFavorite(@PathVariable String mediaId, Authentication authentication) {
         UserAccount user = currentUser(authentication);
-        user.removeFavorite(mediaId);
+        userService.removeFavorite(user.getId(), mediaId);
         realtimeEventService.publishFavoritesChanged("removed", user.getId(), mediaId);
         realtimeEventService.publishMediaMetricsChanged(mediaId);
         return new ToggleFavoriteResponse(false, mediaId);
@@ -103,7 +107,7 @@ public class UserController {
     public ActionResponse updateHistory(@Valid @RequestBody HistoryUpdateRequest request, Authentication authentication) {
         UserAccount user = currentUser(authentication);
         contentService.requirePublicMedia(request.mediaId());
-        user.updateHistory(request.mediaId(), request.progressSeconds(), request.durationSeconds());
+        userService.updateHistory(user.getId(), request.mediaId(), request.progressSeconds(), request.durationSeconds());
         realtimeEventService.publishHistoryChanged("saved", user.getId(), request.mediaId());
         return new ActionResponse("观看进度已保存");
     }
@@ -111,7 +115,7 @@ public class UserController {
     @DeleteMapping("/history/{mediaId}")
     public ActionResponse removeHistory(@PathVariable String mediaId, Authentication authentication) {
         UserAccount user = currentUser(authentication);
-        user.removeHistory(mediaId);
+        userService.removeHistory(user.getId(), mediaId);
         realtimeEventService.publishHistoryChanged("removed", user.getId(), mediaId);
         return new ActionResponse("观看记录已删除");
     }
@@ -119,14 +123,14 @@ public class UserController {
     @DeleteMapping("/history")
     public ActionResponse clearHistory(Authentication authentication) {
         UserAccount user = currentUser(authentication);
-        user.clearHistory();
+        userService.clearHistory(user.getId());
         realtimeEventService.publishHistoryChanged("cleared", user.getId(), null);
         return new ActionResponse("观看记录已清空");
     }
 
     @PostMapping("/vip/activate")
     public UserView activateVip(Authentication authentication) {
-        UserAccount updatedUser = userService.activateVip(currentUser(authentication).getId());
+        UserAccount updatedUser = paymentService.purchaseDefaultPlanForLocalUi(currentUser(authentication).getId());
         realtimeEventService.publishUserChanged("vip-activated", updatedUser.getId());
         return viewMapper.toUserView(updatedUser);
     }

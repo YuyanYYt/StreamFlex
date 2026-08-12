@@ -12,10 +12,16 @@ import com.streamflex.backend.dto.RankingResponse;
 import com.streamflex.backend.dto.SectionFeedResponse;
 import com.streamflex.backend.dto.VipResponse;
 import com.streamflex.backend.model.CommentItem;
+import com.streamflex.backend.model.CommentLikeEntity;
+import com.streamflex.backend.model.CommentRecordEntity;
 import com.streamflex.backend.model.CommentStatus;
 import com.streamflex.backend.model.MediaItem;
+import com.streamflex.backend.model.MediaRecordEntity;
 import com.streamflex.backend.model.MediaStatus;
 import com.streamflex.backend.model.UserAccount;
+import com.streamflex.backend.repository.CommentLikeRepository;
+import com.streamflex.backend.repository.CommentRecordRepository;
+import com.streamflex.backend.repository.MediaRecordRepository;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -38,7 +44,11 @@ public class ContentService {
 
     private final ViewMapper viewMapper;
     private final MediaAnalyticsService mediaAnalyticsService;
-    private final Map<String, MediaItem> mediaById = new LinkedHashMap<>();
+    private final RecommendationService recommendationService;
+    private final MediaRecordRepository mediaRecordRepository;
+    private final CommentRecordRepository commentRecordRepository;
+    private final CommentLikeRepository commentLikeRepository;
+    private final Map<String, MediaItem> mediaById = new ConcurrentHashMap<>();
     private final Map<String, CopyOnWriteArrayList<CommentItem>> commentsByMedia = new ConcurrentHashMap<>();
     private final Map<String, CommentItem> commentsById = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> likedUserIdsByComment = new ConcurrentHashMap<>();
@@ -46,12 +56,36 @@ public class ContentService {
     public ContentService(
         SeedDataService seedDataService,
         ViewMapper viewMapper,
-        MediaAnalyticsService mediaAnalyticsService
+        MediaAnalyticsService mediaAnalyticsService,
+        RecommendationService recommendationService,
+        MediaRecordRepository mediaRecordRepository,
+        CommentRecordRepository commentRecordRepository,
+        CommentLikeRepository commentLikeRepository
     ) {
         this.viewMapper = viewMapper;
         this.mediaAnalyticsService = mediaAnalyticsService;
-        seedDataService.mediaItems().forEach(item -> mediaById.put(item.id(), item));
-        seedDataService.commentItems().forEach(this::registerComment);
+        this.recommendationService = recommendationService;
+        this.mediaRecordRepository = mediaRecordRepository;
+        this.commentRecordRepository = commentRecordRepository;
+        this.commentLikeRepository = commentLikeRepository;
+
+        if (mediaRecordRepository.count() == 0) {
+            mediaRecordRepository.saveAll(seedDataService.mediaItems().stream().map(MediaRecordEntity::from).toList());
+        }
+        mediaRecordRepository.findAll().stream()
+            .map(MediaRecordEntity::toModel)
+            .forEach(item -> mediaById.put(item.id(), item));
+
+        if (commentRecordRepository.count() == 0) {
+            commentRecordRepository.saveAll(seedDataService.commentItems().stream().map(CommentRecordEntity::from).toList());
+        }
+        commentRecordRepository.findAll().stream()
+            .map(CommentRecordEntity::toModel)
+            .forEach(this::cacheComment);
+        commentLikeRepository.findAll().forEach(like ->
+            likedUserIdsByComment.computeIfAbsent(like.getCommentId(), ignored -> ConcurrentHashMap.newKeySet())
+                .add(like.getUserId())
+        );
     }
 
     public HomeResponse getHome() {
@@ -149,11 +183,12 @@ public class ContentService {
         MediaItem mediaItem = requirePublicMedia(mediaId);
         boolean favorited = userAccount != null && userAccount.hasFavorite(mediaId);
         boolean locked = mediaItem.vipOnly() && (userAccount == null || !userAccount.isVipActive());
-        List<MediaSummaryView> recommendations = streamPublicMedia()
+        List<MediaItem> recommendationCandidates = streamPublicMedia()
             .filter(item -> !item.id().equals(mediaId))
-            .filter(item -> item.type().equals(mediaItem.type()))
-            .sorted(byRank())
-            .limit(4)
+            .toList();
+        List<MediaSummaryView> recommendations = recommendationService
+            .recommend(mediaItem, recommendationCandidates, userAccount, 4)
+            .stream()
             .map(this::toMediaSummary)
             .toList();
         long commentsCount = countVisibleCommentsForMedia(mediaId);
@@ -192,7 +227,8 @@ public class ContentService {
             Instant.now(),
             CommentStatus.VISIBLE
         );
-        registerComment(commentItem);
+        commentRecordRepository.save(CommentRecordEntity.from(commentItem));
+        cacheComment(commentItem);
         return toCommentResponse(commentItem, userAccount.getId());
     }
 
@@ -238,9 +274,13 @@ public class ContentService {
         CommentItem commentItem = requireVisibleComment(mediaId, commentId);
         Set<String> likedUsers = likedUserIdsByComment.computeIfAbsent(commentId, ignored -> ConcurrentHashMap.newKeySet());
         if (shouldLike) {
-            likedUsers.add(userAccount.getId());
+            if (likedUsers.add(userAccount.getId())) {
+                commentLikeRepository.save(new CommentLikeEntity(commentId, userAccount.getId()));
+            }
         } else {
-            likedUsers.remove(userAccount.getId());
+            if (likedUsers.remove(userAccount.getId())) {
+                commentLikeRepository.deleteByCommentIdAndUserId(commentId, userAccount.getId());
+            }
         }
         return toCommentResponse(commentItem, userAccount.getId());
     }
@@ -372,6 +412,7 @@ public class ContentService {
             now
         );
         mediaById.put(mediaItem.id(), mediaItem);
+        mediaRecordRepository.save(MediaRecordEntity.from(mediaItem));
         return mediaItem;
     }
 
@@ -407,16 +448,20 @@ public class ContentService {
             Instant.now().toString()
         );
         mediaById.put(mediaId, updated);
+        mediaRecordRepository.save(MediaRecordEntity.from(updated));
         return updated;
     }
 
     public void deleteMedia(String mediaId) {
         requireMedia(mediaId);
         mediaById.remove(mediaId);
+        mediaRecordRepository.deleteById(mediaId);
         mediaAnalyticsService.purgeMedia(mediaId);
         commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()).forEach(comment -> {
             commentsById.remove(comment.id());
             likedUserIdsByComment.remove(comment.id());
+            commentLikeRepository.deleteByCommentId(comment.id());
+            commentRecordRepository.deleteById(comment.id());
         });
         commentsByMedia.remove(mediaId);
     }
@@ -460,7 +505,7 @@ public class ContentService {
             .sum();
     }
 
-    private void registerComment(CommentItem commentItem) {
+    private void cacheComment(CommentItem commentItem) {
         commentsByMedia.computeIfAbsent(commentItem.mediaId(), ignored -> new CopyOnWriteArrayList<>()).add(commentItem);
         commentsById.put(commentItem.id(), commentItem);
     }
@@ -470,6 +515,7 @@ public class ContentService {
         comments.removeIf(item -> item.id().equals(updatedComment.id()));
         comments.add(updatedComment);
         commentsById.put(updatedComment.id(), updatedComment);
+        commentRecordRepository.save(CommentRecordEntity.from(updatedComment));
     }
 
     private void removeComment(CommentItem commentItem) {
@@ -479,6 +525,8 @@ public class ContentService {
         }
         commentsById.remove(commentItem.id());
         likedUserIdsByComment.remove(commentItem.id());
+        commentLikeRepository.deleteByCommentId(commentItem.id());
+        commentRecordRepository.deleteById(commentItem.id());
     }
 
     private MediaSummaryView toMediaSummary(MediaItem mediaItem) {
