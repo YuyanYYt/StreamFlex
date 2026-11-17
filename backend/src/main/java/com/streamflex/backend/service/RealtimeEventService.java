@@ -25,7 +25,6 @@ public class RealtimeEventService extends TextWebSocketHandler {
     public static final String USER_CHANGED = "USER_CHANGED";
     public static final String FAVORITES_CHANGED = "FAVORITES_CHANGED";
     public static final String HISTORY_CHANGED = "HISTORY_CHANGED";
-    public static final String DANMAKU_CREATED = "DANMAKU_CREATED";
     public static final String KNOWLEDGE_CHANGED = "KNOWLEDGE_CHANGED";
 
     private static final Logger log = LoggerFactory.getLogger(RealtimeEventService.class);
@@ -109,13 +108,6 @@ public class RealtimeEventService extends TextWebSocketHandler {
             "action", action,
             "userId", userId,
             "mediaId", mediaId
-        ));
-    }
-
-    public void publishDanmakuCreated(String mediaId, Object danmaku) {
-        publish(DANMAKU_CREATED, payload(
-            "mediaId", mediaId,
-            "danmaku", danmaku
         ));
     }
 

@@ -38,46 +38,6 @@ class EngagementAndSearchTests {
     private ObjectMapper objectMapper;
 
     @Test
-    void danmakuRequiresLoginIsStoredByPlaybackTimeAndRateLimited() throws Exception {
-        mockMvc.perform(post("/api/media/movie-1/danmaku")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"content\":\"未登录\",\"timeSeconds\":3}"))
-            .andExpect(status().isUnauthorized());
-
-        String token = login("explorer@streamflex.dev", "StreamFlex123!");
-        mockMvc.perform(post("/api/media/movie-1/danmaku")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"content\":\"  前方高能  \",\"timeSeconds\":42.5,\"color\":\"#FDE047\"}"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.content").value("前方高能"))
-            .andExpect(jsonPath("$.timeSeconds").value(42.5))
-            .andExpect(jsonPath("$.color").value("#fde047"))
-            .andExpect(jsonPath("$.mine").value(true));
-
-        mockMvc.perform(post("/api/media/movie-1/danmaku")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"content\":\"刷屏\",\"timeSeconds\":43}"))
-            .andExpect(status().isTooManyRequests());
-
-        mockMvc.perform(post("/api/media/movie-1/danmaku")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"content\":\"" + "长".repeat(61) + "\",\"timeSeconds\":1}"))
-            .andExpect(status().isBadRequest());
-
-        mockMvc.perform(get("/api/media/movie-1/danmaku"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$", hasSize(1)))
-            .andExpect(jsonPath("$[0].content").value("前方高能"))
-            .andExpect(jsonPath("$[0].mine").value(false));
-
-        mockMvc.perform(get("/api/media/movie-1"))
-            .andExpect(jsonPath("$.danmakuCount").value(1));
-    }
-
-    @Test
     void userCanLikeAndUnlikeAVideo() throws Exception {
         String token = login("explorer@streamflex.dev", "StreamFlex123!");
 

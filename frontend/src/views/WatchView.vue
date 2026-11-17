@@ -4,9 +4,7 @@
     <template v-else-if="watchStore.detail">
       <VideoPlayerPanel
         :detail="watchStore.detail"
-        :danmaku="watchStore.danmaku"
         :is-authenticated="authStore.isAuthenticated"
-        :sending-danmaku="watchStore.sendingDanmaku"
         :toggling-like="watchStore.togglingLike"
         :start-seconds="startSeconds"
         :seek-request="watchStore.seekRequest"
@@ -15,8 +13,6 @@
         @promote-vip="promoteVip"
         @progress="handleProgress"
         @play-started="handlePlayStarted"
-        @ended="handleEnded"
-        @send-danmaku="sendDanmaku"
         @login="goLogin"
       />
 
@@ -138,10 +134,6 @@ useRealtimeRefresh((event) => {
     refreshComments(mediaId)
   }
 
-  if (event.type === REALTIME_EVENTS.DANMAKU_CREATED && event.payload?.danmaku) {
-    watchStore.receiveDanmaku(event.payload.danmaku)
-  }
-
   if (event.type === REALTIME_EVENTS.KNOWLEDGE_CHANGED && event.payload?.status === 'READY') {
     watchStore.fetchOutline(mediaId).catch(() => {})
   }
@@ -213,32 +205,6 @@ async function toggleLike() {
       toastStore.error('点赞失败，请稍后再试')
     }
   }
-}
-
-async function sendDanmaku({ onSent, ...payload }) {
-  try {
-    const danmaku = await watchStore.sendDanmaku(route.params.id, payload)
-    onSent(danmaku)
-  } catch (error) {
-    if (error.response?.status === 401) {
-      goLogin()
-      return
-    }
-    toastStore.error(error.response?.data?.message || '弹幕发送失败')
-  }
-}
-
-function handleEnded({ autoplayNext }) {
-  const next = watchStore.detail?.recommendations?.[0]
-  if (!autoplayNext || !next) {
-    return
-  }
-  toastStore.show({
-    title: '自动连播',
-    message: `即将播放《${next.title}》`,
-    type: 'success'
-  })
-  router.push({ name: 'watch', params: { id: next.id } })
 }
 
 async function deleteComment(comment) {

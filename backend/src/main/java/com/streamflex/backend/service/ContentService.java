@@ -206,7 +206,6 @@ public class ContentService {
             recommendations,
             engagementService.countLikes(mediaId),
             engagementService.isLikedBy(mediaId, userAccount),
-            engagementService.countDanmaku(mediaId),
             resolveResumeSeconds(mediaId, userAccount)
         );
     }

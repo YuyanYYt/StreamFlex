@@ -3,8 +3,6 @@ package com.streamflex.backend.controller;
 import com.streamflex.backend.dto.ActionResponse;
 import com.streamflex.backend.dto.CommentRequest;
 import com.streamflex.backend.dto.CommentResponse;
-import com.streamflex.backend.dto.DanmakuRequest;
-import com.streamflex.backend.dto.DanmakuView;
 import com.streamflex.backend.dto.MediaLikeResponse;
 import com.streamflex.backend.dto.MediaOutlineResponse;
 import com.streamflex.backend.dto.MediaDetailResponse;
@@ -106,31 +104,6 @@ public class MediaController {
     public MediaOutlineResponse getOutline(@PathVariable String mediaId) {
         contentService.requirePublicMedia(mediaId);
         return ragKnowledgeService.outline(mediaId);
-    }
-
-    @GetMapping("/{mediaId}/danmaku")
-    public List<DanmakuView> getDanmaku(@PathVariable String mediaId, Authentication authentication) {
-        contentService.requirePublicMedia(mediaId);
-        return engagementService.listDanmaku(mediaId, resolveUser(authentication));
-    }
-
-    @PostMapping("/{mediaId}/danmaku")
-    public DanmakuView sendDanmaku(
-        @PathVariable String mediaId,
-        @Valid @RequestBody DanmakuRequest request,
-        Authentication authentication
-    ) {
-        UserAccount user = requireUser(authentication);
-        contentService.requirePublicMedia(mediaId);
-        DanmakuView danmaku = engagementService.sendDanmaku(
-            mediaId, user, request.content(), request.timeSeconds(), request.color()
-        );
-        // Other viewers receive it live; "mine" is only true in the sender's own response.
-        realtimeEventService.publishDanmakuCreated(mediaId, new DanmakuView(
-            danmaku.id(), danmaku.mediaId(), danmaku.nickname(), danmaku.content(),
-            danmaku.timeSeconds(), danmaku.color(), false, danmaku.createdAt()
-        ));
-        return danmaku;
     }
 
     @PostMapping("/{mediaId}/likes")

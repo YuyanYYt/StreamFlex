@@ -9,12 +9,10 @@ export const useWatchStore = defineStore('watch', {
     comments: [],
     commentSort: 'latest',
     outline: null,
-    danmaku: [],
     loading: false,
     submittingComment: false,
     togglingFavorite: false,
     togglingLike: false,
-    sendingDanmaku: false,
     savingHistory: false,
     likingCommentIds: [],
     deletingCommentIds: [],
@@ -28,7 +26,6 @@ export const useWatchStore = defineStore('watch', {
       this.loading = true
       this.outline = null
       this.playbackSecond = 0
-      this.danmaku = []
       this.commentSort = 'latest'
       try {
         const [detailResponse, commentResponse] = await Promise.all([
@@ -40,9 +37,8 @@ export const useWatchStore = defineStore('watch', {
       } finally {
         this.loading = false
       }
-      // AI outline and danmaku are enhancements: the page works without them.
+      // The AI outline is an enhancement: the page works without it.
       this.fetchOutline(mediaId).catch(() => {})
-      this.fetchDanmaku(mediaId).catch(() => {})
     },
     async fetchDetail(mediaId) {
       const { data } = await http.get(`/media/${mediaId}`)
@@ -53,13 +49,6 @@ export const useWatchStore = defineStore('watch', {
       const { data } = await http.get(`/media/${mediaId}/outline`)
       if (this.detail?.media?.id === mediaId) {
         this.outline = data
-      }
-      return data
-    },
-    async fetchDanmaku(mediaId) {
-      const { data } = await http.get(`/media/${mediaId}/danmaku`)
-      if (this.detail?.media?.id === mediaId) {
-        this.danmaku = data
       }
       return data
     },
@@ -176,29 +165,6 @@ export const useWatchStore = defineStore('watch', {
         this.togglingLike = false
       }
     },
-    async sendDanmaku(mediaId, payload) {
-      this.sendingDanmaku = true
-      try {
-        const { data } = await http.post(`/media/${mediaId}/danmaku`, payload)
-        this.receiveDanmaku(data)
-        return data
-      } finally {
-        this.sendingDanmaku = false
-      }
-    },
-    receiveDanmaku(item) {
-      if (!item || this.detail?.media?.id !== item.mediaId) {
-        return
-      }
-      if (this.danmaku.some((existing) => existing.id === item.id)) {
-        return
-      }
-      this.danmaku = [...this.danmaku, item].sort((left, right) => left.timeSeconds - right.timeSeconds)
-      this.detail = {
-        ...this.detail,
-        danmakuCount: (this.detail.danmakuCount || 0) + 1
-      }
-    },
     // Lets any component (AI outline, story AI citations) move the player.
     requestSeek(seconds) {
       seekNonce += 1
@@ -253,7 +219,6 @@ export const useWatchStore = defineStore('watch', {
       this.comments = []
       this.commentSort = 'latest'
       this.outline = null
-      this.danmaku = []
       this.likingCommentIds = []
       this.deletingCommentIds = []
       this.trackingView = false

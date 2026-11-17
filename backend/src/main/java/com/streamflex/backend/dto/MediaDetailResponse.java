@@ -12,7 +12,6 @@ public record MediaDetailResponse(
     List<MediaSummaryView> recommendations,
     long likeCount,
     boolean liked,
-    long danmakuCount,
     double resumeSeconds
 ) {
 }

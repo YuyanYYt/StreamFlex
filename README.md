@@ -22,10 +22,8 @@ StreamFlex 是 Vue 3 前端、Spring Boot 业务后端和 Python AI Agent 组成
   既相关又不重复。
 - 播放页悬浮球里的剧情 AI 有“看点 / 对话”两个页签：看点展示入库时生成的摘要、看点和章节导航，
   点击跳转；对话的回答附带可点击的时间引用和追问建议。搜索除标题匹配外，还会在已解析视频的内容里找到相关片段并定位到时间点。
-- 观看互动：弹幕（按播放时间存储、WebSocket 实时推送）、视频点赞、评论楼中楼回复与最新/最热
-  排序、倍速、含弹幕全屏、键盘快捷键、续播、带时间点的分享链接、自动连播、搜索联想与热搜。
-  弹幕输入、倍速、连播和全屏集中在播放器内的悬浮条上，播放器始终完整显示在一屏内，发弹幕不用
-  滚动页面（回车键可直接聚焦弹幕框）。
+- 观看互动：视频点赞、评论楼中楼回复与最新/最热排序、键盘快捷键、续播、带时间点的分享链接、
+  搜索联想与热搜。播放器始终完整显示在一屏内。
 - 大视频由 PyAV 按时间均匀抽取代表帧，小视频或 HTTPS 视频使用方舟原生 `video_url`。解析只发生在入库时，
   后续聊天和推荐直接读取本地知识表，不会每次重新分析视频。
 - 本地视频音轨会被临时解码为 16 kHz 单声道 WAV 分段，只用于生成一次性的“这一段讲了什么”概要并与
@@ -153,12 +151,10 @@ npm run dev:frontend
 
 ## 观看互动 API
 
-- `GET /api/media/{mediaId}/danmaku`、`POST /api/media/{mediaId}/danmaku`（需登录，3 秒限频）：
-  弹幕按播放时间返回，新弹幕通过 WebSocket 事件 `DANMAKU_CREATED` 推送给其他观众。
 - `POST` / `DELETE /api/media/{mediaId}/likes`：视频点赞与取消，详情接口返回 `liked`、`likeCount`。
 - `POST /api/media/{mediaId}/comments` 可带 `parentId` 回复评论（两层结构，回复的回复归入同一楼）；
   `GET /api/media/{mediaId}/comments?sort=hot` 按点赞数排序。隐藏或删除主评论会连同其回复一起处理。
-- `GET /api/media/{mediaId}` 额外返回 `resumeSeconds`（上次观看位置）和 `danmakuCount`。
+- `GET /api/media/{mediaId}` 额外返回 `resumeSeconds`（上次观看位置）。
 
 ## 生产配置
 
@@ -189,7 +185,7 @@ npm run test:agent
 
 测试覆盖原有 18 个接口场景、支付幂等、40 个并发买家争抢 5 份库存的防超售场景、
 Flyway 与 JPA 的生产模式结构校验，以及本次新增的：上传入库全流程（模拟 Agent：进度、分块入库、
-校验和复用、失败回滚、重建知识库、语义搜索、剧情 AI 引用）、弹幕/点赞/回复/搜索联想，和已有 V2
+校验和复用、失败回滚、重建知识库、语义搜索、剧情 AI 引用）、点赞/回复/搜索联想，和已有 V2
 数据库原地升级到 V3。Agent 侧用 PyAV 现场生成带音轨的测试视频，替换方舟客户端后跑完整的
 解码、时间窗切分、切块和向量化。后端测试关闭 Redis，不会与本机开发环境共享限流计数或 RAG 缓存。端到端验证还应启动 Redis 和 AI Agent，再依次测试管理端上传、
 发布绑定、`POST /api/recommendations` 二次缓存命中、播放页 `/api/story-ai/chat` 的当前视频回答，
