@@ -26,6 +26,7 @@
         <AppSearch
           v-model="keyword"
           placeholder="搜索电影、剧集..."
+          suggest
           @submit="submitSearch"
         />
 

@@ -176,7 +176,7 @@
             <section class="admin-upload-card">
               <div>
                 <h3>视频上传</h3>
-                <p>支持 MP4 / WEBM，上传前会自动读取时长和分辨率建议。</p>
+                <p>支持 MP4 / WEBM。上传后自动完成多模态解析、切块与向量化入库，全部成功才可发布。</p>
               </div>
               <video v-if="form.videoUrl" class="admin-upload-card__video" controls :src="form.videoUrl"></video>
               <input ref="videoInput" class="admin-hidden-input" type="file" accept="video/mp4,video/webm" @change="uploadVideo">
@@ -187,12 +187,42 @@
               <div v-if="adminStore.videoUploadProgress > 0" class="admin-upload-progress">
                 <span :style="{ width: `${adminStore.videoUploadProgress}%` }"></span>
               </div>
+              <template v-if="indexJob">
+                <p class="admin-upload-note" data-testid="index-job-status">
+                  <strong>{{ stageLabel(indexJob.stage) }}</strong>
+                  · {{ indexJob.status === 'FAILED' ? indexJob.error : indexJob.message }}
+                  <template v-if="indexJob.status !== 'FAILED'"> · {{ indexJob.progress }}%</template>
+                </p>
+                <div
+                  v-if="indexJob.status !== 'FAILED'"
+                  class="admin-upload-progress admin-upload-progress--index"
+                >
+                  <span :style="{ width: `${indexJob.progress}%` }"></span>
+                </div>
+              </template>
               <p v-if="videoUploadInfo" class="admin-upload-note">
                 {{ videoUploadInfo.filename }} · {{ formatSize(videoUploadInfo.size) }}
                 <template v-if="videoUploadInfo.meta">
                   · {{ videoUploadInfo.meta.resolution }} · {{ videoUploadInfo.meta.duration }}
                 </template>
               </p>
+              <p v-if="videoUploadInfo?.ready" class="admin-upload-note" data-testid="index-result">
+                <i class="fa-solid fa-circle-check"></i>
+                已入库 {{ videoUploadInfo.ragChunkCount }} 个知识分块
+                <template v-if="videoUploadInfo.segmentCount">（{{ videoUploadInfo.segmentCount }} 个时间片段）</template>
+                · {{ videoUploadInfo.embeddingModel }} · {{ videoUploadInfo.embeddingDimensions }} 维
+                <template v-if="videoUploadInfo.reused"> · 相同视频已复用，无需重复解析</template>
+              </p>
+              <div v-if="videoUploadInfo?.suggestion" class="admin-ai-suggestion">
+                <p>
+                  <strong>AI 摘要</strong>
+                  {{ videoUploadInfo.suggestion.summary }}
+                </p>
+                <button class="ghost-button" type="button" data-testid="apply-ai-suggestion" @click="applySuggestion">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i>
+                  采用 AI 建议填写标题、简介、分类与标签
+                </button>
+              </div>
             </section>
           </div>
 
@@ -203,8 +233,8 @@
 
           <div class="admin-form__footer">
             <p>{{ editingId ? `当前正在编辑：${form.title || '未命名内容'}` : '创建后会立刻出现在后台列表中。' }}</p>
-            <button class="primary-button" type="submit" :disabled="adminStore.savingMedia">
-              {{ adminStore.savingMedia ? '保存中...' : editingId ? '保存修改' : '创建内容' }}
+            <button class="primary-button" type="submit" :disabled="adminStore.savingMedia || indexing">
+              {{ indexing ? '视频解析入库中...' : adminStore.savingMedia ? '保存中...' : editingId ? '保存修改' : '创建内容' }}
             </button>
           </div>
         </form>
@@ -214,7 +244,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
@@ -238,6 +268,21 @@ const draftItems = ref([])
 const posterUploadInfo = ref(null)
 const videoUploadInfo = ref(null)
 const form = reactive(createEmptyForm())
+const indexJob = computed(() => adminStore.videoIndexJob)
+const indexing = computed(() => Boolean(indexJob.value) && !['READY', 'FAILED'].includes(indexJob.value.status))
+const INDEX_STAGE_LABELS = {
+  QUEUED: '等待解析',
+  HASHING: '计算校验和',
+  PROBE: '读取视频信息',
+  AUDIO: '音轨概要',
+  VISUAL: '多模态片段理解',
+  FUSION: '融合生成摘要与章节',
+  CHUNKING: '构建知识分块',
+  EMBEDDING: '向量化',
+  STORING: '写入知识库',
+  DONE: '入库完成',
+  FAILED: '解析失败'
+}
 
 onMounted(async () => {
   await loadReferenceLists()
@@ -318,6 +363,9 @@ function clearForm() {
   editingId.value = ''
   posterUploadInfo.value = null
   videoUploadInfo.value = null
+  if (!indexing.value) {
+    adminStore.clearVideoIndexJob()
+  }
   Object.assign(form, createEmptyForm())
 }
 
@@ -377,6 +425,12 @@ function applyUploadItemToForm(item) {
 }
 
 function loadItem(item) {
+  // Upload details belong to the draft they were uploaded for.
+  posterUploadInfo.value = null
+  videoUploadInfo.value = null
+  if (!indexing.value) {
+    adminStore.clearVideoIndexJob()
+  }
   applyUploadItemToForm(item)
   router.replace({ name: 'admin-uploads', params: { mediaId: item.id } })
 }
@@ -463,10 +517,41 @@ async function uploadVideo(event) {
       meta
     }
     form.videoUrl = result.url
-    toastStore.success('视频上传成功')
+    // Fill only what the editor has not written yet; the button applies the rest.
+    if (!form.title.trim() && result.suggestion?.title) {
+      form.title = result.suggestion.title
+    }
+    if (!form.description.trim() && result.suggestion?.summary) {
+      form.description = result.suggestion.summary
+    }
+    toastStore.success(result.reused ? '相同视频已入库，知识库已复用' : '视频已解析并写入知识库')
   } catch (error) {
     toastStore.error(error.message || '视频上传失败')
   }
+}
+
+function applySuggestion() {
+  const suggestion = videoUploadInfo.value?.suggestion
+  if (!suggestion) {
+    return
+  }
+  if (suggestion.title) {
+    form.title = suggestion.title
+  }
+  if (suggestion.summary) {
+    form.description = suggestion.summary
+  }
+  if (suggestion.genres?.length) {
+    form.genres = suggestion.genres.join(', ')
+  }
+  if (suggestion.tags?.length) {
+    form.tags = suggestion.tags.join(', ')
+  }
+  toastStore.success('已填入 AI 建议，可继续修改')
+}
+
+function stageLabel(stage) {
+  return INDEX_STAGE_LABELS[stage] || stage
 }
 
 function validatePosterFile(file) {
@@ -654,6 +739,44 @@ function formatSize(size) {
   margin-top: 0.75rem;
   font-size: 0.88rem;
   color: var(--text-soft);
+}
+
+.admin-upload-note strong {
+  color: var(--text-main);
+}
+
+.admin-upload-note .fa-circle-check {
+  color: var(--success);
+}
+
+.admin-upload-progress--index {
+  margin-top: 0.5rem;
+}
+
+.admin-upload-progress--index span {
+  transition: width 0.4s ease;
+}
+
+.admin-ai-suggestion {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+  padding: 1rem;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.84);
+}
+
+.admin-ai-suggestion p {
+  margin: 0;
+  color: var(--text-subtle);
+  font-size: 0.92rem;
+  line-height: 1.7;
+}
+
+.admin-ai-suggestion strong {
+  margin-right: 0.4rem;
+  color: var(--text-main);
 }
 
 @media (max-width: 1100px) {

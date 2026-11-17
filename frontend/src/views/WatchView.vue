@@ -4,17 +4,49 @@
     <template v-else-if="watchStore.detail">
       <VideoPlayerPanel
         :detail="watchStore.detail"
+        :danmaku="watchStore.danmaku"
+        :is-authenticated="authStore.isAuthenticated"
+        :sending-danmaku="watchStore.sendingDanmaku"
+        :toggling-like="watchStore.togglingLike"
+        :start-seconds="startSeconds"
+        :seek-request="watchStore.seekRequest"
         @toggle-favorite="toggleFavorite"
+        @toggle-like="toggleLike"
         @promote-vip="promoteVip"
         @progress="handleProgress"
         @play-started="handlePlayStarted"
+        @ended="handleEnded"
+        @send-danmaku="sendDanmaku"
+        @login="goLogin"
+      />
+
+      <AiOutlinePanel
+        :outline="watchStore.outline"
+        :current-time="playbackSecond"
+        @seek="seekTo"
       />
 
       <section class="content-card">
         <SectionHeader
           title="评论区"
           :description="`当前共有 ${watchStore.detail.commentsCount} 条评论`"
-        />
+        >
+          <template #action>
+            <div class="tag-row">
+              <button
+                v-for="option in commentSortOptions"
+                :key="option.value"
+                class="filter-chip"
+                type="button"
+                :data-testid="`comment-sort-${option.value}`"
+                :class="{ 'filter-chip--active': watchStore.commentSort === option.value }"
+                @click="changeCommentSort(option.value)"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+          </template>
+        </SectionHeader>
         <CommentComposer
           :is-authenticated="authStore.isAuthenticated"
           :loading="watchStore.submittingComment"
@@ -26,8 +58,10 @@
           :is-authenticated="authStore.isAuthenticated"
           :liking-ids="watchStore.likingCommentIds"
           :deleting-ids="watchStore.deletingCommentIds"
+          :replying="watchStore.submittingComment"
           @toggle-like="toggleCommentLike"
           @delete="deleteComment"
+          @reply="submitReply"
           @login="goLogin"
         />
       </section>
@@ -41,8 +75,9 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import AiOutlinePanel from '@/components/watch/AiOutlinePanel.vue'
 import CommentComposer from '@/components/watch/CommentComposer.vue'
 import CommentList from '@/components/watch/CommentList.vue'
 import VideoPlayerPanel from '@/components/watch/VideoPlayerPanel.vue'
@@ -56,6 +91,7 @@ import {
 } from '@/composables/useRealtimeRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
+import { useToastStore } from '@/stores/toast'
 import { useWatchStore } from '@/stores/watch'
 
 const route = useRoute()
@@ -63,6 +99,20 @@ const router = useRouter()
 const authStore = useAuthStore()
 const watchStore = useWatchStore()
 const profileStore = useProfileStore()
+const toastStore = useToastStore()
+const commentSortOptions = [
+  { value: 'latest', label: '最新' },
+  { value: 'hot', label: '最热' }
+]
+const playbackSecond = ref(0)
+// A shared ?t= link wins over the saved watch progress.
+const startSeconds = computed(() => {
+  const fromLink = Number(route.query.t)
+  if (Number.isFinite(fromLink) && fromLink > 0) {
+    return fromLink
+  }
+  return Number(watchStore.detail?.resumeSeconds) || 0
+})
 const lastSavedSecond = ref(0)
 const trackedViewMediaId = ref('')
 const completionTrackedMediaId = ref('')
@@ -95,6 +145,14 @@ useRealtimeRefresh((event) => {
   if (event.type === REALTIME_EVENTS.COMMENTS_CHANGED) {
     refreshComments(mediaId)
   }
+
+  if (event.type === REALTIME_EVENTS.DANMAKU_CREATED && event.payload?.danmaku) {
+    watchStore.receiveDanmaku(event.payload.danmaku)
+  }
+
+  if (event.type === REALTIME_EVENTS.KNOWLEDGE_CHANGED && event.payload?.status === 'READY') {
+    watchStore.fetchOutline(mediaId).catch(() => {})
+  }
 })
 
 watch(
@@ -109,6 +167,7 @@ watch(
     }
 
     lastSavedSecond.value = 0
+    playbackSecond.value = 0
     trackedViewMediaId.value = ''
     completionTrackedMediaId.value = ''
     latestPlayback.value = {
@@ -132,6 +191,71 @@ async function submitComment(content) {
   } catch (error) {
     goLogin()
   }
+}
+
+async function submitReply({ parentId, content, done }) {
+  try {
+    await watchStore.submitComment(route.params.id, content, parentId)
+    done()
+  } catch (error) {
+    if (error.response?.status === 401) {
+      goLogin()
+      return
+    }
+    toastStore.error(error.response?.data?.message || '回复发布失败')
+  }
+}
+
+function changeCommentSort(sort) {
+  watchStore.setCommentSort(route.params.id, sort).catch(() => {})
+}
+
+async function toggleLike() {
+  if (!authStore.isAuthenticated) {
+    goLogin()
+    return
+  }
+  try {
+    await watchStore.toggleLike(route.params.id, !watchStore.detail.liked)
+  } catch (error) {
+    if (error.response?.status !== 401) {
+      toastStore.error('点赞失败，请稍后再试')
+    }
+  }
+}
+
+async function sendDanmaku({ onSent, ...payload }) {
+  try {
+    const danmaku = await watchStore.sendDanmaku(route.params.id, payload)
+    onSent(danmaku)
+  } catch (error) {
+    if (error.response?.status === 401) {
+      goLogin()
+      return
+    }
+    toastStore.error(error.response?.data?.message || '弹幕发送失败')
+  }
+}
+
+function seekTo(seconds) {
+  if (watchStore.detail?.locked) {
+    promoteVip()
+    return
+  }
+  watchStore.requestSeek(seconds)
+}
+
+function handleEnded({ autoplayNext }) {
+  const next = watchStore.detail?.recommendations?.[0]
+  if (!autoplayNext || !next) {
+    return
+  }
+  toastStore.show({
+    title: '自动连播',
+    message: `即将播放《${next.title}》`,
+    type: 'success'
+  })
+  router.push({ name: 'watch', params: { id: next.id } })
 }
 
 async function deleteComment(comment) {
@@ -206,6 +330,9 @@ function handlePlayStarted() {
 }
 
 function handleProgress(event) {
+  if (Number.isFinite(event.target?.currentTime)) {
+    playbackSecond.value = Math.floor(event.target.currentTime)
+  }
   if (!authStore.isAuthenticated || !watchStore.detail || watchStore.detail.locked) {
     return
   }

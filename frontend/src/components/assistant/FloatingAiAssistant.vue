@@ -44,6 +44,24 @@
                   <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
                   <p>{{ message.content }}</p>
                   <div
+                    v-if="message.citations?.length"
+                    class="floating-ai__prompts floating-ai__citations"
+                    aria-label="回答依据的视频片段"
+                  >
+                    <button
+                      v-for="citation in message.citations"
+                      :key="`${citation.startSeconds}-${citation.endSeconds}`"
+                      class="floating-ai__prompt"
+                      type="button"
+                      data-testid="story-ai-citation"
+                      :title="`跳转到 ${formatTimestamp(citation.startSeconds)}`"
+                      @click="jumpToCitation(citation)"
+                    >
+                      <i class="fa-solid fa-circle-play"></i>
+                      {{ formatTimestamp(citation.startSeconds) }} {{ citation.title }}
+                    </button>
+                  </div>
+                  <div
                     v-if="message.recommendations?.length"
                     class="floating-ai__recommendations"
                     aria-label="推荐影片"
@@ -143,6 +161,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { chatWithAssistant, chatWithStoryAi } from '@/api/assistant'
 import { useWatchStore } from '@/stores/watch'
+import { formatTimestamp } from '@/utils/formatters'
 
 const BUBBLE_SIZE = 60
 const VIEWPORT_MARGIN = 14
@@ -205,6 +224,19 @@ const contextLabel = computed(() => {
 })
 
 const quickPrompts = computed(() => {
+  // After an answer, offer the follow-ups proposed for this video.
+  const followUps = [...currentMessages.value]
+    .reverse()
+    .find((message) => message.role === 'assistant' && message.suggestions?.length)
+    ?.suggestions
+  if (currentMediaId.value && followUps?.length) {
+    return followUps
+  }
+  const outlineQuestions = watchStore.outline?.suggestedQuestions
+  if (currentMediaId.value && outlineQuestions?.length) {
+    return outlineQuestions.slice(0, 3)
+  }
+
   if (currentMediaId.value) {
     const title = currentMediaTitle.value ? `《${currentMediaTitle.value}》` : '这部内容'
     return [
@@ -339,13 +371,19 @@ async function submitMessage() {
       id: createMessageId(),
       role: 'assistant',
       content: response.reply,
-      recommendations: mediaId ? [] : (response.recommendations ?? [])
+      recommendations: mediaId ? [] : (response.recommendations ?? []),
+      citations: mediaId ? (response.citations ?? []) : [],
+      suggestions: mediaId ? (response.suggestions ?? []) : []
     })
   } catch (error) {
     setErrorForContext(contextKey, error.response?.data?.message ?? 'AI 助手暂时不可用，请稍后再试。')
   } finally {
     loadingContextKeys.value = loadingContextKeys.value.filter((key) => key !== contextKey)
   }
+}
+
+function jumpToCitation(citation) {
+  watchStore.requestSeek(citation.startSeconds)
 }
 
 function usePrompt(prompt) {
@@ -916,6 +954,15 @@ function createMessageId() {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.floating-ai__citations {
+  margin-top: 0.6rem;
+}
+
+.floating-ai__citations .floating-ai__prompt {
+  color: var(--primary-soft);
+  font-weight: 700;
 }
 
 .floating-ai__prompt {

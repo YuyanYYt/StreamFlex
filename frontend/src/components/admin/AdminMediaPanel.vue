@@ -106,6 +106,16 @@
               <button class="ghost-button" type="button" @click="goUploads(item.id)">上传素材</button>
               <button class="ghost-button" type="button" @click="goAnalytics(item.id)">查看数据</button>
               <button
+                class="ghost-button"
+                type="button"
+                :data-testid="`reindex-${item.id}`"
+                :disabled="Boolean(adminStore.reindexJobs[item.id])"
+                title="重新解析视频并自动切块、向量化写入 RAG 知识库"
+                @click="rebuildKnowledge(item)"
+              >
+                {{ adminStore.reindexJobs[item.id] ? `知识库 ${adminStore.reindexJobs[item.id].progress}%` : '重建知识库' }}
+              </button>
+              <button
                 class="admin-danger-link"
                 type="button"
                 :disabled="adminStore.deletingMediaIds.includes(item.id)"
@@ -514,6 +524,21 @@ async function removeMedia(item) {
     await Promise.allSettled([loadMedia(), adminStore.fetchDashboard(), adminStore.fetchComments()])
   } catch (error) {
     toastStore.error(error.message || '删除内容失败')
+  }
+}
+
+async function rebuildKnowledge(item) {
+  try {
+    const job = await adminStore.reindexKnowledge(item.id)
+    const chunks = job.upload?.ragChunkCount
+    toastStore.success(
+      job.reused
+        ? `《${item.title}》与已解析视频相同，已复用 ${chunks ?? ''} 个知识分块`
+        : `《${item.title}》已重新解析，写入 ${chunks ?? ''} 个知识分块`,
+      '知识库已更新'
+    )
+  } catch (error) {
+    toastStore.error(error.message || '知识库构建失败')
   }
 }
 
