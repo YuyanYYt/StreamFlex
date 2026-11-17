@@ -3,16 +3,23 @@ package com.streamflex.backend;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import org.springframework.boot.SpringApplication;
+import org.springframework.context.ConfigurableApplicationContext;
 
 /**
  * IntelliJ IDEA entry point for the complete local development stack.
@@ -24,37 +31,62 @@ public final class LocalStackLauncher {
 
     private static final String HOST = "127.0.0.1";
     private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(45);
+    private static final int DEFAULT_FRONTEND_PORT = 5173;
+    private static final int DEFAULT_BACKEND_PORT = 8080;
+    private static final int DEFAULT_AGENT_PORT = 8090;
+    private static final String DEFAULT_CORS_ORIGINS =
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173";
     private static final List<ManagedProcess> CHILDREN = new CopyOnWriteArrayList<>();
+    private static volatile ConfigurableApplicationContext BACKEND_CONTEXT;
 
     private LocalStackLauncher() {
     }
 
     public static void main(String[] args) throws Exception {
         Path workspace = locateWorkspaceRoot(Path.of(System.getProperty("user.dir")));
-        ensurePortsAreFree(5173, 8080, 8090);
+        int frontendPort = selectPort("STREAMFLEX_FRONTEND_PORT", DEFAULT_FRONTEND_PORT, 5199, Set.of());
+        int backendPort = selectPort("STREAMFLEX_BACKEND_PORT", DEFAULT_BACKEND_PORT, 8099, Set.of(frontendPort));
+        int agentPort = selectPort("STREAMFLEX_AGENT_PORT", DEFAULT_AGENT_PORT, 8199, Set.of(frontendPort, backendPort));
+        configureRuntimePorts(frontendPort, backendPort, agentPort);
         System.setProperty("server.address", HOST);
+        System.setProperty("server.port", Integer.toString(backendPort));
 
         Runtime.getRuntime().addShutdownHook(
-            new Thread(LocalStackLauncher::stopChildren, "streamflex-local-stack-shutdown")
+            new Thread(LocalStackLauncher::shutdown, "streamflex-local-stack-shutdown")
         );
 
         try {
             ManagedProcess redis = prepareRedis(workspace);
-            ManagedProcess agent = startAgent(workspace);
-            ManagedProcess frontend = startFrontend(workspace);
+            ManagedProcess agent = startAgent(workspace, agentPort);
 
             if (redis != null) {
                 awaitPort(redis, 6379);
             }
-            awaitPort(agent, 8090);
-            awaitPort(frontend, 5173);
+            awaitPort(agent, agentPort);
 
-            System.out.println("[StreamFlex] 本地依赖与前端已就绪，正在启动 Spring Boot 后端。");
-            StreamFlexBackendApplication.main(args);
+            System.out.println("[StreamFlex] AI Agent 已就绪，正在启动 Spring Boot 后端。");
+            BACKEND_CONTEXT = SpringApplication.run(StreamFlexBackendApplication.class, args);
+
+            ManagedProcess frontend = startFrontend(workspace, frontendPort, backendPort);
+            awaitPort(frontend, frontendPort);
+
+            System.out.printf(
+                "[StreamFlex] 前端已就绪：http://%s:%d/；API：%s:%d；AI Agent：%s:%d。%n",
+                HOST, frontendPort, HOST, backendPort, HOST, agentPort
+            );
         } catch (Exception exception) {
-            stopChildren();
+            shutdown();
             throw exception;
         }
+    }
+
+    private static void shutdown() {
+        ConfigurableApplicationContext backend = BACKEND_CONTEXT;
+        BACKEND_CONTEXT = null;
+        if (backend != null) {
+            backend.close();
+        }
+        stopChildren();
     }
 
     private static ManagedProcess prepareRedis(Path workspace) throws IOException {
@@ -104,10 +136,11 @@ public final class LocalStackLauncher {
         return findExecutableOnPath(executableName);
     }
 
-    private static ManagedProcess startAgent(Path workspace) throws IOException {
+    private static ManagedProcess startAgent(Path workspace, int port) throws Exception {
         Path agentRoot = workspace.resolve("ai-agent");
         Path python = findVirtualEnvironmentPython(agentRoot);
         requireExecutable(python, "Python 虚拟环境");
+        verifyPythonSsl(python, agentRoot);
         return start(
             "AI Agent",
             agentRoot,
@@ -116,7 +149,7 @@ public final class LocalStackLauncher {
                 "-m", "uvicorn",
                 "app.main:app",
                 "--host", HOST,
-                "--port", "8090"
+                "--port", Integer.toString(port)
             )
         );
     }
@@ -139,7 +172,7 @@ public final class LocalStackLauncher {
             .orElse(candidates.get(0));
     }
 
-    private static ManagedProcess startFrontend(Path workspace) throws IOException {
+    private static ManagedProcess startFrontend(Path workspace, int frontendPort, int backendPort) throws IOException {
         Path frontendRoot = workspace.resolve("frontend");
         Path vite = frontendRoot.resolve("node_modules").resolve("vite").resolve("bin").resolve("vite.js");
         requireExecutable(vite, "Vite");
@@ -147,7 +180,8 @@ public final class LocalStackLauncher {
         return start(
             "Frontend",
             frontendRoot,
-            List.of(node, vite.toString(), "--host", HOST, "--port", "5173")
+            List.of(node, vite.toString(), "--host", HOST, "--port", Integer.toString(frontendPort), "--strictPort"),
+            Map.of("VITE_BACKEND_URL", "http://" + HOST + ":" + backendPort)
         );
     }
 
@@ -156,9 +190,19 @@ public final class LocalStackLauncher {
         Path workingDirectory,
         List<String> command
     ) throws IOException {
+        return start(name, workingDirectory, command, Map.of());
+    }
+
+    private static ManagedProcess start(
+        String name,
+        Path workingDirectory,
+        List<String> command,
+        Map<String, String> extraEnvironment
+    ) throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(workingDirectory.toFile());
         builder.environment().put("PYTHONUNBUFFERED", "1");
+        builder.environment().putAll(extraEnvironment);
         builder.inheritIO();
         Process process = builder.start();
         ManagedProcess managed = new ManagedProcess(name, process);
@@ -185,18 +229,74 @@ public final class LocalStackLauncher {
         );
     }
 
-    private static void ensurePortsAreFree(int... ports) {
-        List<Integer> occupied = new ArrayList<>();
-        for (int port : ports) {
-            if (isPortOpen(port)) {
-                occupied.add(port);
+    private static int selectPort(String environmentName, int firstPort, int lastPort, Set<Integer> reservedPorts) {
+        String explicitValue = System.getenv(environmentName);
+        if (explicitValue != null && !explicitValue.isBlank()) {
+            int requestedPort;
+            try {
+                requestedPort = Integer.parseInt(explicitValue.trim());
+            } catch (NumberFormatException exception) {
+                throw new IllegalArgumentException(environmentName + " 必须是有效端口号：" + explicitValue, exception);
+            }
+            if (requestedPort < 1 || requestedPort > 65535) {
+                throw new IllegalArgumentException(environmentName + " 超出有效端口范围：" + requestedPort);
+            }
+            if (reservedPorts.contains(requestedPort) || isPortOpen(requestedPort)) {
+                throw new IllegalStateException(environmentName + " 指定的端口已被占用：" + requestedPort);
+            }
+            return requestedPort;
+        }
+
+        for (int port = firstPort; port <= lastPort; port++) {
+            if (!reservedPorts.contains(port) && !isPortOpen(port)) {
+                if (port != firstPort) {
+                    System.out.printf("[StreamFlex] 默认端口 %d 已占用，改用 %d。%n", firstPort, port);
+                }
+                return port;
             }
         }
-        if (!occupied.isEmpty()) {
+        throw new IllegalStateException(
+            "端口范围 " + firstPort + "-" + lastPort + " 均不可用；可通过 " + environmentName + " 指定端口。"
+        );
+    }
+
+    private static void configureRuntimePorts(int frontendPort, int backendPort, int agentPort) {
+        System.setProperty("streamflex.ai.agent-url", "http://" + HOST + ":" + agentPort);
+
+        String configuredOrigins = System.getenv("CORS_ORIGINS");
+        if (configuredOrigins == null || configuredOrigins.isBlank()) {
+            configuredOrigins = DEFAULT_CORS_ORIGINS;
+        }
+        LinkedHashSet<String> origins = new LinkedHashSet<>();
+        for (String origin : configuredOrigins.split(",")) {
+            if (!origin.isBlank()) {
+                origins.add(origin.trim());
+            }
+        }
+        origins.add("http://localhost:" + frontendPort);
+        origins.add("http://127.0.0.1:" + frontendPort);
+        System.setProperty("streamflex.security.cors-origins", String.join(",", origins));
+    }
+
+    private static void verifyPythonSsl(Path python, Path workingDirectory) throws Exception {
+        Process process = new ProcessBuilder(
+            python.toString(), "-c", "import ssl; print(ssl.OPENSSL_VERSION)"
+        )
+            .directory(workingDirectory.toFile())
+            .redirectErrorStream(true)
+            .start();
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IllegalStateException("AI Agent Python 的 SSL 预检超时。");
+        }
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        if (process.exitValue() != 0) {
             throw new IllegalStateException(
-                "以下端口已被占用，请先停止旧的 StreamFlex 实例：" + occupied
+                "AI Agent Python 无法导入 ssl，无法启动安全的模型连接。输出：" + output
+                    + "。请修复该 Python 对应的 OpenSSL 安装/链接后重试。"
             );
         }
+        System.out.println("[StreamFlex] Python SSL 可用：" + output);
     }
 
     private static boolean isPortOpen(int port) {

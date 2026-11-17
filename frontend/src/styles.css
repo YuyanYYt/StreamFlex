@@ -1381,7 +1381,6 @@ video {
 
 .admin-shell__brand p,
 .admin-shell__identity span,
-.admin-shell__header p,
 .admin-shell__nav-link small {
   margin: 0;
   color: rgba(226, 232, 240, 0.76);
@@ -1445,25 +1444,8 @@ video {
   flex-direction: column;
 }
 
-.admin-shell__header {
-  padding: 1.75rem 2rem 0;
-}
-
-.admin-shell__header h1 {
-  margin: 0.35rem 0 0.4rem;
-  font-size: clamp(2rem, 3vw, 2.8rem);
-  letter-spacing: -0.04em;
-}
-
-.admin-shell__eyebrow {
-  margin: 0;
-  color: var(--primary-soft);
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
 .admin-shell__main {
-  padding: 1.25rem 2rem 2rem;
+  padding: 1.75rem 2rem 2rem;
 }
 
 .admin-workspace {
@@ -2463,7 +2445,6 @@ video {
     gap: 0.75rem;
   }
 
-  .admin-shell__header,
   .admin-shell__main {
     padding-left: 1rem;
     padding-right: 1rem;

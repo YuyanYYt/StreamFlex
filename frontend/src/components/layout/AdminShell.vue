@@ -38,14 +38,6 @@
     </aside>
 
     <div class="admin-shell__content">
-      <header class="admin-shell__header">
-        <div>
-          <p class="admin-shell__eyebrow">管理员工作台</p>
-          <h1>{{ activeNav?.label || '运营后台' }}</h1>
-          <p>{{ activeNav?.note || '管理视频、上传素材并查看运营数据。' }}</p>
-        </div>
-      </header>
-
       <main class="admin-shell__main">
         <slot />
       </main>
@@ -75,7 +67,6 @@ const navItems = [
 ]
 
 const activeTab = computed(() => route.meta.adminSection || 'dashboard')
-const activeNav = computed(() => navItems.find((item) => item.value === activeTab.value))
 
 function logout() {
   authStore.logout()

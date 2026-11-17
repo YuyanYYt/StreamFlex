@@ -42,6 +42,11 @@ if ! "${PYTHON_EXECUTABLE}" -c 'import sys; raise SystemExit(0 if (3, 11) <= sys
   exit 1
 fi
 
+if ! "${PYTHON_EXECUTABLE}" -c 'import ssl; print(ssl.OPENSSL_VERSION)'; then
+  echo "[StreamFlex] 当前 Python 无法加载 SSL，AI Agent 无法连接模型服务。请先修复该 Python 对应的 OpenSSL 链接；Homebrew Python 可尝试：brew link --force openssl@3" >&2
+  exit 1
+fi
+
 if [[ -d "${AGENT_ROOT}/.venv" && ! -x "${AGENT_ROOT}/.venv/bin/python" ]]; then
   echo "[StreamFlex] 发现不可用的 ai-agent/.venv（可能来自 Windows）。" >&2
   echo "[StreamFlex] 请先手动移除该目录，再重新运行此脚本。" >&2
@@ -57,6 +62,11 @@ HOST_ARCH="$(uname -m)"
 VENV_ARCH="$("${AGENT_ROOT}/.venv/bin/python" -c 'import platform; print(platform.machine())')"
 if [[ "${HOST_ARCH}" == "arm64" && "${VENV_ARCH}" != "arm64" ]]; then
   echo "[StreamFlex] 虚拟环境架构不匹配：主机为 arm64，Python 为 ${VENV_ARCH}。" >&2
+  exit 1
+fi
+
+if ! "${AGENT_ROOT}/.venv/bin/python" -c 'import ssl; print(ssl.OPENSSL_VERSION)'; then
+  echo "[StreamFlex] AI Agent 虚拟环境中的 Python 无法加载 SSL，已停止安装流程。请修复 Python/OpenSSL 链接后重试。" >&2
   exit 1
 fi
 

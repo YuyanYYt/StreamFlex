@@ -61,8 +61,10 @@ npm run dev:macos
 - Java API：`http://127.0.0.1:8080`
 - AI Agent 健康检查：`http://127.0.0.1:8090/health`
 
+一键启动器会在默认端口被占用时自动选择相邻空闲端口，并把实际前端来源同步加入 HTTP API 与 WebSocket 的本地来源白名单；终端会打印最终地址。默认搜索范围为前端 `5173–5199`、Java API `8080–8099`、AI Agent `8090–8199`。可通过 `STREAMFLEX_FRONTEND_PORT`、`STREAMFLEX_BACKEND_PORT` 和 `STREAMFLEX_AGENT_PORT` 指定固定端口。启动 AI Agent 前会检查 Python SSL 支持；若本机 OpenSSL 链接损坏，启动会给出明确诊断，不会等到助手请求时才报通用错误。
+
 按 `Ctrl+C` 会停止由启动器创建的子进程。前端会将 `/api`、`/media`、`/images` 和
-`/uploads` 代理到 `127.0.0.1:8080`；H2 本地数据库位于 `backend/data/`。
+`/uploads` 代理到启动器选择的 Java API 端口；H2 本地数据库位于 `backend/data/`。
 
 AI Agent 会自动读取被 Git 忽略的 `ai-agent/.env.local`。不要把真实 Key 写进
 `application.yml` 或提交到 Git；本地密钥文件建议保持 `chmod 600 ai-agent/.env.local`。

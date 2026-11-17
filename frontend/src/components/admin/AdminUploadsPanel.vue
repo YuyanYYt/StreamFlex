@@ -52,6 +52,29 @@
         </div>
 
         <form class="admin-form" @submit.prevent="saveMedia">
+          <div class="admin-upload-publish-bar">
+            <p>{{ form.status === 'PUBLISHED' ? '保存后，修改内容会同步展示到前台。' : '保存草稿不会展示到前台，点击「发布视频」即可发布。' }}</p>
+            <div class="admin-upload-publish-actions">
+              <button
+                :class="form.status === 'PUBLISHED' ? 'primary-button' : 'ghost-button'"
+                type="submit"
+                value="save"
+                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+              >
+                {{ savingStatus && savingStatus !== 'PUBLISHED' ? '保存中...' : saveButtonLabel }}
+              </button>
+              <button
+                v-if="form.status !== 'PUBLISHED'"
+                class="primary-button"
+                type="submit"
+                value="publish"
+                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+              >
+                {{ savingStatus === 'PUBLISHED' ? '发布中...' : '发布视频' }}
+              </button>
+            </div>
+          </div>
+
           <div class="admin-form__grid">
             <label class="admin-field">
               <span>标题</span>
@@ -203,9 +226,25 @@
 
           <div class="admin-form__footer">
             <p>{{ editingId ? `当前正在编辑：${form.title || '未命名内容'}` : '创建后会立刻出现在后台列表中。' }}</p>
-            <button class="primary-button" type="submit" :disabled="adminStore.savingMedia">
-              {{ adminStore.savingMedia ? '保存中...' : editingId ? '保存修改' : '创建内容' }}
-            </button>
+            <div class="admin-upload-publish-actions">
+              <button
+                :class="form.status === 'PUBLISHED' ? 'primary-button' : 'ghost-button'"
+                type="submit"
+                value="save"
+                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+              >
+                {{ savingStatus && savingStatus !== 'PUBLISHED' ? '保存中...' : saveButtonLabel }}
+              </button>
+              <button
+                v-if="form.status !== 'PUBLISHED'"
+                class="primary-button"
+                type="submit"
+                value="publish"
+                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+              >
+                {{ savingStatus === 'PUBLISHED' ? '发布中...' : '发布视频' }}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -214,7 +253,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
@@ -238,6 +277,13 @@ const draftItems = ref([])
 const posterUploadInfo = ref(null)
 const videoUploadInfo = ref(null)
 const form = reactive(createEmptyForm())
+const savingStatus = ref('')
+const saveButtonLabel = computed(() => {
+  if (savingStatus.value === 'PUBLISHED' && form.status === 'PUBLISHED') return '发布中...'
+  if (form.status === 'PUBLISHED') return '保存并发布'
+  if (form.status === 'HIDDEN') return '保存为隐藏'
+  return '保存草稿'
+})
 
 onMounted(async () => {
   await loadReferenceLists()
@@ -381,10 +427,13 @@ function loadItem(item) {
   router.replace({ name: 'admin-uploads', params: { mediaId: item.id } })
 }
 
-async function saveMedia() {
+async function saveMedia(event) {
+  if (savingStatus.value || adminStore.savingMedia) return
+
+  const targetStatus = event?.submitter?.value === 'publish' ? 'PUBLISHED' : form.status
   const payload = {
     type: form.type,
-    status: form.status,
+    status: targetStatus,
     title: form.title.trim(),
     subtitle: form.subtitle.trim(),
     genres: splitToList(form.genres),
@@ -407,6 +456,7 @@ async function saveMedia() {
   }
 
   const isEditing = Boolean(editingId.value)
+  savingStatus.value = targetStatus
 
   try {
     const saved = isEditing
@@ -414,11 +464,14 @@ async function saveMedia() {
       : await adminStore.createMedia(payload)
 
     editingId.value = saved.id
-    toastStore.success(isEditing ? '上传内容已保存' : '新内容已创建')
+    form.status = saved.status
+    toastStore.success(targetStatus === 'PUBLISHED' ? '视频已发布，可在前台查看' : targetStatus === 'DRAFT' ? '草稿已保存，尚未发布' : '内容已保存为隐藏')
     await Promise.allSettled([loadReferenceLists(), adminStore.fetchDashboard()])
     router.replace({ name: 'admin-uploads', params: { mediaId: saved.id } })
   } catch (error) {
-    toastStore.error(error.message || '保存内容失败')
+    toastStore.error(error.message || (targetStatus === 'PUBLISHED' ? '发布失败，请重试' : '保存内容失败'))
+  } finally {
+    savingStatus.value = ''
   }
 }
 
@@ -597,6 +650,40 @@ function formatSize(size) {
   display: grid;
   grid-template-columns: minmax(280px, 0.78fr) minmax(0, 1.22fr);
   gap: 1rem;
+  align-items: start;
+}
+
+.admin-upload-sidebar .admin-activity-list {
+  max-height: 32rem;
+  overflow-y: auto;
+}
+
+.admin-upload-publish-bar {
+  position: sticky;
+  top: 1rem;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  border-radius: 16px;
+  background: #f8fafc;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+}
+
+.admin-upload-publish-bar p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.9rem;
+}
+
+.admin-upload-publish-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
 }
 
 .admin-upload-sidebar {
@@ -659,6 +746,11 @@ function formatSize(size) {
 @media (max-width: 1100px) {
   .admin-upload-layout {
     grid-template-columns: 1fr;
+  }
+
+  .admin-editor {
+    order: -1;
+    min-width: 0;
   }
 }
 </style>
