@@ -50,6 +50,12 @@ public class KnowledgeDocumentEntity {
 
     private int embeddingDimensions;
 
+    @Column(nullable = false)
+    private double durationSeconds;
+
+    @Column(length = 40, nullable = false)
+    private String pipelineVersion;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -70,7 +76,9 @@ public class KnowledgeDocumentEntity {
         String metadataJson,
         String analysisModel,
         String embeddingModel,
-        int embeddingDimensions
+        int embeddingDimensions,
+        double durationSeconds,
+        String pipelineVersion
     ) {
         this.id = id;
         this.uploadUrl = uploadUrl;
@@ -83,6 +91,8 @@ public class KnowledgeDocumentEntity {
         this.analysisModel = analysisModel;
         this.embeddingModel = embeddingModel;
         this.embeddingDimensions = embeddingDimensions;
+        this.durationSeconds = durationSeconds;
+        this.pipelineVersion = pipelineVersion;
         this.createdAt = Instant.now();
         this.updatedAt = createdAt;
     }
@@ -95,8 +105,47 @@ public class KnowledgeDocumentEntity {
         this.updatedAt = Instant.now();
     }
 
+    /** Reuses an already analysed file for a new upload without calling the model again. */
+    public KnowledgeDocumentEntity copyFor(String newId, String newUploadUrl, String newSourceFilename) {
+        return new KnowledgeDocumentEntity(
+            newId,
+            newUploadUrl,
+            checksum,
+            newSourceFilename,
+            title,
+            summary,
+            plot,
+            metadataJson,
+            analysisModel,
+            embeddingModel,
+            embeddingDimensions,
+            durationSeconds,
+            pipelineVersion
+        );
+    }
+
     public String getId() {
         return id;
+    }
+
+    public String getChecksum() {
+        return checksum;
+    }
+
+    public String getSourceFilename() {
+        return sourceFilename;
+    }
+
+    public double getDurationSeconds() {
+        return durationSeconds;
+    }
+
+    public String getPipelineVersion() {
+        return pipelineVersion;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
     }
 
     public String getUploadUrl() {

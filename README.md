@@ -1,7 +1,14 @@
 # StreamFlex
 
+
+当前统一主项目是本仓库 `main` 分支。它以原有 Spring Boot / Vue / Python 基础为底座，合入分段多模态 RAG、异步索引、搜索、评论回复和播放进度恢复，并保留显式发布按钮与紧凑管理端布局。
+
+本机主目录：`/Users/yuyan/工作/项目/StreamFlex`。独立 Claude worktree 已收纳为本机恢复归档；后续开发和启动使用这一份主目录。原有数据库、上传文件和本机密钥继续由主目录管理，两个工作树的数据没有混合覆盖。
+
+毕业设计课题：**基于多模态大模型的智能流媒体平台设计与实现**。
+
 StreamFlex 是 Vue 3 前端、Spring Boot 业务后端和 Python AI Agent 组成的视频平台。现有前端 UI
-和接口形状保持不变。
+风格和既有接口形状保持不变，新功能沿用同一套样式。
 
 ## 已实现
 
@@ -11,8 +18,17 @@ StreamFlex 是 Vue 3 前端、Spring Boot 业务后端和 Python AI Agent 组成
 - 支付订单幂等、数据库原子库存预占、订单行锁、签名回调、重复事件去重和超时库存释放。
 - 火山方舟官方 Python SDK Agent：聊天、视频理解、向量化与 AI 推荐重排，默认模型为
   `doubao-seed-evolving`。
-- 管理端视频上传采用强门禁：只有文件保存、AI 解析、摘要/章节分块、向量化和 RAG 数据库事务全部成功，
+- 管理端视频上传采用强门禁：只有文件保存、AI 解析、分层切块、向量化和 RAG 数据库事务全部成功，
   才返回 `ready=true`；任一步失败会删除知识数据和已保存文件。
+- 上传即自动切块向量化：视频按时间窗逐段做多模态理解（代表帧 + 重叠的音轨概要），融合出摘要、
+  章节和看点，再生成“摘要 / 梗概 / 章节 / 时间片段 / 看点”分层分块并批量向量化。入库是后台任务，
+  上传中心实时显示阶段与进度；相同文件按校验和直接复用知识库，不重复调用模型。
+- 混合检索：向量余弦相似度与 IDF 加权的关键词覆盖融合打分，再做近重复抑制，保证交给模型的证据
+  既相关又不重复。
+- 播放页悬浮球里的剧情 AI 有“看点 / 对话”两个页签：看点展示入库时生成的摘要、看点和章节导航，
+  点击跳转；对话的回答附带可点击的时间引用和追问建议。搜索除标题匹配外，还会在已解析视频的内容里找到相关片段并定位到时间点。
+- 观看互动：视频点赞、评论楼中楼回复与最新/最热排序、键盘快捷键、续播、带时间点的分享链接、
+  搜索联想与热搜。播放器始终完整显示在一屏内。
 - 大视频由 PyAV 按时间均匀抽取代表帧，小视频或 HTTPS 视频使用方舟原生 `video_url`。解析只发生在入库时，
   后续聊天和推荐直接读取本地知识表，不会每次重新分析视频。
 - 本地视频音轨会被临时解码为 16 kHz 单声道 WAV 分段，只用于生成一次性的“这一段讲了什么”概要并与
@@ -23,7 +39,8 @@ StreamFlex 是 Vue 3 前端、Spring Boot 业务后端和 Python AI Agent 组成
 - 播放页“剧情 AI”与推荐 AI 是独立接口和独立提示词：剧情 AI 只检索当前 `mediaId` 的本地摘要、
   梗概和章节，禁止引用或推荐其他影片。
 - Redis 用于分布式登录/AI 限流、RAG 向量索引、召回结果和最终推荐缓存；数据库仍是最终数据源，
-  Redis 故障时自动回退，缓存使用知识库版本号避免发布新影片后读到旧结果。
+  Redis 故障时自动回退，缓存使用知识库版本号避免发布新影片后读到旧结果。向量索引同时在进程内
+  按知识库版本缓存，查询不必每次反序列化。
 
 ## 项目结构
 
@@ -61,6 +78,8 @@ npm run dev:macos
 - Java API：`http://127.0.0.1:8080`
 - AI Agent 健康检查：`http://127.0.0.1:8090/health`
 
+本机一键启动器默认按项目目录隔离 Redis 缓存，避免不同工作树互相污染；可用 `REDIS_KEY_PREFIX` 显式指定共享命名空间。
+
 一键启动器会在默认端口被占用时自动选择相邻空闲端口，并把实际前端来源同步加入 HTTP API 与 WebSocket 的本地来源白名单；终端会打印最终地址。默认搜索范围为前端 `5173–5199`、Java API `8080–8099`、AI Agent `8090–8199`。可通过 `STREAMFLEX_FRONTEND_PORT`、`STREAMFLEX_BACKEND_PORT` 和 `STREAMFLEX_AGENT_PORT` 指定固定端口。启动 AI Agent 前会检查 Python SSL 支持；若本机 OpenSSL 链接损坏，启动会给出明确诊断，不会等到助手请求时才报通用错误。
 
 按 `Ctrl+C` 会停止由启动器创建的子进程。前端会将 `/api`、`/media`、`/images` 和
@@ -94,16 +113,24 @@ npm run dev:frontend
 
 管理端上传：
 
-- `POST /api/admin/uploads/video`：同步完成文件保存、视频解析、RAG 分块和向量写入；响应中的
+- `POST /api/admin/uploads/video/jobs`：保存文件并启动后台入库任务，立即返回 `jobId`。
+- `GET /api/admin/uploads/video/jobs/{jobId}`：任务阶段（校验和、音轨概要、多模态片段理解、融合、
+  切块、向量化、写库）、进度百分比；`READY` 时带回分块数、片段数、向量模型和 AI 建议的片名、
+  简介、分类与标签，`FAILED` 时带回原因且文件已回滚。
+- `POST /api/admin/uploads/video`：同一条管线的同步版本，阻塞到入库完成；响应中的
   `ready` 必须为 `true` 才可继续发布。
+- `POST /api/admin/media/{mediaId}/knowledge/reindex`：为已有影片重建知识库（`force=true` 跳过
+  校验和复用），`GET /api/admin/media/{mediaId}/knowledge/job` 查看最近一次任务。
 - `POST /api/admin/media`：发布上传后的视频，并把知识文档/分块绑定到真实 `mediaId`。
-- `GET /api/admin/media/{mediaId}/knowledge`：审核解析模型、抽帧数、音轨概要分段数、向量模型和维度。
+- `GET /api/admin/media/{mediaId}/knowledge`：审核解析模型、抽帧数、音轨概要分段数、向量模型和维度，
+  以及管线版本、时间片段数和各层级分块数量。
 
 线上推荐把视频放入对象存储并提供 HTTPS URL。Agent 会直接把 URL 和可配置 `fps` 交给方舟；
 本地大文件会由 PyAV 按时长动态抽帧，默认每 15 秒一帧、8 至 120 帧。超过单批 24 帧时会分批理解
 画面并保留时间点，再与临时音轨概要融合，避免固定 20 帧遗漏长视频内容。
 
-知识文档保存在 `knowledge_documents`，知识分块及其向量保存在 `knowledge_chunks`。若配置
+知识文档保存在 `knowledge_documents`，知识分块及其向量保存在 `knowledge_chunks`（`chunk_type`
+区分摘要、梗概、章节、时间片段和看点），入库任务保存在 `video_index_jobs`。若配置
 `ARK_EMBEDDING_MODEL`，Agent 使用方舟 Embeddings；未配置或当前账号无模型权限时使用本地
 `local-char-ngram-512d-v1` 向量。需要禁止回退时设置 `EMBEDDING_STRICT=true`。
 
@@ -118,8 +145,23 @@ npm run dev:frontend
 
 接口先做向量召回，再把召回证据、用户收藏/历史和真实影片元数据交给 Agent 重排。
 
-播放页剧情问答调用 `POST /api/story-ai/chat`。它只接受当前已发布影片的 `mediaId`，并仅从该影片
+面向观众的 AI 接口：
+
+- `GET /api/media/{mediaId}/outline`：AI 看点（摘要、章节、看点、建议问题），供悬浮球的“看点”页签
+  使用，未入库时 `ready=false`。
+- `GET /api/search/semantic?q=`：内容级语义搜索，返回匹配影片及最相关片段的起止时间。
+- `GET /api/search/suggestions?q=`：搜索联想与热搜词。
+
+播放页剧情问答调用 `POST /api/story-ai/chat`，响应中的 `citations` 是回答所依据片段的时间范围，
+`suggestions` 是追问建议。它只接受当前已发布影片的 `mediaId`，并仅从该影片
 一次解析后保存在本地的摘要、梗概和章节向量中召回证据；推荐对话仍使用 `/api/assistant/chat`。
+
+## 观看互动 API
+
+- `POST` / `DELETE /api/media/{mediaId}/likes`：视频点赞与取消，详情接口返回 `liked`、`likeCount`。
+- `POST /api/media/{mediaId}/comments` 可带 `parentId` 回复评论（两层结构，回复的回复归入同一楼）；
+  `GET /api/media/{mediaId}/comments?sort=hot` 按点赞数排序。隐藏或删除主评论会连同其回复一起处理。
+- `GET /api/media/{mediaId}` 额外返回 `resumeSeconds`（上次观看位置）。
 
 ## 生产配置
 
@@ -148,7 +190,10 @@ npm run test:backend
 npm run test:agent
 ```
 
-测试覆盖原有 18 个接口场景、支付幂等、40 个并发买家争抢 5 份库存的防超售场景，以及
-Flyway 与 JPA 的生产模式结构校验。端到端验证还应启动 Redis 和 AI Agent，再依次测试管理端上传、
+测试覆盖原有 18 个接口场景、支付幂等、40 个并发买家争抢 5 份库存的防超售场景、
+Flyway 与 JPA 的生产模式结构校验，以及本次新增的：上传入库全流程（模拟 Agent：进度、分块入库、
+校验和复用、失败回滚、重建知识库、语义搜索、剧情 AI 引用）、点赞/回复/搜索联想，和已有 V2
+数据库原地升级到 V3。Agent 侧用 PyAV 现场生成带音轨的测试视频，替换方舟客户端后跑完整的
+解码、时间窗切分、切块和向量化。后端测试关闭 Redis，不会与本机开发环境共享限流计数或 RAG 缓存。端到端验证还应启动 Redis 和 AI Agent，再依次测试管理端上传、
 发布绑定、`POST /api/recommendations` 二次缓存命中、播放页 `/api/story-ai/chat` 的当前视频回答，
 以及 `/api/assistant/chat` 的全库推荐回答。

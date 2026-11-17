@@ -3,14 +3,10 @@ package com.streamflex.backend.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.streamflex.backend.config.AiProperties;
-import com.streamflex.backend.config.StorageProperties;
 import com.streamflex.backend.dto.MediaAnalysisResponse;
 import com.streamflex.backend.model.MediaAnalysisEntity;
 import com.streamflex.backend.model.MediaItem;
 import com.streamflex.backend.repository.MediaAnalysisRepository;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -27,7 +23,7 @@ public class VideoAnalysisService {
     private final ContentService contentService;
     private final AiAgentClient aiAgentClient;
     private final AiProperties aiProperties;
-    private final StorageProperties storageProperties;
+    private final MediaSourceResolver mediaSourceResolver;
     private final ObjectMapper objectMapper;
     private final ThreadPoolTaskExecutor executor;
 
@@ -36,7 +32,7 @@ public class VideoAnalysisService {
         ContentService contentService,
         AiAgentClient aiAgentClient,
         AiProperties aiProperties,
-        StorageProperties storageProperties,
+        MediaSourceResolver mediaSourceResolver,
         ObjectMapper objectMapper,
         @Qualifier("videoAnalysisExecutor") ThreadPoolTaskExecutor executor
     ) {
@@ -44,7 +40,7 @@ public class VideoAnalysisService {
         this.contentService = contentService;
         this.aiAgentClient = aiAgentClient;
         this.aiProperties = aiProperties;
-        this.storageProperties = storageProperties;
+        this.mediaSourceResolver = mediaSourceResolver;
         this.objectMapper = objectMapper;
         this.executor = executor;
     }
@@ -94,7 +90,7 @@ public class VideoAnalysisService {
         analysisRepository.save(analysis);
 
         try {
-            Source source = resolveSource(media.videoUrl());
+            MediaSourceResolver.Source source = mediaSourceResolver.resolve(media.videoUrl());
             AiAgentClient.AgentVideoAnalysisResponse response = aiAgentClient.analyzeVideo(
                 new AiAgentClient.AgentVideoAnalysisRequest(
                     media.id(),
@@ -121,32 +117,6 @@ public class VideoAnalysisService {
             analysis.markFailed(message.substring(0, Math.min(message.length(), 1000)));
         }
         analysisRepository.save(analysis);
-    }
-
-    private Source resolveSource(String videoUrl) {
-        if (videoUrl.startsWith("http://") || videoUrl.startsWith("https://")) {
-            return new Source(videoUrl, "");
-        }
-
-        Path resolved;
-        if (videoUrl.startsWith("/uploads/videos/")) {
-            String filename = videoUrl.substring("/uploads/videos/".length());
-            resolved = Paths.get(storageProperties.rootPath()).toAbsolutePath().normalize()
-                .resolve("videos")
-                .resolve(filename)
-                .normalize();
-        } else if (videoUrl.startsWith("/media/")) {
-            String relative = videoUrl.substring(1);
-            Path backendRelative = Paths.get("src/main/resources/static").resolve(relative).toAbsolutePath().normalize();
-            Path rootRelative = Paths.get("backend/src/main/resources/static").resolve(relative).toAbsolutePath().normalize();
-            resolved = Files.exists(backendRelative) ? backendRelative : rootRelative;
-        } else {
-            resolved = Paths.get(videoUrl).toAbsolutePath().normalize();
-        }
-        if (!Files.isRegularFile(resolved)) {
-            throw new IllegalArgumentException("找不到本地视频文件：" + videoUrl);
-        }
-        return new Source("", resolved.toString());
     }
 
     private MediaAnalysisResponse toResponse(MediaAnalysisEntity entity) {
@@ -176,8 +146,5 @@ public class VideoAnalysisService {
         } catch (Exception exception) {
             return List.of();
         }
-    }
-
-    private record Source(String remoteUrl, String localPath) {
     }
 }

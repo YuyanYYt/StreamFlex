@@ -14,14 +14,17 @@ import com.streamflex.backend.dto.AdminUserStatusRequest;
 import com.streamflex.backend.dto.AdminUserView;
 import com.streamflex.backend.dto.AdminUserVipRequest;
 import com.streamflex.backend.dto.UploadResponse;
+import com.streamflex.backend.dto.VideoIndexJobView;
 import com.streamflex.backend.dto.MediaAnalysisResponse;
 import com.streamflex.backend.dto.KnowledgeStatusResponse;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.AdminService;
+import com.streamflex.backend.service.ContentService;
 import com.streamflex.backend.service.FileStorageService;
 import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import com.streamflex.backend.service.VideoAnalysisService;
+import com.streamflex.backend.service.VideoIndexService;
 import com.streamflex.backend.service.ValidatedVideoUploadService;
 import com.streamflex.backend.service.RagKnowledgeService;
 import jakarta.validation.Valid;
@@ -49,6 +52,8 @@ public class AdminController {
     private final VideoAnalysisService videoAnalysisService;
     private final ValidatedVideoUploadService validatedVideoUploadService;
     private final RagKnowledgeService ragKnowledgeService;
+    private final VideoIndexService videoIndexService;
+    private final ContentService contentService;
 
     public AdminController(
         AdminService adminService,
@@ -57,8 +62,12 @@ public class AdminController {
         RealtimeEventService realtimeEventService,
         VideoAnalysisService videoAnalysisService,
         ValidatedVideoUploadService validatedVideoUploadService,
-        RagKnowledgeService ragKnowledgeService
+        RagKnowledgeService ragKnowledgeService,
+        VideoIndexService videoIndexService,
+        ContentService contentService
     ) {
+        this.videoIndexService = videoIndexService;
+        this.contentService = contentService;
         this.adminService = adminService;
         this.userService = userService;
         this.fileStorageService = fileStorageService;
@@ -116,9 +125,33 @@ public class AdminController {
         return ragKnowledgeService.knowledgeStatus(mediaId);
     }
 
+    /** Rebuilds the knowledge base of a published or draft video from its current file. */
+    @PostMapping("/media/{mediaId}/knowledge/reindex")
+    public VideoIndexJobView reindexMediaKnowledge(
+        @PathVariable String mediaId,
+        @RequestParam(defaultValue = "false") boolean force,
+        Authentication authentication
+    ) {
+        requireAdmin(authentication);
+        return videoIndexService.submitReindex(mediaId, force);
+    }
+
+    @GetMapping("/media/{mediaId}/knowledge/job")
+    public VideoIndexJobView mediaKnowledgeJob(@PathVariable String mediaId, Authentication authentication) {
+        requireAdmin(authentication);
+        return videoIndexService.latestJobForMedia(mediaId);
+    }
+
+    @GetMapping("/knowledge/jobs")
+    public java.util.List<VideoIndexJobView> knowledgeJobs(Authentication authentication) {
+        requireAdmin(authentication);
+        return videoIndexService.recentJobs();
+    }
+
     @PostMapping("/media")
     public AdminMediaView createMedia(@Valid @RequestBody AdminMediaUpsertRequest request, Authentication authentication) {
         requireAdmin(authentication);
+        requireIndexedUpload(request.videoUrl());
         AdminMediaView media = adminService.createMedia(request);
         bindUploadedKnowledge(request.videoUrl(), media);
         realtimeEventService.publishMediaChanged("created", media.id());
@@ -131,19 +164,39 @@ public class AdminController {
         @Valid @RequestBody AdminMediaUpsertRequest request,
         Authentication authentication
     ) {
-        requireAdmin(authentication);
-        AdminMediaView media = adminService.updateMedia(mediaId, request);
-        bindUploadedKnowledge(request.videoUrl(), media);
-        realtimeEventService.publishMediaChanged("updated", media.id());
-        return media;
+        synchronized (contentService) {
+            requireAdmin(authentication);
+            boolean videoChanged = contentService.findMedia(mediaId)
+                .map(existing -> !existing.videoUrl().equals(request.videoUrl()))
+                .orElse(true);
+            // Editing metadata never needs a re-index; only a newly attached upload must be indexed first.
+            if (videoChanged) {
+                requireIndexedUpload(request.videoUrl());
+            }
+            AdminMediaView media = adminService.updateMedia(mediaId, request);
+            boolean indexedUpload = request.videoUrl() != null
+                && request.videoUrl().startsWith("/uploads/videos/")
+                && ragKnowledgeService.hasKnowledge(request.videoUrl());
+            if (indexedUpload) {
+                bindUploadedKnowledge(request.videoUrl(), media);
+            } else if (videoChanged) {
+                // Knowledge describing the replaced video would answer about the wrong content.
+                ragKnowledgeService.deleteByMediaId(mediaId);
+            }
+            realtimeEventService.publishMediaChanged("updated", media.id());
+            return media;
+        }
     }
 
     @DeleteMapping("/media/{mediaId}")
     public ActionResponse deleteMedia(@PathVariable String mediaId, Authentication authentication) {
-        requireAdmin(authentication);
-        adminService.deleteMedia(mediaId);
-        realtimeEventService.publishMediaChanged("deleted", mediaId);
-        return new ActionResponse("内容已删除");
+        synchronized (contentService) {
+            requireAdmin(authentication);
+            adminService.deleteMedia(mediaId);
+            ragKnowledgeService.deleteByMediaId(mediaId);
+            realtimeEventService.publishMediaChanged("deleted", mediaId);
+            return new ActionResponse("内容已删除");
+        }
     }
 
     @PostMapping(value = "/uploads/poster", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -156,6 +209,22 @@ public class AdminController {
     public UploadResponse uploadVideo(@RequestParam("file") MultipartFile file, Authentication authentication) {
         requireAdmin(authentication);
         return validatedVideoUploadService.uploadAndIndex(file);
+    }
+
+    /**
+     * Asynchronous upload: the file is stored and a background job understands, chunks
+     * and embeds it. Poll the job for stage and progress until it is READY or FAILED.
+     */
+    @PostMapping(value = "/uploads/video/jobs", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public VideoIndexJobView uploadVideoAsync(@RequestParam("file") MultipartFile file, Authentication authentication) {
+        requireAdmin(authentication);
+        return videoIndexService.submitUpload(file);
+    }
+
+    @GetMapping("/uploads/video/jobs/{jobId}")
+    public VideoIndexJobView uploadVideoJob(@PathVariable String jobId, Authentication authentication) {
+        requireAdmin(authentication);
+        return videoIndexService.getJob(jobId);
     }
 
     @GetMapping("/users")
@@ -232,6 +301,16 @@ public class AdminController {
     private void requireAdmin(Authentication authentication) {
         AuthenticatedUser authenticatedUser = (AuthenticatedUser) authentication.getPrincipal();
         userService.requireAdmin(authenticatedUser.userId());
+    }
+
+    /** Checked before saving, so a video that is still being indexed never creates a half-published item. */
+    private void requireIndexedUpload(String videoUrl) {
+        if (videoUrl != null && videoUrl.startsWith("/uploads/videos/") && !ragKnowledgeService.hasKnowledge(videoUrl)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT,
+                "视频尚未完成解析和 RAG 入库，不能保存或发布"
+            );
+        }
     }
 
     private void bindUploadedKnowledge(String videoUrl, AdminMediaView media) {

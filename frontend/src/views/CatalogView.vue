@@ -21,6 +21,8 @@
           @change-view="(view) => updateQuery({ view })"
         />
 
+        <SemanticMatches :query="semanticQuery" :items="semanticItems" />
+
         <div v-if="catalogStore.loading" class="page-status">内容加载中...</div>
 
         <template v-else>
@@ -49,6 +51,8 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CatalogFilters from '@/components/catalog/CatalogFilters.vue'
 import CatalogToolbar from '@/components/catalog/CatalogToolbar.vue'
+import SemanticMatches from '@/components/catalog/SemanticMatches.vue'
+import { searchByContent } from '@/api/search'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import PageHero from '@/components/shared/PageHero.vue'
 import { useCatalogStore } from '@/stores/catalog'
@@ -65,6 +69,8 @@ const route = useRoute()
 const router = useRouter()
 const catalogStore = useCatalogStore()
 const sentinel = ref(null)
+const semanticQuery = ref('')
+const semanticItems = ref([])
 let observer
 
 const heroTitle = computed(() => (props.mediaType === 'movie' ? '电影资料库' : '剧集资料库'))
@@ -90,6 +96,27 @@ watch(
     await catalogStore.fetchCatalog()
     await nextTick()
     reconnectObserver()
+  },
+  { immediate: true }
+)
+
+// Content-level search runs beside the title/keyword catalog search and never blocks it.
+watch(
+  () => route.query.keyword?.toString().trim() || '',
+  async (keyword) => {
+    semanticQuery.value = keyword
+    semanticItems.value = []
+    if (keyword.length < 2) {
+      return
+    }
+    try {
+      const data = await searchByContent(keyword)
+      if (semanticQuery.value === keyword) {
+        semanticItems.value = data.items ?? []
+      }
+    } catch (error) {
+      // The catalog results still answer the search when AI retrieval is unavailable.
+    }
   },
   { immediate: true }
 )

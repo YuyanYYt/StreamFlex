@@ -127,6 +127,9 @@ public class PaymentService {
         PaymentOrderEntity order = orderRepository.findLockedById(orderId)
             .filter(item -> item.getUserId().equals(userId))
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "订单不存在"));
+        if (order.getStatus() == PaymentOrderStatus.PENDING && !order.getExpiresAt().isAfter(Instant.now())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "订单已过期，请重新创建订单");
+        }
         completePaidOrder(order, "mock-" + UUID.randomUUID());
         return toOrderResponse(order);
     }

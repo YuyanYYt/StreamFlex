@@ -8,6 +8,9 @@ spring:
       ddl-auto: create-drop
 
 streamflex:
+  redis:
+    # Tests must not share rate limits or RAG caches with a developer's local Redis.
+    enabled: false
   ai:
     enabled: false
   payment:

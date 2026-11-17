@@ -85,6 +85,8 @@ streamflex:
     max-concurrent-requests: ${AI_MAX_CONCURRENT_REQUESTS:12}
     video-analysis-fps: ${AI_VIDEO_ANALYSIS_FPS:0.5}
     max-inline-video-bytes: ${AI_MAX_INLINE_VIDEO_BYTES:20971520}
+    index-timeout-minutes: ${AI_INDEX_TIMEOUT_MINUTES:90}
+    index-poll-interval-millis: ${AI_INDEX_POLL_INTERVAL_MILLIS:1500}
   payment:
     provider: ${PAYMENT_PROVIDER:mock}
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:streamflex-development-payment-webhook-secret}

@@ -22,6 +22,8 @@ public class AiProperties {
     private int maxConcurrentRequests = 12;
     private double videoAnalysisFps = 0.5;
     private long maxInlineVideoBytes = 20 * 1024 * 1024L;
+    private int indexTimeoutMinutes = 90;
+    private long indexPollIntervalMillis = 1500;
 
     public boolean isEnabled() {
         return enabled;
@@ -125,6 +127,22 @@ public class AiProperties {
 
     public void setMaxInlineVideoBytes(long maxInlineVideoBytes) {
         this.maxInlineVideoBytes = maxInlineVideoBytes;
+    }
+
+    public int getIndexTimeoutMinutes() {
+        return indexTimeoutMinutes;
+    }
+
+    public void setIndexTimeoutMinutes(int indexTimeoutMinutes) {
+        this.indexTimeoutMinutes = indexTimeoutMinutes;
+    }
+
+    public long getIndexPollIntervalMillis() {
+        return indexPollIntervalMillis;
+    }
+
+    public void setIndexPollIntervalMillis(long indexPollIntervalMillis) {
+        this.indexPollIntervalMillis = indexPollIntervalMillis;
     }
 
     public boolean isConfigured() {

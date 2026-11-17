@@ -8,6 +8,7 @@ function mergeItems(existingItems, nextItems) {
 
 export const useCatalogStore = defineStore('catalog', {
   state: () => ({
+    requestSequence: 0,
     items: [],
     total: 0,
     page: 1,
@@ -50,6 +51,7 @@ export const useCatalogStore = defineStore('catalog', {
         this.loading = true
       }
 
+      const sequence = ++this.requestSequence
       const targetPage = append ? this.page + 1 : 1
 
       try {
@@ -66,6 +68,8 @@ export const useCatalogStore = defineStore('catalog', {
           }
         })
 
+        if (sequence !== this.requestSequence) return
+
         this.items = append ? mergeItems(this.items, data.items) : data.items
         this.total = data.total
         this.page = data.page
@@ -76,8 +80,10 @@ export const useCatalogStore = defineStore('catalog', {
         this.availableRegions = data.availableRegions
         return data
       } finally {
-        this.loading = false
-        this.loadingMore = false
+        if (sequence === this.requestSequence) {
+          this.loading = false
+          this.loadingMore = false
+        }
       }
     }
   }

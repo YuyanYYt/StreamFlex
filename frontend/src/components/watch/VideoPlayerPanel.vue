@@ -1,19 +1,24 @@
 <template>
   <section v-if="detail" class="watch-panel">
     <div class="watch-player" :class="{ 'watch-player--locked': detail.locked }">
-      <video
-        v-if="!detail.locked"
-        controls
-        playsinline
-        preload="metadata"
-        :poster="detail.media.posterUrl"
-        :src="detail.media.videoUrl"
-        @play="$emit('play-started')"
-        @loadedmetadata="$emit('progress', $event)"
-        @timeupdate="$emit('progress', $event)"
-        @pause="$emit('progress', $event)"
-        @ended="$emit('progress', $event)"
-      />
+      <template v-if="!detail.locked">
+        <div ref="stageRef" class="watch-player__stage">
+          <video
+            ref="videoRef"
+            controls
+            playsinline
+            preload="metadata"
+            :poster="detail.media.posterUrl"
+            :src="detail.media.videoUrl"
+            @play="handlePlay"
+            @loadedmetadata="handleLoadedMetadata"
+            @timeupdate="handleTimeUpdate"
+            @seeking="handleSeeking"
+            @pause="handlePause"
+            @ended="handleEnded"
+          />
+        </div>
+      </template>
 
       <div v-else class="watch-player__locked">
         <img :src="detail.media.posterUrl" :alt="detail.media.title">
@@ -35,6 +40,26 @@
         <div class="tag-row tag-row--light">
           <span v-for="tag in detail.media.tags" :key="tag" class="tag-chip tag-chip--light">#{{ tag }}</span>
         </div>
+        <div class="tag-row watch-panel__actions">
+          <button
+            class="ghost-button"
+            type="button"
+            data-testid="media-like"
+            :disabled="togglingLike"
+            @click="$emit('toggle-like')"
+          >
+            <i :class="detail.liked ? 'fa-solid fa-thumbs-up' : 'fa-regular fa-thumbs-up'"></i>
+            {{ detail.liked ? '已点赞' : '点赞' }} · {{ detail.likeCount || 0 }}
+          </button>
+          <button class="ghost-button" type="button" @click="$emit('toggle-favorite')">
+            <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
+            {{ detail.favorited ? '已收藏' : '收藏' }}
+          </button>
+          <button class="ghost-button" type="button" @click="share">
+            <i class="fa-solid fa-share-nodes"></i>
+            分享
+          </button>
+        </div>
       </div>
 
       <div class="watch-panel__sidebar">
@@ -53,22 +78,231 @@
           <strong>{{ detail.media.viewCount }}</strong>
           <small>热度持续上升</small>
         </div>
-        <button class="ghost-button" type="button" @click="$emit('toggle-favorite')">
-          <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
-          {{ detail.favorited ? '已收藏' : '收藏' }}
-        </button>
       </div>
     </div>
   </section>
 </template>
 
 <script setup>
-defineProps({
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useToastStore } from '@/stores/toast'
+import { formatTimestamp } from '@/utils/formatters'
+
+const props = defineProps({
   detail: {
+    type: Object,
+    default: null
+  },
+  isAuthenticated: {
+    type: Boolean,
+    default: false
+  },
+  togglingLike: {
+    type: Boolean,
+    default: false
+  },
+  startSeconds: {
+    type: Number,
+    default: 0
+  },
+  seekRequest: {
     type: Object,
     default: null
   }
 })
 
-defineEmits(['toggle-favorite', 'promote-vip', 'progress', 'play-started'])
+const emit = defineEmits([
+  'toggle-favorite',
+  'toggle-like',
+  'promote-vip',
+  'progress',
+  'play-started',
+  'login'
+])
+
+const toastStore = useToastStore()
+const videoRef = ref(null)
+const stageRef = ref(null)
+const currentTime = ref(0)
+let resumedMediaId = ''
+
+watch(
+  () => props.seekRequest?.nonce,
+  () => {
+    if (props.seekRequest) {
+      seekTo(props.seekRequest.seconds, true)
+    }
+  }
+)
+
+watch(
+  () => props.detail?.media?.id,
+  () => {
+    currentTime.value = 0
+  }
+)
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+})
+
+function handleLoadedMetadata(event) {
+  const video = event.target
+  const mediaId = props.detail?.media?.id
+  // Resume once per video: from a shared ?t= link or the saved watch progress.
+  if (mediaId && resumedMediaId !== mediaId) {
+    resumedMediaId = mediaId
+    const start = Number(props.startSeconds) || 0
+    if (start > 3 && (!video.duration || start < video.duration - 5)) {
+      video.currentTime = start
+      toastStore.show({
+        title: '继续观看',
+        message: `已为你定位到 ${formatTimestamp(start)}`,
+        type: 'success'
+      })
+    }
+  }
+  emit('progress', event)
+}
+
+function handlePlay() {
+  emit('play-started')
+}
+
+function handlePause(event) {
+  emit('progress', event)
+}
+
+function handleTimeUpdate(event) {
+  currentTime.value = event.target.currentTime
+  emit('progress', event)
+}
+
+function handleSeeking(event) {
+  currentTime.value = event.target.currentTime
+  // Keeps chapter highlighting and saved progress in step even while paused.
+  emit('progress', event)
+}
+
+function handleEnded(event) {
+  emit('progress', event)
+}
+
+function seekTo(seconds, autoplay = false) {
+  const video = videoRef.value
+  if (!video) {
+    return
+  }
+  const upperBound = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.5) : seconds
+  video.currentTime = Math.max(0, Math.min(seconds, upperBound))
+  if (autoplay) {
+    video.play().catch(() => {})
+  }
+  stageRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function toggleFullscreen() {
+  const video = videoRef.value
+  if (!video) {
+    return
+  }
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.()
+  } else {
+    video.requestFullscreen?.().catch(() => {})
+  }
+}
+
+async function share() {
+  const url = new URL(window.location.href)
+  url.search = ''
+  if (currentTime.value > 5) {
+    url.searchParams.set('t', String(Math.floor(currentTime.value)))
+  }
+  try {
+    await navigator.clipboard.writeText(url.toString())
+    toastStore.success(
+      currentTime.value > 5 ? `链接已复制，将从 ${formatTimestamp(currentTime.value)} 开始播放` : '链接已复制',
+      '分享'
+    )
+  } catch (error) {
+    toastStore.error('复制失败，请手动复制地址栏链接')
+  }
+}
+
+function handleKeydown(event) {
+  const video = videoRef.value
+  if (!video || event.ctrlKey || event.metaKey || event.altKey) {
+    return
+  }
+  const target = event.target
+  const tagName = target?.tagName
+  // The native control bar handles its own keys; typing must never move the video.
+  if (
+    tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT' || tagName === 'VIDEO' ||
+    tagName === 'BUTTON' || target?.isContentEditable
+  ) {
+    return
+  }
+
+  switch (event.key) {
+    case ' ':
+    case 'k':
+    case 'K':
+      event.preventDefault()
+      if (video.paused) {
+        video.play().catch(() => {})
+      } else {
+        video.pause()
+      }
+      break
+    case 'ArrowLeft':
+      event.preventDefault()
+      video.currentTime = Math.max(0, video.currentTime - 5)
+      break
+    case 'ArrowRight':
+      event.preventDefault()
+      video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5)
+      break
+    case 'ArrowUp':
+      event.preventDefault()
+      video.volume = Math.min(1, Math.round((video.volume + 0.1) * 10) / 10)
+      break
+    case 'ArrowDown':
+      event.preventDefault()
+      video.volume = Math.max(0, Math.round((video.volume - 0.1) * 10) / 10)
+      break
+    case 'm':
+    case 'M':
+      video.muted = !video.muted
+      break
+    case 'f':
+    case 'F':
+      toggleFullscreen()
+      break
+    default:
+  }
+}
 </script>
+
+<style scoped>
+.watch-player__stage {
+  line-height: 0;
+  background: #020617;
+}
+
+/* The whole player always fits under the header, so its controls never fall below the fold. */
+.watch-player__stage video {
+  display: block;
+  max-height: calc(100vh - var(--header-height) - 3.5rem);
+  object-fit: contain;
+}
+
+.watch-panel__actions {
+  margin-top: 1.2rem;
+}
+</style>

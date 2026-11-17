@@ -16,7 +16,7 @@
         <section class="admin-subpanel">
           <SectionHeader title="待发布内容" description="优先处理草稿和最近改动的视频。" />
           <div class="admin-upload-sidebar__actions">
-            <button class="primary-button" type="button" @click="createNew">新建草稿</button>
+            <button class="primary-button" type="button" :disabled="editorBusy" @click="createNew">新建草稿</button>
           </div>
 
           <div v-if="loadingLists" class="page-status">正在读取内容列表...</div>
@@ -27,6 +27,7 @@
               type="button"
               class="admin-upload-sidebar__item"
               :class="{ 'admin-upload-sidebar__item--active': editingId === item.id }"
+              :disabled="editorBusy"
               @click="loadItem(item)"
             >
               <strong>{{ item.title }}</strong>
@@ -48,7 +49,7 @@
             <h2>{{ editingId ? '维护上传内容' : '创建视频草稿' }}</h2>
             <p>上传中心负责文件和草稿流转，资料修改完成后可直接发布到前台。</p>
           </div>
-          <button class="ghost-button" type="button" @click="resetForm">清空表单</button>
+          <button class="ghost-button" type="button" :disabled="editorBusy" @click="resetForm">清空表单</button>
         </div>
 
         <form class="admin-form" @submit.prevent="saveMedia">
@@ -59,7 +60,7 @@
                 :class="form.status === 'PUBLISHED' ? 'primary-button' : 'ghost-button'"
                 type="submit"
                 value="save"
-                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+                :disabled="editorBusy"
               >
                 {{ savingStatus && savingStatus !== 'PUBLISHED' ? '保存中...' : saveButtonLabel }}
               </button>
@@ -68,7 +69,7 @@
                 class="primary-button"
                 type="submit"
                 value="publish"
-                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+                :disabled="editorBusy"
               >
                 {{ savingStatus === 'PUBLISHED' ? '发布中...' : '发布视频' }}
               </button>
@@ -199,7 +200,7 @@
             <section class="admin-upload-card">
               <div>
                 <h3>视频上传</h3>
-                <p>支持 MP4 / WEBM，上传前会自动读取时长和分辨率建议。</p>
+                <p>支持 MP4 / WEBM，上传后自动解析入库，并按 AI 理解填写资料。</p>
               </div>
               <video v-if="form.videoUrl" class="admin-upload-card__video" controls :src="form.videoUrl"></video>
               <input ref="videoInput" class="admin-hidden-input" type="file" accept="video/mp4,video/webm" @change="uploadVideo">
@@ -210,10 +211,16 @@
               <div v-if="adminStore.videoUploadProgress > 0" class="admin-upload-progress">
                 <span :style="{ width: `${adminStore.videoUploadProgress}%` }"></span>
               </div>
-              <p v-if="videoUploadInfo" class="admin-upload-note">
+              <p v-if="uploadingVideo" class="admin-upload-note" data-testid="index-job-status">
+                {{ uploadStatusText }}
+              </p>
+              <p v-else-if="videoUploadInfo" class="admin-upload-note" data-testid="index-result">
                 {{ videoUploadInfo.filename }} · {{ formatSize(videoUploadInfo.size) }}
                 <template v-if="videoUploadInfo.meta">
                   · {{ videoUploadInfo.meta.resolution }} · {{ videoUploadInfo.meta.duration }}
+                </template>
+                <template v-if="videoUploadInfo.ready">
+                  · 已入库 {{ videoUploadInfo.ragChunkCount }} 个知识分块{{ videoUploadInfo.reused ? '（相同视频已复用）' : '' }}
                 </template>
               </p>
             </section>
@@ -231,7 +238,7 @@
                 :class="form.status === 'PUBLISHED' ? 'primary-button' : 'ghost-button'"
                 type="submit"
                 value="save"
-                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+                :disabled="editorBusy"
               >
                 {{ savingStatus && savingStatus !== 'PUBLISHED' ? '保存中...' : saveButtonLabel }}
               </button>
@@ -240,7 +247,7 @@
                 class="primary-button"
                 type="submit"
                 value="publish"
-                :disabled="Boolean(savingStatus) || adminStore.savingMedia"
+                :disabled="editorBusy"
               >
                 {{ savingStatus === 'PUBLISHED' ? '发布中...' : '发布视频' }}
               </button>
@@ -253,7 +260,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
@@ -278,12 +285,44 @@ const posterUploadInfo = ref(null)
 const videoUploadInfo = ref(null)
 const form = reactive(createEmptyForm())
 const savingStatus = ref('')
+const videoPending = ref(false)
+const posterPending = ref(false)
+let editorGeneration = 0
+const editorBusy = computed(() => Boolean(savingStatus.value) || adminStore.savingMedia || videoPending.value || posterPending.value || indexing.value || uploadingVideo.value)
+onBeforeUnmount(() => { editorGeneration += 1 })
 const saveButtonLabel = computed(() => {
   if (savingStatus.value === 'PUBLISHED' && form.status === 'PUBLISHED') return '发布中...'
   if (form.status === 'PUBLISHED') return '保存并发布'
   if (form.status === 'HIDDEN') return '保存为隐藏'
   return '保存草稿'
 })
+const indexJob = computed(() => adminStore.videoIndexJob)
+const indexing = computed(() => Boolean(indexJob.value) && !['READY', 'FAILED'].includes(indexJob.value.status))
+const uploadingVideo = computed(() => (
+  adminStore.videoUploadProgress > 0 && adminStore.videoUploadProgress < 100
+))
+const uploadStatusText = computed(() => {
+  if (!indexing.value) {
+    return '正在上传视频文件...'
+  }
+  const stage = INDEX_STAGE_LABELS[indexJob.value.stage] || indexJob.value.stage
+  return indexJob.value.message && indexJob.value.message !== stage
+    ? `${stage} · ${indexJob.value.message}`
+    : `${stage}...`
+})
+const INDEX_STAGE_LABELS = {
+  QUEUED: '等待解析',
+  HASHING: '计算校验和',
+  PROBE: '读取视频信息',
+  AUDIO: '音轨概要',
+  VISUAL: '多模态片段理解',
+  FUSION: '融合生成摘要与章节',
+  CHUNKING: '构建知识分块',
+  EMBEDDING: '向量化',
+  STORING: '写入知识库',
+  DONE: '入库完成',
+  FAILED: '解析失败'
+}
 
 onMounted(async () => {
   await loadReferenceLists()
@@ -356,14 +395,19 @@ function createNew() {
 }
 
 function resetForm() {
+  if (editorBusy.value) return
   clearForm()
   router.replace({ name: 'admin-uploads' })
 }
 
 function clearForm() {
+  editorGeneration += 1
   editingId.value = ''
   posterUploadInfo.value = null
   videoUploadInfo.value = null
+  if (!indexing.value) {
+    adminStore.clearVideoIndexJob()
+  }
   Object.assign(form, createEmptyForm())
 }
 
@@ -390,12 +434,13 @@ async function syncSelectionFromRoute() {
     }
   }
 
-  if (target) {
+  if (target && route.params.mediaId?.toString() === targetId) {
     applyUploadItemToForm(target)
   }
 }
 
 function applyUploadItemToForm(item) {
+  editorGeneration += 1
   editingId.value = item.id
   Object.assign(form, {
     type: item.type,
@@ -423,12 +468,20 @@ function applyUploadItemToForm(item) {
 }
 
 function loadItem(item) {
+  if (editorBusy.value) return
+  // Upload details belong to the draft they were uploaded for.
+  posterUploadInfo.value = null
+  videoUploadInfo.value = null
+  if (!indexing.value) {
+    adminStore.clearVideoIndexJob()
+  }
   applyUploadItemToForm(item)
   router.replace({ name: 'admin-uploads', params: { mediaId: item.id } })
 }
 
 async function saveMedia(event) {
-  if (savingStatus.value || adminStore.savingMedia) return
+  if (editorBusy.value) return
+  const generation = editorGeneration
 
   const targetStatus = event?.submitter?.value === 'publish' ? 'PUBLISHED' : form.status
   const payload = {
@@ -463,11 +516,14 @@ async function saveMedia(event) {
       ? await adminStore.updateMedia(editingId.value, payload)
       : await adminStore.createMedia(payload)
 
+    if (generation !== editorGeneration) return
     editingId.value = saved.id
     form.status = saved.status
     toastStore.success(targetStatus === 'PUBLISHED' ? '视频已发布，可在前台查看' : targetStatus === 'DRAFT' ? '草稿已保存，尚未发布' : '内容已保存为隐藏')
     await Promise.allSettled([loadReferenceLists(), adminStore.fetchDashboard()])
-    router.replace({ name: 'admin-uploads', params: { mediaId: saved.id } })
+    if (generation === editorGeneration) {
+      router.replace({ name: 'admin-uploads', params: { mediaId: saved.id } })
+    }
   } catch (error) {
     toastStore.error(error.message || (targetStatus === 'PUBLISHED' ? '发布失败，请重试' : '保存内容失败'))
   } finally {
@@ -478,31 +534,35 @@ async function saveMedia(event) {
 async function uploadPoster(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (!file) {
-    return
-  }
+  if (!file || editorBusy.value) return
+  const generation = editorGeneration
+  posterPending.value = true
 
   try {
     validatePosterFile(file)
     const result = await adminStore.uploadPoster(file)
+    if (generation !== editorGeneration) return
     posterUploadInfo.value = result
     form.posterUrl = result.url
     toastStore.success('封面上传成功')
   } catch (error) {
-    toastStore.error(error.message || '封面上传失败')
+    if (generation === editorGeneration) toastStore.error(error.message || '封面上传失败')
+  } finally {
+    posterPending.value = false
   }
 }
 
 async function uploadVideo(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (!file) {
-    return
-  }
+  if (!file || editorBusy.value) return
+  const generation = editorGeneration
+  videoPending.value = true
 
   try {
     validateVideoFile(file)
     const meta = await readVideoMetadata(file)
+    if (generation !== editorGeneration) return
     if (meta.duration) {
       form.duration = meta.duration
     }
@@ -511,15 +571,48 @@ async function uploadVideo(event) {
     }
 
     const result = await adminStore.uploadVideo(file)
+    if (generation !== editorGeneration) return
     videoUploadInfo.value = {
       ...result,
       meta
     }
     form.videoUrl = result.url
-    toastStore.success('视频上传成功')
+    const filled = applyAiMetadata(result.suggestion)
+    toastStore.success(filled.length
+      ? `视频上传成功，已根据 AI 理解填写${filled.join('、')}`
+      : '视频上传成功')
   } catch (error) {
-    toastStore.error(error.message || '视频上传失败')
+    if (generation === editorGeneration) toastStore.error(error.message || '视频上传失败')
+  } finally {
+    videoPending.value = false
   }
+}
+
+// Fills what the editor has not written yet (empty, or still the form default) from the
+// video understanding result; anything typed by hand is kept.
+function applyAiMetadata(suggestion) {
+  if (!suggestion) {
+    return []
+  }
+  const defaults = createEmptyForm()
+  const filled = []
+  if (suggestion.title && !form.title.trim()) {
+    form.title = suggestion.title
+    filled.push('标题')
+  }
+  if (suggestion.summary && !form.description.trim()) {
+    form.description = suggestion.summary
+    filled.push('简介')
+  }
+  if (suggestion.genres?.length && (!form.genres.trim() || form.genres === defaults.genres)) {
+    form.genres = suggestion.genres.join(', ')
+    filled.push('分类')
+  }
+  if (suggestion.tags?.length && (!form.tags.trim() || form.tags === defaults.tags)) {
+    form.tags = suggestion.tags.join(', ')
+    filled.push('标签')
+  }
+  return filled
 }
 
 function validatePosterFile(file) {

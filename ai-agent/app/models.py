@@ -110,3 +110,65 @@ class VectorizeResponse(ApiModel):
     vectors: list[list[float]]
     model: str
     dimensions: int
+
+
+class IndexVideoRequest(ApiModel):
+    knowledge_id: str
+    title: str
+    description: str = ""
+    video_url: str = ""
+    local_path: str = ""
+    fps: float = Field(default=0.5, ge=0.2, le=5)
+
+
+class VideoHighlight(ApiModel):
+    start_seconds: float = Field(default=0, ge=0)
+    end_seconds: float = Field(default=0, ge=0)
+    title: str
+    reason: str = ""
+
+
+class IndexedChunk(ApiModel):
+    chunk_type: str
+    title: str
+    start_seconds: float = Field(default=0, ge=0)
+    end_seconds: float = Field(default=0, ge=0)
+    content: str
+    keywords: list[str] = Field(default_factory=list)
+    vector: list[float]
+
+
+class IndexVideoResponse(ApiModel):
+    suggested_title: str = ""
+    summary: str
+    plot: str
+    genres: list[str]
+    tags: list[str]
+    characters: list[str]
+    safety_notes: list[str]
+    chapters: list[VideoChapter]
+    highlights: list[VideoHighlight] = Field(default_factory=list)
+    suggested_questions: list[str] = Field(default_factory=list)
+    chunks: list[IndexedChunk]
+    duration_seconds: float = 0
+    segment_count: int = 0
+    audio_summary_segment_count: int = 0
+    audio_track_present: bool = False
+    audio_summary_model: str = ""
+    model: str
+    sampling_mode: str
+    sampled_frames: int = 0
+    embedding_model: str
+    embedding_dimensions: int
+    multimodal_embedding: bool = False
+    pipeline_version: str
+
+
+class IndexJobResponse(ApiModel):
+    job_id: str
+    status: str
+    stage: str
+    progress: int
+    message: str = ""
+    error: str = ""
+    result: IndexVideoResponse | None = None

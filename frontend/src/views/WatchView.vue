@@ -4,17 +4,39 @@
     <template v-else-if="watchStore.detail">
       <VideoPlayerPanel
         :detail="watchStore.detail"
+        :is-authenticated="authStore.isAuthenticated"
+        :toggling-like="watchStore.togglingLike"
+        :start-seconds="startSeconds"
+        :seek-request="watchStore.seekRequest"
         @toggle-favorite="toggleFavorite"
+        @toggle-like="toggleLike"
         @promote-vip="promoteVip"
         @progress="handleProgress"
         @play-started="handlePlayStarted"
+        @login="goLogin"
       />
 
       <section class="content-card">
         <SectionHeader
           title="评论区"
           :description="`当前共有 ${watchStore.detail.commentsCount} 条评论`"
-        />
+        >
+          <template #action>
+            <div class="tag-row">
+              <button
+                v-for="option in commentSortOptions"
+                :key="option.value"
+                class="filter-chip"
+                type="button"
+                :data-testid="`comment-sort-${option.value}`"
+                :class="{ 'filter-chip--active': watchStore.commentSort === option.value }"
+                @click="changeCommentSort(option.value)"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+          </template>
+        </SectionHeader>
         <CommentComposer
           :is-authenticated="authStore.isAuthenticated"
           :loading="watchStore.submittingComment"
@@ -26,8 +48,10 @@
           :is-authenticated="authStore.isAuthenticated"
           :liking-ids="watchStore.likingCommentIds"
           :deleting-ids="watchStore.deletingCommentIds"
+          :replying="watchStore.submittingComment"
           @toggle-like="toggleCommentLike"
           @delete="deleteComment"
+          @reply="submitReply"
           @login="goLogin"
         />
       </section>
@@ -41,7 +65,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CommentComposer from '@/components/watch/CommentComposer.vue'
 import CommentList from '@/components/watch/CommentList.vue'
@@ -56,6 +80,7 @@ import {
 } from '@/composables/useRealtimeRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
+import { useToastStore } from '@/stores/toast'
 import { useWatchStore } from '@/stores/watch'
 
 const route = useRoute()
@@ -63,7 +88,22 @@ const router = useRouter()
 const authStore = useAuthStore()
 const watchStore = useWatchStore()
 const profileStore = useProfileStore()
-const lastSavedSecond = ref(0)
+const toastStore = useToastStore()
+const commentSortOptions = [
+  { value: 'latest', label: '最新' },
+  { value: 'hot', label: '最热' }
+]
+// A shared ?t= link wins over the saved watch progress.
+const startSeconds = computed(() => {
+  const fromLink = Number(route.query.t)
+  if (Number.isFinite(fromLink) && fromLink > 0) {
+    return fromLink
+  }
+  return Number(watchStore.detail?.resumeSeconds) || 0
+})
+const lastRequestedSecond = ref(0)
+let selectionGeneration = 0
+let mounted = true
 const trackedViewMediaId = ref('')
 const completionTrackedMediaId = ref('')
 const latestPlayback = ref({
@@ -95,11 +135,16 @@ useRealtimeRefresh((event) => {
   if (event.type === REALTIME_EVENTS.COMMENTS_CHANGED) {
     refreshComments(mediaId)
   }
+
+  if (event.type === REALTIME_EVENTS.KNOWLEDGE_CHANGED && event.payload?.status === 'READY') {
+    watchStore.fetchOutline(mediaId).catch(() => {})
+  }
 })
 
 watch(
   () => route.params.id,
   async (mediaId) => {
+    const generation = ++selectionGeneration
     if (!mediaId) {
       return
     }
@@ -108,7 +153,9 @@ watch(
       await flushHistory()
     }
 
-    lastSavedSecond.value = 0
+    if (!mounted || generation !== selectionGeneration) return
+
+    lastRequestedSecond.value = 0
     trackedViewMediaId.value = ''
     completionTrackedMediaId.value = ''
     latestPlayback.value = {
@@ -122,6 +169,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  mounted = false
+  selectionGeneration += 1
   flushHistory()
   watchStore.reset()
 })
@@ -131,6 +180,37 @@ async function submitComment(content) {
     await watchStore.submitComment(route.params.id, content)
   } catch (error) {
     goLogin()
+  }
+}
+
+async function submitReply({ parentId, content, done }) {
+  try {
+    await watchStore.submitComment(route.params.id, content, parentId)
+    done()
+  } catch (error) {
+    if (error.response?.status === 401) {
+      goLogin()
+      return
+    }
+    toastStore.error(error.response?.data?.message || '回复发布失败')
+  }
+}
+
+function changeCommentSort(sort) {
+  watchStore.setCommentSort(route.params.id, sort).catch(() => {})
+}
+
+async function toggleLike() {
+  if (!authStore.isAuthenticated) {
+    goLogin()
+    return
+  }
+  try {
+    await watchStore.toggleLike(route.params.id, !watchStore.detail.liked)
+  } catch (error) {
+    if (error.response?.status !== 401) {
+      toastStore.error('点赞失败，请稍后再试')
+    }
   }
 }
 
@@ -206,6 +286,9 @@ function handlePlayStarted() {
 }
 
 function handleProgress(event) {
+  if (Number.isFinite(event.target?.currentTime)) {
+    watchStore.playbackSecond = Math.floor(event.target.currentTime)
+  }
   if (!authStore.isAuthenticated || !watchStore.detail || watchStore.detail.locked) {
     return
   }
@@ -223,7 +306,7 @@ function handleProgress(event) {
     durationSeconds
   }
 
-  if (currentSecond <= 0) {
+  if (currentSecond < 0) {
     return
   }
 
@@ -237,7 +320,7 @@ function handleProgress(event) {
   }
 
   const remainingSeconds = Math.max(0, durationSeconds - currentSecond)
-  const shouldPersist = video.ended || video.paused || currentSecond - lastSavedSecond.value >= 5 || remainingSeconds <= 2
+  const shouldPersist = video.ended || video.paused || Math.abs(currentSecond - lastRequestedSecond.value) >= 5 || remainingSeconds <= 2
 
   if (!shouldPersist) {
     return
@@ -247,38 +330,33 @@ function handleProgress(event) {
 }
 
 function persistHistory(progressSeconds, durationSeconds) {
-  if (!watchStore.detail || watchStore.savingHistory || progressSeconds <= lastSavedSecond.value) {
-    return
-  }
+  if (!watchStore.detail) return
+  saveProgress(watchStore.detail.media.id, progressSeconds, durationSeconds).catch(() => {})
+}
 
-  watchStore.saveHistory({
-    mediaId: watchStore.detail.media.id,
-    progressSeconds,
-    durationSeconds
-  }).then(() => {
-    lastSavedSecond.value = progressSeconds
-  }).catch(() => {})
+async function saveProgress(mediaId, progressSeconds, durationSeconds) {
+  if (progressSeconds < 0 || progressSeconds === lastRequestedSecond.value) return
+  const previous = lastRequestedSecond.value
+  const generation = selectionGeneration
+  lastRequestedSecond.value = progressSeconds
+  try {
+    await watchStore.saveHistory({ mediaId, progressSeconds, durationSeconds })
+  } catch (error) {
+    if (generation === selectionGeneration && lastRequestedSecond.value === progressSeconds) {
+      lastRequestedSecond.value = previous
+    }
+    throw error
+  }
 }
 
 async function flushHistory() {
-  if (!authStore.isAuthenticated || !latestPlayback.value.mediaId) {
-    return
-  }
-
+  if (!authStore.isAuthenticated || !latestPlayback.value.mediaId) return
   const { mediaId, progressSeconds, durationSeconds } = latestPlayback.value
-  if (progressSeconds <= 0 || progressSeconds <= lastSavedSecond.value) {
-    return
-  }
-
   try {
-    await watchStore.saveHistory({
-      mediaId,
-      progressSeconds,
-      durationSeconds
-    })
-    lastSavedSecond.value = progressSeconds
+    await saveProgress(mediaId, progressSeconds, durationSeconds)
   } catch (error) {
-    // Ignore flush failures and let the next playback event retry.
+    // The next playback event can retry failed history writes.
   }
 }
+
 </script>

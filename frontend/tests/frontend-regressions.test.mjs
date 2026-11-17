@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import vm from 'node:vm'
+import test from 'node:test'
+import { buildPayloadMessages } from '../src/utils/chat.js'
+
+const read = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
+const tick = () => new Promise(setImmediate)
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+function loadStore(path, http) {
+  const source = read(path).replace(/^import .*\n/gm, '')
+    .replace(/export const \w+ =/, 'globalThis.config =')
+  const context = { http, defineStore: (_id, config) => config }
+  vm.runInNewContext(source, context)
+  return Object.assign(context.config.state(), context.config.actions)
+}
+function functionSource(path, name) {
+  const match = read(path).match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))
+  assert.ok(match, `Function ${name} exists`)
+  return match[0]
+}
+const catalogResponse = (id) => ({ data: {
+  items: [{ id }], total: 1, page: 1, pageSize: 24, hasMore: false,
+  availableGenres: [], availableYears: [], availableRegions: []
+} })
+
+test('a long conversation keeps complete recent exchanges plus the latest question', () => {
+  const messages = Array.from({ length: 51 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `message-${i}`
+  }))
+  const payload = buildPayloadMessages([{ localOnly: true, role: 'assistant', content: 'welcome' }, ...messages])
+  assert.equal(payload.length, 19)
+  assert.equal(payload[0].role, 'user')
+  assert.equal(payload.at(-1).content, 'message-50')
+  assert.equal(buildPayloadMessages([{ role: 'user', content: 'failed', failed: true }, ...messages]).length, 19)
+})
+
+test('an old catalog response cannot replace newer filters or clear their loading state', async () => {
+  const requests = []
+  const store = loadStore('stores/catalog.js', { get: () => { const d = deferred(); requests.push(d); return d.promise } })
+  store.filters.keyword = 'old'
+  const old = store.fetchCatalog()
+  store.filters.keyword = 'new'
+  const newer = store.fetchCatalog()
+  requests[0].resolve(catalogResponse('old'))
+  await old
+  assert.equal(store.loading, true)
+  requests[1].resolve(catalogResponse('new'))
+  await newer
+  assert.equal(store.items[0].id, 'new')
+  assert.equal(store.loading, false)
+})
+
+test('late pagination is ignored when a new catalog search starts', async () => {
+  const requests = []
+  const store = loadStore('stores/catalog.js', { get: () => { const d = deferred(); requests.push(d); return d.promise } })
+  store.items = [{ id: 'old-first-page' }]
+  store.hasMore = true
+  const append = store.fetchCatalog({ append: true })
+  store.filters.keyword = 'new'
+  const newer = store.fetchCatalog()
+  requests[1].resolve(catalogResponse('new'))
+  await newer
+  requests[0].resolve(catalogResponse('old-second-page'))
+  await append
+  assert.deepEqual(Array.from(store.items, (item) => item.id), ['new'])
+})
+
+test('switching videos rejects late detail, comment and outline responses', async () => {
+  const requests = []
+  const store = loadStore('stores/watch.js', { get: (url) => {
+    if (url.endsWith('/outline')) return Promise.resolve({ data: { mediaId: url.split('/')[2] } })
+    const d = deferred(); requests.push({ ...d, url }); return d.promise
+  } })
+  const old = store.fetchMedia('A')
+  const newer = store.fetchMedia('B')
+  requests[2].resolve({ data: { media: { id: 'B' } } })
+  requests[3].resolve({ data: [{ id: 'comment-B' }] })
+  await newer
+  requests[0].resolve({ data: { media: { id: 'A' } } })
+  requests[1].resolve({ data: [{ id: 'comment-A' }] })
+  await old
+  assert.equal(store.detail.media.id, 'B')
+  assert.equal(store.comments[0].id, 'comment-B')
+  assert.equal(store.outline.mediaId, 'B')
+  assert.equal(store.loading, false)
+})
+
+test('reset invalidates requests that finish after leaving the player', async () => {
+  const pending = deferred()
+  const store = loadStore('stores/watch.js', { get: () => pending.promise })
+  store.activeMediaId = 'A'
+  const request = store.fetchDetail('A')
+  store.reset()
+  pending.resolve({ data: { media: { id: 'A' } } })
+  await request
+  assert.equal(store.detail, null)
+})
+
+test('comment sort keeps the newest response', async () => {
+  const requests = []
+  const store = loadStore('stores/watch.js', { get: () => { const d = deferred(); requests.push(d); return d.promise } })
+  store.activeMediaId = 'A'
+  store.detail = { media: { id: 'A' } }
+  const old = store.fetchComments('A')
+  const newer = store.setCommentSort('A', 'hot')
+  requests[1].resolve({ data: [{ id: 'hot' }] }); await newer
+  requests[0].resolve({ data: [{ id: 'latest' }] }); await old
+  assert.equal(store.comments[0].id, 'hot')
+})
+
+test('history saves rewinds including zero and skips duplicate positions', async () => {
+  const writes = []
+  const context = {
+    lastRequestedSecond: { value: 300 }, selectionGeneration: 1,
+    watchStore: { saveHistory: async (data) => writes.push(data) }
+  }
+  vm.runInNewContext(functionSource('views/WatchView.vue', 'saveProgress') + ';globalThis.save = saveProgress', context)
+  await context.save('A', 100, 600)
+  await context.save('A', 100, 600)
+  await context.save('A', 0, 600)
+  assert.deepEqual(writes.map((item) => item.progressSeconds), [100, 0])
+})
+
+test('history requests are serialized and a failed old write does not block a newer seek', async () => {
+  const requests = []
+  const store = loadStore('stores/watch.js', { post: (_url, data) => {
+    const d = deferred(); requests.push({ ...d, data }); return d.promise
+  } })
+  const old = store.saveHistory({ mediaId: 'A', progressSeconds: 300 }).catch(() => {})
+  const newer = store.saveHistory({ mediaId: 'A', progressSeconds: 100 })
+  await tick()
+  assert.equal(requests.length, 1)
+  assert.equal(store.savingHistory, true)
+  requests[0].reject(new Error('temporary error'))
+  await old; await tick()
+  assert.equal(requests[1].data.progressSeconds, 100)
+  requests[1].resolve({})
+  await newer
+  assert.equal(store.savingHistory, false)
+})
+
+test('a completed upload cannot overwrite a different editor context', async () => {
+  const pending = deferred()
+  const context = {
+    form: { title: 'A', videoUrl: 'a.mp4' }, editorGeneration: 1,
+    editorBusy: { value: false }, videoPending: { value: false }, videoUploadInfo: { value: null },
+    validateVideoFile: () => {}, readVideoMetadata: async () => ({}),
+    adminStore: { uploadVideo: () => pending.promise }, applyAiMetadata: () => [],
+    toastStore: { success: () => {}, error: () => {} }
+  }
+  vm.runInNewContext(functionSource('components/admin/AdminUploadsPanel.vue', 'uploadVideo') + ';globalThis.upload = uploadVideo', context)
+  const upload = context.upload({ target: { files: [{}], value: '' } })
+  await tick()
+  context.editorGeneration += 1
+  context.form = { title: 'B', videoUrl: 'b.mp4' }
+  pending.resolve({ url: 'new-a.mp4' })
+  await upload
+  assert.equal(context.form.videoUrl, 'b.mp4')
+  assert.equal(context.videoUploadInfo.value, null)
+  assert.equal(context.videoPending.value, false)
+})
+
+test('publishing cannot bypass an active upload by submitting the form', async () => {
+  const context = { editorBusy: { value: true } }
+  vm.runInNewContext(functionSource('components/admin/AdminUploadsPanel.vue', 'saveMedia') + ';globalThis.save = saveMedia', context)
+  await context.save({ submitter: { value: 'publish' } })
+})

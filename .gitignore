@@ -47,3 +47,6 @@ htmlcov/
 *.njsproj
 *.sln
 *.sw?
+
+# Retained generated video fixtures from decode regression checks
+ai-agent/test-artifacts/

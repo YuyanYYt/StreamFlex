@@ -14,13 +14,17 @@ public record UploadResponse(
     Integer sampledFrames,
     Boolean audioTrackPresent,
     Integer audioSummarySegmentCount,
-    String audioSummaryModel
+    String audioSummaryModel,
+    Integer segmentCount,
+    Double durationSeconds,
+    Boolean reused,
+    AiMetadataSuggestion suggestion
 ) {
 
     public static UploadResponse storedOnly(String url, String filename, String contentType, long size) {
         return new UploadResponse(
             url, filename, contentType, size, false,
-            null, null, null, null, null, null, null, null, null
+            null, null, null, null, null, null, null, null, null, null, null, null, null
         );
     }
 }

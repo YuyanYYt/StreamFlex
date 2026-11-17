@@ -84,8 +84,41 @@ PyAV 按视频时长动态抽取代表帧。默认每 15 秒一帧、至少 8 �
 分段，请求结束后由 `TemporaryDirectory` 删除。临时 WAV 与短概要不写入 Java 响应、
 数据库或向量库。
 
+## 上传入库管线：自动切块与向量化
+
+上传的视频通过 `POST /v1/index-jobs` 进入后台任务，按以下阶段一次完成理解、切块和向量化
+（管线版本 `mm-rag-v2`，实现见 `app/agent.py` 的 `index_video` 与 `app/chunking.py`）：
+
+1. `PROBE` / `AUDIO`：读取时长；音轨解码为临时 WAV 分段并生成各段概要。
+2. `VISUAL`：把时间轴切成等长时间窗（默认 60 秒，最多 48 个，长视频加长窗口而不是增加调用
+   次数），每个窗口用它的代表帧和重叠的音轨概要并行做一次多模态理解，得到片段标题、描述、
+   画面文字、声音内容和检索关键词。
+3. `FUSION`：把片段笔记（小文件再附上原生视频）融合成摘要、梗概、题材、章节、看点、片名建议
+   和观众可能会问的问题。
+4. `CHUNKING`：生成分层分块——摘要、梗概、章节、时间片段、看点。长文本按句子切分并保留重叠，
+   每块向量化前加上“《片名》层级[时间范围] 标题”的上下文头，重复内容只入库一次。
+5. `EMBEDDING`：分批向量化。`ARK_EMBEDDING_MODEL` 为 vision 模型时走多模态向量接口，时间片段
+   分块可把文本与该片段的关键帧融合成一个向量；任何一批失败时整批回退到本地向量，保证同一
+   视频的所有分块处于同一向量空间（`EMBEDDING_STRICT=true` 时直接报错）。
+
+`GET /v1/index-jobs/{jobId}` 返回阶段、进度百分比和最终结果。任务保存在内存中，Agent 重启后
+未完成的任务会丢失，Java 端会把对应上传标记为失败并回滚文件。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `RAG_SEGMENT_SECONDS` | 60 | 时间窗目标长度（秒） |
+| `RAG_MAX_SEGMENTS` | 48 | 单个视频最多的时间窗数 |
+| `RAG_SEGMENT_CONCURRENCY` | 3 | 并行理解的时间窗数 |
+| `RAG_CHUNK_MAX_CHARS` / `RAG_CHUNK_OVERLAP_CHARS` | 420 / 60 | 文本分块上限与重叠字符数 |
+| `EMBEDDING_BATCH_SIZE` / `EMBEDDING_CONCURRENCY` | 32 / 4 | 文本向量批大小、多模态向量并发 |
+| `ARK_EMBEDDING_MULTIMODAL` | 按模型名判断 | 强制开关多模态向量接口 |
+| `EMBEDDING_INCLUDE_KEYFRAMES` | true | 多模态向量是否融合片段关键帧 |
+| `AUDIO_SUMMARY_STRICT` | true | 设为 false 时音轨概要失败会降级为仅画面理解 |
+| `INDEX_MAX_CONCURRENT_JOBS` | 2 | 同时执行的入库任务数 |
+
 ## 主要接口
 
+- `POST /v1/index-jobs`、`GET /v1/index-jobs/{jobId}`：上传入库任务（理解、切块、向量化）与进度。
 - `POST /v1/analyze-video`：生成摘要、完整梗概、标签和带时间范围的章节。
 - `POST /v1/vectorize`：批量向量化知识分块和用户查询。
 - `POST /v1/recommend`：只在 Java 端提供的 RAG 候选集合中重排。

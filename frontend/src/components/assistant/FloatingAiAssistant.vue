@@ -30,7 +30,75 @@
               <span>{{ contextLabel }}</span>
             </div>
 
-            <div class="floating-ai__messages">
+            <div
+              v-if="outline"
+              class="floating-ai__prompts floating-ai__tabs"
+              role="tablist"
+              aria-label="剧情 AI 视图"
+            >
+              <button
+                class="floating-ai__prompt"
+                type="button"
+                role="tab"
+                data-testid="story-ai-tab-outline"
+                :aria-selected="activeTab === 'outline'"
+                :class="{ 'floating-ai__prompt--active': activeTab === 'outline' }"
+                @click="switchTab('outline')"
+              >
+                <i class="fa-solid fa-list-ul"></i>
+                看点
+              </button>
+              <button
+                class="floating-ai__prompt"
+                type="button"
+                role="tab"
+                data-testid="story-ai-tab-chat"
+                :aria-selected="activeTab === 'chat'"
+                :class="{ 'floating-ai__prompt--active': activeTab === 'chat' }"
+                @click="switchTab('chat')"
+              >
+                <i class="fa-regular fa-comments"></i>
+                对话
+              </button>
+            </div>
+
+            <!-- The outline built at ingestion time: summary, highlights and chapter navigation. -->
+            <div v-if="showOutline" class="floating-ai__outline" data-testid="ai-outline">
+              <p class="floating-ai__outline-summary">{{ outline.summary }}</p>
+
+              <div v-if="outline.highlights.length" class="floating-ai__prompts floating-ai__citations">
+                <button
+                  v-for="highlight in outline.highlights"
+                  :key="`${highlight.startSeconds}-${highlight.title}`"
+                  class="floating-ai__prompt"
+                  type="button"
+                  :title="highlight.reason"
+                  @click="jumpTo(highlight.startSeconds)"
+                >
+                  <i class="fa-solid fa-bolt"></i>
+                  {{ formatTimestamp(highlight.startSeconds) }} {{ highlight.title }}
+                </button>
+              </div>
+
+              <button
+                v-for="(chapter, index) in outline.chapters"
+                :key="`${chapter.startSeconds}-${index}`"
+                class="floating-ai__chapter"
+                type="button"
+                :data-testid="`ai-chapter-${index}`"
+                :class="{ 'floating-ai__chapter--active': index === activeChapterIndex }"
+                :title="`跳转到 ${formatTimestamp(chapter.startSeconds)}`"
+                @click="jumpTo(chapter.startSeconds)"
+              >
+                <span class="floating-ai__chapter-time">{{ formatTimestamp(chapter.startSeconds) }}</span>
+                <span class="floating-ai__chapter-copy">
+                  <strong>{{ chapter.title }}</strong>
+                  <small>{{ chapter.summary }}</small>
+                </span>
+              </button>
+            </div>
+
+            <div v-show="!showOutline" class="floating-ai__messages">
               <article
                 v-for="message in currentMessages"
                 :key="message.id"
@@ -43,6 +111,24 @@
                 <div class="floating-ai__message-bubble">
                   <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
                   <p>{{ message.content }}</p>
+                  <div
+                    v-if="message.citations?.length"
+                    class="floating-ai__prompts floating-ai__citations"
+                    aria-label="回答依据的视频片段"
+                  >
+                    <button
+                      v-for="citation in message.citations"
+                      :key="`${citation.startSeconds}-${citation.endSeconds}`"
+                      class="floating-ai__prompt"
+                      type="button"
+                      data-testid="story-ai-citation"
+                      :title="`跳转到 ${formatTimestamp(citation.startSeconds)}`"
+                      @click="jumpToCitation(citation)"
+                    >
+                      <i class="fa-solid fa-circle-play"></i>
+                      {{ formatTimestamp(citation.startSeconds) }} {{ citation.title }}
+                    </button>
+                  </div>
                   <div
                     v-if="message.recommendations?.length"
                     class="floating-ai__recommendations"
@@ -99,6 +185,7 @@
               :data-testid="currentMediaId ? 'story-ai-input' : 'recommendation-ai-input'"
               class="floating-ai__input"
               rows="3"
+              maxlength="4000"
               :disabled="isCurrentContextLoading"
               :placeholder="inputPlaceholder"
               @keydown.enter.exact.prevent="submitMessage"
@@ -143,6 +230,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { chatWithAssistant, chatWithStoryAi } from '@/api/assistant'
 import { useWatchStore } from '@/stores/watch'
+import { buildPayloadMessages } from '@/utils/chat'
+import { formatTimestamp } from '@/utils/formatters'
 
 const BUBBLE_SIZE = 60
 const VIEWPORT_MARGIN = 14
@@ -189,6 +278,23 @@ const currentContextKey = computed(() => (
 ))
 
 const currentMessages = computed(() => conversations.value[currentContextKey.value] ?? [])
+const activeTab = ref('chat')
+// The AI outline of the video being watched lives here instead of in a separate page section.
+const outline = computed(() => {
+  const current = watchStore.outline
+  return currentMediaId.value && current?.ready && current.mediaId === currentMediaId.value ? current : null
+})
+const showOutline = computed(() => Boolean(outline.value) && activeTab.value === 'outline')
+const activeChapterIndex = computed(() => {
+  const second = watchStore.playbackSecond
+  let active = -1
+  ;(outline.value?.chapters ?? []).forEach((chapter, index) => {
+    if (second > 0 && second >= chapter.startSeconds) {
+      active = index
+    }
+  })
+  return active
+})
 const isCurrentContextLoading = computed(() => loadingContextKeys.value.includes(currentContextKey.value))
 const currentErrorMessage = computed(() => errors.value[currentContextKey.value] ?? '')
 
@@ -205,6 +311,19 @@ const contextLabel = computed(() => {
 })
 
 const quickPrompts = computed(() => {
+  // After an answer, offer the follow-ups proposed for this video.
+  const followUps = [...currentMessages.value]
+    .reverse()
+    .find((message) => message.role === 'assistant' && message.suggestions?.length)
+    ?.suggestions
+  if (currentMediaId.value && followUps?.length) {
+    return followUps
+  }
+  const outlineQuestions = watchStore.outline?.suggestedQuestions
+  if (currentMediaId.value && outlineQuestions?.length) {
+    return outlineQuestions.slice(0, 3)
+  }
+
   if (currentMediaId.value) {
     const title = currentMediaTitle.value ? `《${currentMediaTitle.value}》` : '这部内容'
     return [
@@ -275,6 +394,16 @@ watch(
   { immediate: true }
 )
 
+// Open on the outline until the viewer starts asking questions about this video.
+watch(
+  () => [currentContextKey.value, Boolean(outline.value)],
+  () => {
+    const asked = currentMessages.value.some((message) => message.role === 'user')
+    activeTab.value = outline.value && !asked ? 'outline' : 'chat'
+  },
+  { immediate: true }
+)
+
 watch(currentMessages, async () => {
   if (!isOpen.value) {
     return
@@ -313,6 +442,7 @@ async function submitMessage() {
   }
 
   ensureConversation()
+  activeTab.value = 'chat'
 
   const contextKey = currentContextKey.value
   const mediaId = currentMediaId.value || null
@@ -339,13 +469,32 @@ async function submitMessage() {
       id: createMessageId(),
       role: 'assistant',
       content: response.reply,
-      recommendations: mediaId ? [] : (response.recommendations ?? [])
+      recommendations: mediaId ? [] : (response.recommendations ?? []),
+      citations: mediaId ? (response.citations ?? []) : [],
+      suggestions: mediaId ? (response.suggestions ?? []) : []
     })
   } catch (error) {
+    setMessagesForContext(contextKey, (conversations.value[contextKey] ?? []).map((message) => (
+      message.id === userMessage.id ? { ...message, failed: true } : message
+    )))
     setErrorForContext(contextKey, error.response?.data?.message ?? 'AI 助手暂时不可用，请稍后再试。')
   } finally {
     loadingContextKeys.value = loadingContextKeys.value.filter((key) => key !== contextKey)
   }
+}
+
+function jumpToCitation(citation) {
+  watchStore.requestSeek(citation.startSeconds)
+}
+
+function jumpTo(seconds) {
+  watchStore.requestSeek(seconds)
+}
+
+async function switchTab(tab) {
+  activeTab.value = tab
+  await nextTick()
+  scrollToBottom()
 }
 
 function usePrompt(prompt) {
@@ -507,11 +656,6 @@ function buildWelcomeMessage() {
   }
 }
 
-function buildPayloadMessages(messages) {
-  return messages
-    .filter((message) => !message.localOnly)
-    .map(({ role, content }) => ({ role, content }))
-}
 
 function setMessagesForContext(contextKey, messages) {
   conversations.value = {
@@ -603,7 +747,8 @@ function scrollToBottom() {
   if (!scrollBodyRef.value) {
     return
   }
-  scrollBodyRef.value.scrollTop = scrollBodyRef.value.scrollHeight
+  // The outline reads from the top; a conversation follows its newest message.
+  scrollBodyRef.value.scrollTop = showOutline.value ? 0 : scrollBodyRef.value.scrollHeight
 }
 
 function clamp(value, min, max) {
@@ -916,6 +1061,106 @@ function createMessageId() {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.floating-ai__citations {
+  margin-top: 0.6rem;
+}
+
+.floating-ai__tabs .floating-ai__prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-inline: 0.9rem;
+  font-weight: 700;
+}
+
+.floating-ai__prompt.floating-ai__prompt--active {
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--primary), var(--primary-hover));
+  color: white;
+  box-shadow: 0 12px 22px rgba(15, 23, 42, 0.16);
+}
+
+.floating-ai__outline {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.floating-ai__outline .floating-ai__citations {
+  margin-top: 0;
+}
+
+.floating-ai__outline-summary {
+  margin: 0;
+  padding: 0.8rem 0.9rem;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--text-subtle);
+  font-size: 0.92rem;
+  line-height: 1.7;
+}
+
+.floating-ai__chapter {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.7rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.floating-ai__chapter:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.08);
+}
+
+.floating-ai__chapter--active {
+  border-color: rgba(37, 99, 235, 0.28);
+  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.12);
+}
+
+.floating-ai__chapter-time {
+  align-self: start;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--primary-soft);
+  font-size: 0.8rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.floating-ai__chapter-copy {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.floating-ai__chapter-copy strong {
+  font-size: 0.92rem;
+}
+
+.floating-ai__chapter-copy small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.floating-ai__citations .floating-ai__prompt {
+  color: var(--primary-soft);
+  font-weight: 700;
 }
 
 .floating-ai__prompt {

@@ -10,6 +10,14 @@ public record CommentItem(
     String content,
     int likeCount,
     Instant createdAt,
-    CommentStatus status
+    CommentStatus status,
+    String parentId,
+    String replyToNickname
 ) {
+
+    public CommentItem withStatus(CommentStatus nextStatus) {
+        return new CommentItem(
+            id, mediaId, userId, nickname, content, likeCount, createdAt, nextStatus, parentId, replyToNickname
+        );
+    }
 }

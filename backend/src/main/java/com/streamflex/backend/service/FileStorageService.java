@@ -3,8 +3,10 @@ package com.streamflex.backend.service;
 import com.streamflex.backend.config.StorageProperties;
 import com.streamflex.backend.dto.UploadResponse;
 import jakarta.annotation.PostConstruct;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -12,6 +14,12 @@ import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import javax.imageio.ImageIO;
+import javax.imageio.stream.ImageInputStream;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -47,12 +55,17 @@ public class FileStorageService {
 
     public UploadResponse storePoster(MultipartFile file) {
         validateFile(file, POSTER_TYPES, 2 * 1024 * 1024L, "请上传 JPG、PNG、WEBP 或 SVG 图片，大小不超过 2MB");
-        return store(file, posterDirectory, "/uploads/posters/").response();
+        PosterFormat format = validatePoster(file);
+        return store(file, posterDirectory, "/uploads/posters/", format.extension(), format.contentType()).response();
     }
 
     public StoredUpload storeVideoForValidation(MultipartFile file) {
-        validateFile(file, VIDEO_TYPES, 500 * 1024 * 1024L, "请上传 MP4 或 WEBM 视频，大小不超过 500MB");
+        validateVideo(file);
         return store(file, videoDirectory, "/uploads/videos/");
+    }
+
+    public void validateVideo(MultipartFile file) {
+        validateFile(file, VIDEO_TYPES, 500 * 1024 * 1024L, "请上传 MP4 或 WEBM 视频，大小不超过 500MB");
     }
 
     public void deleteStoredFile(Path path) {
@@ -67,8 +80,23 @@ public class FileStorageService {
         }
     }
 
+    /** Deletes a stored video addressed by its public {@code /uploads/videos/...} URL. */
+    public void deleteStoredVideo(String uploadUrl) {
+        String prefix = "/uploads/videos/";
+        if (uploadUrl == null || !uploadUrl.startsWith(prefix)) {
+            return;
+        }
+        Path target = videoDirectory.resolve(uploadUrl.substring(prefix.length())).normalize();
+        if (target.startsWith(videoDirectory)) {
+            deleteStoredFile(target);
+        }
+    }
+
     private StoredUpload store(MultipartFile file, Path targetDirectory, String publicPrefix) {
-        String extension = extractExtension(file.getOriginalFilename());
+        return store(file, targetDirectory, publicPrefix, extractExtension(file.getOriginalFilename()), file.getContentType());
+    }
+
+    private StoredUpload store(MultipartFile file, Path targetDirectory, String publicPrefix, String extension, String contentType) {
         String filename = UUID.randomUUID().toString().replace("-", "") + extension;
         Path targetPath = targetDirectory.resolve(filename).normalize();
 
@@ -82,7 +110,7 @@ public class FileStorageService {
             UploadResponse.storedOnly(
                 publicPrefix + filename,
                 filename,
-                file.getContentType(),
+                contentType,
                 file.getSize()
             ),
             targetPath
@@ -109,6 +137,126 @@ public class FileStorageService {
             return "";
         }
         return originalFilename.substring(originalFilename.lastIndexOf('.')).toLowerCase(Locale.ROOT);
+    }
+
+    private PosterFormat validatePoster(MultipartFile file) {
+        try {
+            byte[] bytes = file.getBytes();
+            String type = file.getContentType().toLowerCase(Locale.ROOT);
+            if ("image/svg+xml".equals(type)) {
+                validateSvg(bytes);
+                return new PosterFormat(".svg", type);
+            }
+            if ("image/webp".equals(type)) {
+                if (bytes.length < 30 || !asciiAt(bytes, 0, "RIFF") || !asciiAt(bytes, 8, "WEBP")
+                    || !(asciiAt(bytes, 12, "VP8 ") || asciiAt(bytes, 12, "VP8L") || asciiAt(bytes, 12, "VP8X"))) {
+                    throw invalidPoster();
+                }
+                long riffSize = Integer.toUnsignedLong(java.nio.ByteBuffer.wrap(bytes, 4, 4)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt());
+                if (riffSize + 8 != bytes.length) {
+                    throw invalidPoster();
+                }
+                return new PosterFormat(".webp", type);
+            }
+            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+                var readers = ImageIO.getImageReaders(input);
+                if (!readers.hasNext()) {
+                    throw invalidPoster();
+                }
+                var reader = readers.next();
+                try {
+                    reader.setInput(input);
+                    String format = reader.getFormatName().toLowerCase(Locale.ROOT);
+                    if (!("png".equals(format) && "image/png".equals(type))
+                        && !("jpeg".equals(format) && "image/jpeg".equals(type))) {
+                        throw invalidPoster();
+                    }
+                    if ((long) reader.getWidth(0) * reader.getHeight(0) > 16_000_000L || reader.read(0) == null) {
+                        throw invalidPoster();
+                    }
+                    return new PosterFormat("png".equals(format) ? ".png" : ".jpg", type);
+                } finally {
+                    reader.dispose();
+                }
+            }
+        } catch (ResponseStatusException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw invalidPoster();
+        }
+    }
+
+    private boolean asciiAt(byte[] bytes, int offset, String expected) {
+        return bytes.length >= offset + expected.length()
+            && expected.equals(new String(bytes, offset, expected.length(), StandardCharsets.US_ASCII));
+    }
+
+    private void validateSvg(byte[] bytes) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setXIncludeAware(false);
+        factory.setExpandEntityReferences(false);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        var document = factory.newDocumentBuilder().parse(new ByteArrayInputStream(bytes));
+        Element root = document.getDocumentElement();
+        if (!"svg".equals(root.getLocalName()) || !"http://www.w3.org/2000/svg".equals(root.getNamespaceURI())) {
+            throw invalidPoster();
+        }
+        Set<String> elements = Set.of("svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline",
+            "polygon", "text", "tspan", "defs", "linearGradient", "radialGradient", "stop", "clipPath",
+            "mask", "title", "desc", "use", "symbol");
+        Set<String> attributes = Set.of("id", "x", "y", "x1", "y1", "x2", "y2", "width", "height", "viewBox",
+            "preserveAspectRatio", "d", "points", "cx", "cy", "r", "rx", "ry", "dx", "dy", "transform",
+            "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
+            "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "opacity",
+            "font-family", "font-size", "font-weight", "text-anchor", "dominant-baseline", "offset",
+            "stop-color", "stop-opacity", "gradientUnits", "gradientTransform", "spreadMethod", "fx", "fy",
+            "clip-path", "clip-rule", "mask", "maskUnits", "maskContentUnits", "href", "version");
+        var nodes = document.getElementsByTagName("*");
+        for (int i = 0; i < nodes.getLength(); i++) {
+            Element element = (Element) nodes.item(i);
+            if (!"http://www.w3.org/2000/svg".equals(element.getNamespaceURI()) || !elements.contains(element.getLocalName())) {
+                throw invalidPoster();
+            }
+            var attrs = element.getAttributes();
+            for (int j = 0; j < attrs.getLength(); j++) {
+                Node attr = attrs.item(j);
+                if (XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(attr.getNamespaceURI())) {
+                    continue;
+                }
+                String name = attr.getLocalName();
+                String value = attr.getNodeValue().trim();
+                if (!attributes.contains(name) || (attr.getNamespaceURI() != null
+                    && !("http://www.w3.org/1999/xlink".equals(attr.getNamespaceURI()) && "href".equals(name)))) {
+                    throw invalidPoster();
+                }
+                if ("href".equals(name) && !value.matches("#[A-Za-z_][A-Za-z0-9_.:-]*")) {
+                    throw invalidPoster();
+                }
+                if (value.indexOf('\\') >= 0 || value.contains("/*") || value.contains("*/")
+                    || (value.toLowerCase(Locale.ROOT).contains("url(") && !value.matches("url\\(#[A-Za-z_][A-Za-z0-9_.:-]*\\)"))) {
+                    throw invalidPoster();
+                }
+            }
+        }
+        // Processing instructions can load external stylesheets even without a <style> element.
+        for (Node node = document.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node.getNodeType() == Node.PROCESSING_INSTRUCTION_NODE) {
+                throw invalidPoster();
+            }
+        }
+    }
+
+    private ResponseStatusException invalidPoster() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "封面内容与图片格式不符，或包含不支持的 SVG 内容；请使用有效的 JPG、PNG、WEBP 或静态 SVG 图片");
+    }
+
+    private record PosterFormat(String extension, String contentType) {
     }
 
     public record StoredUpload(UploadResponse response, Path path) {

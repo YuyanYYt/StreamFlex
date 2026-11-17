@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -48,6 +49,7 @@ public final class LocalStackLauncher {
         int backendPort = selectPort("STREAMFLEX_BACKEND_PORT", DEFAULT_BACKEND_PORT, 8099, Set.of(frontendPort));
         int agentPort = selectPort("STREAMFLEX_AGENT_PORT", DEFAULT_AGENT_PORT, 8199, Set.of(frontendPort, backendPort));
         configureRuntimePorts(frontendPort, backendPort, agentPort);
+        configureRedisNamespace(workspace);
         System.setProperty("server.address", HOST);
         System.setProperty("server.port", Integer.toString(backendPort));
 
@@ -87,6 +89,18 @@ public final class LocalStackLauncher {
             backend.close();
         }
         stopChildren();
+    }
+
+    // Separate worktrees use separate databases, so their Redis caches must also be isolated.
+    static void configureRedisNamespace(Path workspace) throws IOException {
+        String explicitPrefix = System.getenv("REDIS_KEY_PREFIX");
+        if ((explicitPrefix == null || explicitPrefix.isBlank())
+            && System.getProperty("streamflex.redis.key-prefix") == null) {
+            String workspaceId = UUID.nameUUIDFromBytes(
+                workspace.toRealPath().toString().getBytes(StandardCharsets.UTF_8)
+            ).toString();
+            System.setProperty("streamflex.redis.key-prefix", "streamflex:local:" + workspaceId + ":");
+        }
     }
 
     private static ManagedProcess prepareRedis(Path workspace) throws IOException {

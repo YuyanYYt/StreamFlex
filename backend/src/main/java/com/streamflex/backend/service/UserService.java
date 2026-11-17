@@ -6,6 +6,7 @@ import com.streamflex.backend.config.BootstrapProperties;
 import com.streamflex.backend.model.SeedUserAccount;
 import com.streamflex.backend.model.UserAccount;
 import com.streamflex.backend.repository.UserRepository;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Comparator;
@@ -65,6 +66,7 @@ public class UserService {
 
     @Transactional
     public UserAccount register(RegisterRequest request) {
+        validatePasswordBytes(request.password());
         String email = normalizeEmail(request.email());
         if (userRepository.existsByEmailIgnoreCase(email)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该邮箱已注册");
@@ -92,6 +94,7 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public UserAccount authenticate(String email, String rawPassword) {
+        validatePasswordBytes(rawPassword);
         UserAccount user = userRepository.findByEmailIgnoreCase(normalizeEmail(email))
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "邮箱或密码错误"));
         if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
@@ -265,6 +268,12 @@ public class UserService {
             true,
             false
         ));
+    }
+
+    private void validatePasswordBytes(String password) {
+        if (password != null && password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "密码的 UTF-8 编码不能超过 72 字节，请缩短密码（中文通常每字占 3 字节）");
+        }
     }
 
     private String normalizeEmail(String email) {

@@ -15,6 +15,15 @@ function resolveErrorMessage(error, fallbackMessage) {
   return fallbackMessage
 }
 
+const INDEX_POLL_INTERVAL = 1500
+const INDEX_POLL_MAX_FAILURES = 6
+
+function delay(milliseconds) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, milliseconds)
+  })
+}
+
 export const useAdminStore = defineStore('admin', {
   state: () => ({
     dashboard: null,
@@ -33,6 +42,8 @@ export const useAdminStore = defineStore('admin', {
     deletingMediaIds: [],
     posterUploadProgress: 0,
     videoUploadProgress: 0,
+    videoIndexJob: null,
+    reindexJobs: {},
     usersPage: {
       total: 0,
       page: 1,
@@ -174,7 +185,9 @@ export const useAdminStore = defineStore('admin', {
       formData.append('file', file)
       this.videoUploadProgress = 0
       try {
-        const { data } = await http.post('/admin/uploads/video', formData, {
+        // The file is stored first; understanding, chunking and embedding then run
+        // as a background job whose stage and progress are polled below.
+        const { data } = await http.post('/admin/uploads/video/jobs', formData, {
           headers: {
             'Content-Type': 'multipart/form-data'
           },
@@ -183,14 +196,85 @@ export const useAdminStore = defineStore('admin', {
             if (!event.total) {
               return
             }
-            this.videoUploadProgress = Math.round((event.loaded / event.total) * 100)
+            // One bar for the whole upload: the transfer takes the first fifth.
+            this.videoUploadProgress = Math.max(1, Math.round((event.loaded / event.total) * 20))
           }
         })
+        this.videoUploadProgress = 20
+        this.videoIndexJob = data
+        const job = await this.waitForIndexJob(data.jobId, (current) => {
+          this.videoIndexJob = current
+          this.videoUploadProgress = Math.max(
+            this.videoUploadProgress,
+            20 + Math.round((current.progress || 0) * 0.8)
+          )
+        })
+        if (job.status !== 'READY' || !job.upload) {
+          throw new Error(job.error || '视频解析失败，文件已回滚')
+        }
         this.videoUploadProgress = 100
-        return data
+        return job.upload
       } catch (error) {
         this.videoUploadProgress = 0
-        throw new Error(resolveErrorMessage(error, '视频上传失败'))
+        this.videoIndexJob = null
+        throw new Error(resolveErrorMessage(error, error.message || '视频上传失败'))
+      }
+    },
+    clearVideoIndexJob() {
+      this.videoIndexJob = null
+      this.videoUploadProgress = 0
+    },
+    async waitForIndexJob(jobId, onUpdate) {
+      let failures = 0
+      for (;;) {
+        await delay(INDEX_POLL_INTERVAL)
+        let job
+        try {
+          const { data } = await http.get(`/admin/uploads/video/jobs/${jobId}`)
+          job = data
+          failures = 0
+        } catch (error) {
+          failures += 1
+          if (failures >= INDEX_POLL_MAX_FAILURES || error.response?.status === 404) {
+            throw new Error(resolveErrorMessage(error, '无法获取视频解析进度'))
+          }
+          continue
+        }
+        onUpdate?.(job)
+        if (job.status === 'READY' || job.status === 'FAILED') {
+          return job
+        }
+      }
+    },
+    async reindexKnowledge(mediaId, { force = false } = {}) {
+      try {
+        const { data } = await http.post(`/admin/media/${mediaId}/knowledge/reindex`, null, {
+          params: { force }
+        })
+        this.reindexJobs = { ...this.reindexJobs, [mediaId]: data }
+        const job = await this.waitForIndexJob(data.jobId, (current) => {
+          this.reindexJobs = { ...this.reindexJobs, [mediaId]: current }
+        })
+        if (job.status !== 'READY') {
+          throw new Error(job.error || '知识库构建失败')
+        }
+        return job
+      } catch (error) {
+        throw new Error(resolveErrorMessage(error, error.message || '知识库构建失败'))
+      } finally {
+        const { [mediaId]: finished, ...rest } = this.reindexJobs
+        this.reindexJobs = rest
+      }
+    },
+    async fetchKnowledge(mediaId) {
+      try {
+        const { data } = await http.get(`/admin/media/${mediaId}/knowledge`)
+        return data
+      } catch (error) {
+        if (error.response?.status === 404) {
+          return null
+        }
+        throw new Error(resolveErrorMessage(error, '知识库状态读取失败'))
       }
     },
     async fetchUsers(params = {}) {
