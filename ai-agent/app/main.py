@@ -14,9 +14,13 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 load_dotenv(Path(__file__).resolve().parents[1] / ".env.local", override=False)
 
 from .agent import StreamFlexAgent
+from .chunking import PIPELINE_VERSION
+from .jobs import IndexJobManager, JobQueueFullError, JobState
 from .models import (
     ChatRequest,
     ChatResponse,
+    IndexJobResponse,
+    IndexVideoRequest,
     RecommendationRequest,
     RecommendationResponse,
     StoryChatRequest,
@@ -27,7 +31,7 @@ from .models import (
     VectorizeResponse,
 )
 
-app = FastAPI(title="StreamFlex AI Agent", version="1.0.0")
+app = FastAPI(title="StreamFlex AI Agent", version="1.1.0")
 logger = logging.getLogger(__name__)
 ResponseT = TypeVar("ResponseT")
 request_slots = asyncio.Semaphore(
@@ -38,6 +42,44 @@ request_slots = asyncio.Semaphore(
 @lru_cache(maxsize=1)
 def get_agent() -> StreamFlexAgent:
     return StreamFlexAgent()
+
+
+def describe_agent_error(exception: BaseException) -> str:
+    """Map an internal failure to a message that is safe to show an admin."""
+
+    message = str(exception)
+    if (
+        "AuthenticationError" in type(exception).__name__
+        or "AuthenticationError" in message
+        or "Error code: 401" in message
+    ):
+        return "方舟 API Key 无效、已失效或已被撤销"
+    if isinstance(exception, (ValueError, RuntimeError, FileNotFoundError)) and message:
+        # Raised by the pipeline itself with a user-facing explanation.
+        return message
+    return f"方舟模型调用失败（{type(exception).__name__}），请检查 Agent 日志"
+
+
+@lru_cache(maxsize=1)
+def get_index_jobs() -> IndexJobManager:
+    return IndexJobManager(
+        lambda request, progress: get_agent().index_video(request, progress),
+        max_workers=int(os.environ.get("INDEX_MAX_CONCURRENT_JOBS", "2")),
+        max_pending=int(os.environ.get("INDEX_MAX_PENDING_JOBS", "16")),
+        describe_error=describe_agent_error,
+    )
+
+
+def to_job_response(job: JobState) -> IndexJobResponse:
+    return IndexJobResponse(
+        job_id=job.job_id,
+        status=job.status,
+        stage=job.stage,
+        progress=job.progress,
+        message=job.message,
+        error=job.error,
+        result=job.result,
+    )
 
 
 def verify_internal_token(
@@ -74,6 +116,7 @@ def health() -> dict[str, str | bool]:
         "status": "UP",
         "configured": bool(os.environ.get("ARK_API_KEY", "").strip()),
         "model": os.environ.get("ARK_MODEL", "doubao-seed-evolving"),
+        "pipeline": PIPELINE_VERSION,
     }
 
 
@@ -120,3 +163,33 @@ async def recommend(request: RecommendationRequest) -> RecommendationResponse:
 )
 async def vectorize(request: VectorizeRequest) -> VectorizeResponse:
     return await run_agent_call(lambda: get_agent().vectorize(request))
+
+
+@app.post(
+    "/v1/index-jobs",
+    response_model=IndexJobResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def submit_index_job(request: IndexVideoRequest) -> IndexJobResponse:
+    """Queue understanding + chunking + embedding of one video."""
+
+    try:
+        get_agent()  # Fail fast when the API key is missing instead of inside the job.
+    except RuntimeError as exception:
+        raise HTTPException(status_code=503, detail=str(exception)) from exception
+    try:
+        return to_job_response(get_index_jobs().submit(request))
+    except JobQueueFullError as exception:
+        raise HTTPException(status_code=429, detail=str(exception)) from exception
+
+
+@app.get(
+    "/v1/index-jobs/{job_id}",
+    response_model=IndexJobResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def get_index_job(job_id: str) -> IndexJobResponse:
+    job = get_index_jobs().snapshot(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="视频解析任务不存在或已过期")
+    return to_job_response(job)
