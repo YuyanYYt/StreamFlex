@@ -20,12 +20,6 @@
         @login="goLogin"
       />
 
-      <AiOutlinePanel
-        :outline="watchStore.outline"
-        :current-time="playbackSecond"
-        @seek="seekTo"
-      />
-
       <section class="content-card">
         <SectionHeader
           title="评论区"
@@ -77,7 +71,6 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AiOutlinePanel from '@/components/watch/AiOutlinePanel.vue'
 import CommentComposer from '@/components/watch/CommentComposer.vue'
 import CommentList from '@/components/watch/CommentList.vue'
 import VideoPlayerPanel from '@/components/watch/VideoPlayerPanel.vue'
@@ -104,7 +97,6 @@ const commentSortOptions = [
   { value: 'latest', label: '最新' },
   { value: 'hot', label: '最热' }
 ]
-const playbackSecond = ref(0)
 // A shared ?t= link wins over the saved watch progress.
 const startSeconds = computed(() => {
   const fromLink = Number(route.query.t)
@@ -167,7 +159,6 @@ watch(
     }
 
     lastSavedSecond.value = 0
-    playbackSecond.value = 0
     trackedViewMediaId.value = ''
     completionTrackedMediaId.value = ''
     latestPlayback.value = {
@@ -235,14 +226,6 @@ async function sendDanmaku({ onSent, ...payload }) {
     }
     toastStore.error(error.response?.data?.message || '弹幕发送失败')
   }
-}
-
-function seekTo(seconds) {
-  if (watchStore.detail?.locked) {
-    promoteVip()
-    return
-  }
-  watchStore.requestSeek(seconds)
 }
 
 function handleEnded({ autoplayNext }) {
@@ -331,7 +314,7 @@ function handlePlayStarted() {
 
 function handleProgress(event) {
   if (Number.isFinite(event.target?.currentTime)) {
-    playbackSecond.value = Math.floor(event.target.currentTime)
+    watchStore.playbackSecond = Math.floor(event.target.currentTime)
   }
   if (!authStore.isAuthenticated || !watchStore.detail || watchStore.detail.locked) {
     return

@@ -196,20 +196,27 @@ export const useAdminStore = defineStore('admin', {
             if (!event.total) {
               return
             }
-            this.videoUploadProgress = Math.round((event.loaded / event.total) * 100)
+            // One bar for the whole upload: the transfer takes the first fifth.
+            this.videoUploadProgress = Math.max(1, Math.round((event.loaded / event.total) * 20))
           }
         })
-        this.videoUploadProgress = 100
+        this.videoUploadProgress = 20
         this.videoIndexJob = data
         const job = await this.waitForIndexJob(data.jobId, (current) => {
           this.videoIndexJob = current
+          this.videoUploadProgress = Math.max(
+            this.videoUploadProgress,
+            20 + Math.round((current.progress || 0) * 0.8)
+          )
         })
         if (job.status !== 'READY' || !job.upload) {
           throw new Error(job.error || '视频解析失败，文件已回滚')
         }
+        this.videoUploadProgress = 100
         return job.upload
       } catch (error) {
         this.videoUploadProgress = 0
+        this.videoIndexJob = null
         throw new Error(resolveErrorMessage(error, error.message || '视频上传失败'))
       }
     },

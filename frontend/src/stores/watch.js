@@ -20,12 +20,14 @@ export const useWatchStore = defineStore('watch', {
     deletingCommentIds: [],
     trackingView: false,
     trackingCompletion: false,
-    seekRequest: null
+    seekRequest: null,
+    playbackSecond: 0
   }),
   actions: {
     async fetchMedia(mediaId) {
       this.loading = true
       this.outline = null
+      this.playbackSecond = 0
       this.danmaku = []
       this.commentSort = 'latest'
       try {
@@ -257,6 +259,7 @@ export const useWatchStore = defineStore('watch', {
       this.trackingView = false
       this.trackingCompletion = false
       this.seekRequest = null
+      this.playbackSecond = 0
     }
   }
 })

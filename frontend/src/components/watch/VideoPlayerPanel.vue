@@ -2,7 +2,13 @@
   <section v-if="detail" class="watch-panel">
     <div class="watch-player" :class="{ 'watch-player--locked': detail.locked }">
       <template v-if="!detail.locked">
-        <div ref="stageRef" class="watch-player__stage">
+        <div
+          ref="stageRef"
+          class="watch-player__stage"
+          @pointermove="wakeDock"
+          @pointerdown="wakeDock"
+          @pointerleave="pointerActive = false"
+        >
           <video
             ref="videoRef"
             controls
@@ -26,83 +32,86 @@
             :current-time="currentTime"
             :playing="playing"
           />
-        </div>
 
-        <div class="watch-toolbar">
-          <button
-            class="watch-toolbar__button"
-            type="button"
-            data-testid="danmaku-toggle"
-            :class="{ 'watch-toolbar__button--active': danmakuEnabled }"
-            :title="danmakuEnabled ? '关闭弹幕' : '开启弹幕'"
-            @click="toggleDanmaku"
+          <!-- Floats inside the player, so sending danmaku never needs a scroll, even in fullscreen. -->
+          <div
+            class="watch-dock"
+            data-testid="watch-dock"
+            :class="{ 'watch-dock--visible': dockVisible }"
+            @pointerenter="dockHovered = true"
+            @pointerleave="dockHovered = false"
           >
-            <i class="fa-solid fa-comment-dots"></i>
-            弹幕 {{ danmakuEnabled ? '开' : '关' }}
-          </button>
-
-          <form class="watch-toolbar__danmaku" @submit.prevent="submitDanmaku">
             <button
-              v-for="color in danmakuColors"
-              :key="color"
-              class="watch-toolbar__color"
+              class="filter-chip"
               type="button"
-              :class="{ 'watch-toolbar__color--active': color === danmakuColor }"
-              :style="{ background: color }"
-              :aria-label="`弹幕颜色 ${color}`"
-              @click="danmakuColor = color"
-            ></button>
-            <input
-              v-model="danmakuDraft"
-              data-testid="danmaku-input"
-              type="text"
-              maxlength="60"
-              :placeholder="isAuthenticated ? '发个弹幕，见证当下' : '登录后发送弹幕'"
-              @focus="handleDanmakuFocus"
+              data-testid="danmaku-toggle"
+              :class="{ 'filter-chip--active': danmakuEnabled }"
+              :title="danmakuEnabled ? '关闭弹幕' : '开启弹幕'"
+              @click="toggleDanmaku"
             >
-            <button
-              class="watch-toolbar__send"
-              data-testid="danmaku-send"
-              type="submit"
-              :disabled="sendingDanmaku || !danmakuDraft.trim()"
-            >
-              发送
+              <i class="fa-solid fa-comment-dots"></i>
+              弹幕
             </button>
-          </form>
 
-          <label class="watch-toolbar__select" title="播放速度">
-            <i class="fa-solid fa-gauge-high"></i>
-            <select v-model.number="playbackRate" data-testid="playback-rate" aria-label="播放速度">
-              <option v-for="rate in playbackRates" :key="rate" :value="rate">{{ rate }}x</option>
-            </select>
-          </label>
+            <form class="watch-dock__composer" @submit.prevent="submitDanmaku">
+              <button
+                v-for="color in danmakuColors"
+                :key="color"
+                class="watch-dock__color"
+                type="button"
+                :class="{ 'watch-dock__color--active': color === danmakuColor }"
+                :style="{ background: color }"
+                :aria-label="`弹幕颜色 ${color}`"
+                @click="danmakuColor = color"
+              ></button>
+              <input
+                ref="danmakuInputRef"
+                v-model="danmakuDraft"
+                data-testid="danmaku-input"
+                type="text"
+                maxlength="60"
+                :placeholder="isAuthenticated ? '发个弹幕，见证当下' : '登录后发送弹幕'"
+                @focus="handleDanmakuFocus"
+                @blur="inputFocused = false"
+              >
+              <button
+                class="filter-chip filter-chip--active"
+                data-testid="danmaku-send"
+                type="submit"
+                :disabled="sendingDanmaku || !danmakuDraft.trim()"
+              >
+                发送
+              </button>
+            </form>
 
-          <button
-            class="watch-toolbar__button"
-            type="button"
-            :class="{ 'watch-toolbar__button--active': autoplayNext }"
-            title="播完自动播放下一个推荐"
-            @click="toggleAutoplayNext"
-          >
-            <i class="fa-solid fa-forward-step"></i>
-            连播
-          </button>
+            <label class="filter-chip watch-dock__select" title="播放速度">
+              <i class="fa-solid fa-gauge-high"></i>
+              <select v-model.number="playbackRate" data-testid="playback-rate" aria-label="播放速度">
+                <option v-for="rate in playbackRates" :key="rate" :value="rate">{{ rate }}x</option>
+              </select>
+            </label>
 
-          <button
-            v-if="pictureInPictureSupported"
-            class="watch-toolbar__button"
-            type="button"
-            title="画中画"
-            @click="togglePictureInPicture"
-          >
-            <i class="fa-solid fa-clone"></i>
-            画中画
-          </button>
+            <button
+              class="filter-chip watch-dock__extra"
+              type="button"
+              :class="{ 'filter-chip--active': autoplayNext }"
+              title="播完自动播放下一个推荐"
+              @click="toggleAutoplayNext"
+            >
+              <i class="fa-solid fa-forward-step"></i>
+              连播
+            </button>
 
-          <button class="watch-toolbar__button" type="button" title="全屏并保留弹幕（F）" @click="toggleFullscreen">
-            <i class="fa-solid fa-expand"></i>
-            全屏
-          </button>
+            <button
+              class="filter-chip watch-dock__extra"
+              type="button"
+              :title="isFullscreen ? '退出全屏（F）' : '全屏并保留弹幕（F）'"
+              @click="toggleFullscreen"
+            >
+              <i :class="isFullscreen ? 'fa-solid fa-compress' : 'fa-solid fa-expand'"></i>
+              {{ isFullscreen ? '退出' : '全屏' }}
+            </button>
+          </div>
         </div>
       </template>
 
@@ -126,6 +135,26 @@
         <div class="tag-row tag-row--light">
           <span v-for="tag in detail.media.tags" :key="tag" class="tag-chip tag-chip--light">#{{ tag }}</span>
         </div>
+        <div class="tag-row watch-panel__actions">
+          <button
+            class="ghost-button"
+            type="button"
+            data-testid="media-like"
+            :disabled="togglingLike"
+            @click="$emit('toggle-like')"
+          >
+            <i :class="detail.liked ? 'fa-solid fa-thumbs-up' : 'fa-regular fa-thumbs-up'"></i>
+            {{ detail.liked ? '已点赞' : '点赞' }} · {{ detail.likeCount || 0 }}
+          </button>
+          <button class="ghost-button" type="button" @click="$emit('toggle-favorite')">
+            <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
+            {{ detail.favorited ? '已收藏' : '收藏' }}
+          </button>
+          <button class="ghost-button" type="button" @click="share">
+            <i class="fa-solid fa-share-nodes"></i>
+            分享
+          </button>
+        </div>
       </div>
 
       <div class="watch-panel__sidebar">
@@ -144,31 +173,13 @@
           <strong>{{ detail.media.viewCount }}</strong>
           <small>{{ detail.danmakuCount || 0 }} 条弹幕</small>
         </div>
-        <button
-          class="ghost-button"
-          type="button"
-          data-testid="media-like"
-          :disabled="togglingLike"
-          @click="$emit('toggle-like')"
-        >
-          <i :class="detail.liked ? 'fa-solid fa-thumbs-up' : 'fa-regular fa-thumbs-up'"></i>
-          {{ detail.liked ? '已点赞' : '点赞' }} · {{ detail.likeCount || 0 }}
-        </button>
-        <button class="ghost-button" type="button" @click="$emit('toggle-favorite')">
-          <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
-          {{ detail.favorited ? '已收藏' : '收藏' }}
-        </button>
-        <button class="ghost-button" type="button" @click="share">
-          <i class="fa-solid fa-share-nodes"></i>
-          分享
-        </button>
       </div>
     </div>
   </section>
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DanmakuLayer from '@/components/watch/DanmakuLayer.vue'
 import { useToastStore } from '@/stores/toast'
 import { formatTimestamp } from '@/utils/formatters'
@@ -225,6 +236,11 @@ const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const videoRef = ref(null)
 const stageRef = ref(null)
 const danmakuRef = ref(null)
+const danmakuInputRef = ref(null)
+const pointerActive = ref(false)
+const dockHovered = ref(false)
+const inputFocused = ref(false)
+const isFullscreen = ref(false)
 const currentTime = ref(0)
 const playing = ref(false)
 const danmakuDraft = ref('')
@@ -232,8 +248,12 @@ const danmakuColor = ref(danmakuColors[0])
 const danmakuEnabled = ref(readFlag(DANMAKU_STORAGE_KEY, true))
 const autoplayNext = ref(readFlag(AUTOPLAY_STORAGE_KEY, false))
 const playbackRate = ref(readRate())
-const pictureInPictureSupported = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled)
+// Like the native controls: shown while paused or while the viewer is active on the player.
+const dockVisible = computed(() => (
+  !playing.value || pointerActive.value || dockHovered.value || inputFocused.value || Boolean(danmakuDraft.value)
+))
 let resumedMediaId = ''
+let dockTimer
 
 watch(playbackRate, (rate) => {
   if (videoRef.value) {
@@ -262,11 +282,26 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  document.addEventListener('fullscreenchange', handleFullscreenChange)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  clearTimeout(dockTimer)
 })
+
+function wakeDock() {
+  pointerActive.value = true
+  clearTimeout(dockTimer)
+  dockTimer = setTimeout(() => {
+    pointerActive.value = false
+  }, 2800)
+}
+
+function handleFullscreenChange() {
+  isFullscreen.value = document.fullscreenElement === stageRef.value
+}
 
 function handleLoadedMetadata(event) {
   const video = event.target
@@ -306,6 +341,8 @@ function handleTimeUpdate(event) {
 function handleSeeking(event) {
   currentTime.value = event.target.currentTime
   danmakuRef.value?.clear()
+  // Keeps chapter highlighting and saved progress in step even while paused.
+  emit('progress', event)
 }
 
 function handleEnded(event) {
@@ -342,7 +379,9 @@ function handleDanmakuFocus(event) {
   if (!props.isAuthenticated) {
     event.target.blur()
     emit('login')
+    return
   }
+  inputFocused.value = true
 }
 
 function submitDanmaku() {
@@ -366,22 +405,6 @@ function submitDanmaku() {
       }
     }
   })
-}
-
-async function togglePictureInPicture() {
-  const video = videoRef.value
-  if (!video) {
-    return
-  }
-  try {
-    if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture()
-    } else {
-      await video.requestPictureInPicture()
-    }
-  } catch (error) {
-    toastStore.error('当前浏览器暂时无法进入画中画')
-  }
 }
 
 function toggleFullscreen() {
@@ -463,6 +486,12 @@ function handleKeydown(event) {
     case 'F':
       toggleFullscreen()
       break
+    case 'Enter':
+      // Jump straight into the danmaku box.
+      event.preventDefault()
+      wakeDock()
+      danmakuInputRef.value?.focus()
+      break
     default:
   }
 }
@@ -501,8 +530,11 @@ function writeStorage(key, value) {
   background: #020617;
 }
 
+/* The whole player always fits under the header, so its controls never fall below the fold. */
 .watch-player__stage video {
   display: block;
+  max-height: calc(100vh - var(--header-height) - 3.5rem);
+  object-fit: contain;
 }
 
 .watch-player__stage:fullscreen {
@@ -514,54 +546,102 @@ function writeStorage(key, value) {
 .watch-player__stage:fullscreen video {
   width: 100vw;
   height: 100vh;
+  max-height: none;
   aspect-ratio: auto;
 }
 
-.watch-toolbar {
+/* Same glass surface as the site header, floating above the native control bar. */
+.watch-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 4.6rem;
+  z-index: 2;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.75rem 1rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(15, 23, 42, 0.92);
+  gap: 0.5rem;
+  width: min(820px, calc(100% - 2rem));
+  padding: 0.5rem 0.6rem;
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.66);
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(18px);
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 0.5rem);
+  transition: opacity 0.25s ease, transform 0.25s ease;
 }
 
-.watch-toolbar__button,
-.watch-toolbar__select,
-.watch-toolbar__send {
-  display: inline-flex;
+.watch-dock--visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+.watch-dock .filter-chip {
+  flex: none;
+  gap: 0.4rem;
+  padding: 0.5rem 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.watch-dock .filter-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.watch-dock__composer {
+  flex: 1;
+  display: flex;
   align-items: center;
   gap: 0.45rem;
-  min-height: 2.3rem;
-  padding: 0.45rem 0.85rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  min-width: 0;
+  padding: 0.2rem 0.25rem 0.2rem 0.8rem;
+  border: 1px solid rgba(148, 163, 184, 0.25);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.86);
-  font-size: 0.88rem;
-  font-weight: 700;
+  background: rgba(255, 255, 255, 0.88);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.watch-dock__composer:focus-within {
+  border-color: rgba(59, 130, 246, 0.4);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.12);
+}
+
+.watch-dock__composer input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 0.95rem;
+}
+
+.watch-dock__composer input::placeholder {
+  color: var(--text-soft);
+}
+
+.watch-dock__color {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  border: 1px solid rgba(15, 23, 42, 0.28);
+  border-radius: 999px;
   cursor: pointer;
-  transition: background 0.2s ease, transform 0.2s ease;
+  opacity: 0.6;
 }
 
-.watch-toolbar__button:hover,
-.watch-toolbar__send:hover:not(:disabled) {
-  transform: translateY(-1px);
-  background: rgba(255, 255, 255, 0.16);
+.watch-dock__color--active {
+  opacity: 1;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9), 0 0 0 3.5px var(--primary-soft);
 }
 
-.watch-toolbar__button--active {
-  border-color: transparent;
-  color: #0f172a;
-  background: rgba(255, 255, 255, 0.92);
-}
-
-.watch-toolbar__button--active:hover {
-  background: #ffffff;
-}
-
-.watch-toolbar__select select {
+.watch-dock__select select {
   border: none;
   outline: none;
   background: transparent;
@@ -570,66 +650,18 @@ function writeStorage(key, value) {
   cursor: pointer;
 }
 
-.watch-toolbar__select option {
-  color: #0f172a;
+.watch-panel__actions {
+  margin-top: 1.2rem;
 }
 
-.watch-toolbar__danmaku {
-  flex: 1 1 260px;
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-width: 0;
-  padding: 0.25rem 0.3rem 0.25rem 0.75rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-}
+@media (max-width: 860px) {
+  .watch-dock {
+    border-radius: 24px;
+  }
 
-.watch-toolbar__danmaku input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: white;
-  font-size: 0.92rem;
-}
-
-.watch-toolbar__danmaku input::placeholder {
-  color: rgba(255, 255, 255, 0.5);
-}
-
-.watch-toolbar__color {
-  flex: none;
-  width: 0.95rem;
-  height: 0.95rem;
-  padding: 0;
-  border: 2px solid rgba(15, 23, 42, 0.9);
-  border-radius: 999px;
-  cursor: pointer;
-  opacity: 0.55;
-}
-
-.watch-toolbar__color--active {
-  opacity: 1;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-}
-
-.watch-toolbar__send {
-  min-height: 2rem;
-  border-color: transparent;
-  color: #0f172a;
-  background: rgba(255, 255, 255, 0.92);
-}
-
-.watch-toolbar__send:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-@media (max-width: 720px) {
-  .watch-toolbar__color {
+  .watch-dock__extra,
+  .watch-dock__select,
+  .watch-dock__color {
     display: none;
   }
 }
