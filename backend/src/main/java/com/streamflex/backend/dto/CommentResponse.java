@@ -9,6 +9,8 @@ public record CommentResponse(
     int likeCount,
     boolean ownedByCurrentUser,
     boolean likedByMe,
-    String createdAt
+    String createdAt,
+    String parentId,
+    String replyToNickname
 ) {
 }

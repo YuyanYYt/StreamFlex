@@ -56,6 +56,34 @@ public class AiAgentClient {
         return execute("/v1/vectorize", new AgentVectorizeRequest(texts), AgentVectorizeResponse.class);
     }
 
+    /** Queues understanding, chunking and embedding of one video on the agent. */
+    public AgentIndexJobResponse submitIndexJob(AgentIndexVideoRequest request) {
+        return execute("/v1/index-jobs", request, AgentIndexJobResponse.class);
+    }
+
+    /** Polls an index job. Cheap, so it does not occupy a model request slot. */
+    public AgentIndexJobResponse getIndexJob(String jobId) {
+        try {
+            AgentIndexJobResponse response = restClient.get()
+                .uri("/v1/index-jobs/{jobId}", jobId)
+                .retrieve()
+                .body(AgentIndexJobResponse.class);
+            if (response == null) {
+                throw new AgentUnavailableException("AI Agent 返回空响应");
+            }
+            return response;
+        } catch (AgentUnavailableException exception) {
+            throw exception;
+        } catch (RestClientResponseException exception) {
+            if (exception.getStatusCode().value() == 404) {
+                throw new AgentJobLostException(extractAgentError(exception));
+            }
+            throw new AgentUnavailableException(extractAgentError(exception));
+        } catch (Exception exception) {
+            throw new AgentUnavailableException("AI Agent 不可用：" + exception.getMessage());
+        }
+    }
+
     private <T> T execute(String path, Object request, Class<T> responseType) {
         boolean acquired = false;
         try {
@@ -179,9 +207,92 @@ public class AiAgentClient {
     public record AgentVectorizeResponse(List<List<Double>> vectors, String model, int dimensions) {
     }
 
+    public record AgentIndexVideoRequest(
+        String knowledgeId,
+        String title,
+        String description,
+        String videoUrl,
+        String localPath,
+        double fps
+    ) {
+    }
+
+    public record AgentIndexJobResponse(
+        String jobId,
+        String status,
+        String stage,
+        int progress,
+        String message,
+        String error,
+        AgentIndexVideoResponse result
+    ) {
+
+        public boolean succeeded() {
+            return "SUCCEEDED".equals(status);
+        }
+
+        public boolean failed() {
+            return "FAILED".equals(status);
+        }
+    }
+
+    public record AgentIndexVideoResponse(
+        String suggestedTitle,
+        String summary,
+        String plot,
+        List<String> genres,
+        List<String> tags,
+        List<String> characters,
+        List<String> safetyNotes,
+        List<AgentVideoChapter> chapters,
+        List<AgentVideoHighlight> highlights,
+        List<String> suggestedQuestions,
+        List<AgentIndexedChunk> chunks,
+        double durationSeconds,
+        int segmentCount,
+        int audioSummarySegmentCount,
+        boolean audioTrackPresent,
+        String audioSummaryModel,
+        String model,
+        String samplingMode,
+        int sampledFrames,
+        String embeddingModel,
+        int embeddingDimensions,
+        boolean multimodalEmbedding,
+        String pipelineVersion
+    ) {
+    }
+
+    public record AgentVideoHighlight(
+        double startSeconds,
+        double endSeconds,
+        String title,
+        String reason
+    ) {
+    }
+
+    public record AgentIndexedChunk(
+        String chunkType,
+        String title,
+        double startSeconds,
+        double endSeconds,
+        String content,
+        List<String> keywords,
+        List<Double> vector
+    ) {
+    }
+
     public static class AgentUnavailableException extends RuntimeException {
 
         public AgentUnavailableException(String message) {
+            super(message);
+        }
+    }
+
+    /** The agent no longer knows the job, typically because it was restarted. */
+    public static class AgentJobLostException extends AgentUnavailableException {
+
+        public AgentJobLostException(String message) {
             super(message);
         }
     }

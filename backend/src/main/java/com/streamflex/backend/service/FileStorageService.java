@@ -51,8 +51,12 @@ public class FileStorageService {
     }
 
     public StoredUpload storeVideoForValidation(MultipartFile file) {
-        validateFile(file, VIDEO_TYPES, 500 * 1024 * 1024L, "请上传 MP4 或 WEBM 视频，大小不超过 500MB");
+        validateVideo(file);
         return store(file, videoDirectory, "/uploads/videos/");
+    }
+
+    public void validateVideo(MultipartFile file) {
+        validateFile(file, VIDEO_TYPES, 500 * 1024 * 1024L, "请上传 MP4 或 WEBM 视频，大小不超过 500MB");
     }
 
     public void deleteStoredFile(Path path) {
@@ -64,6 +68,18 @@ public class FileStorageService {
             }
         } catch (IOException ignored) {
             // 失败回滚时尽力清理，原异常仍由调用方返回。
+        }
+    }
+
+    /** Deletes a stored video addressed by its public {@code /uploads/videos/...} URL. */
+    public void deleteStoredVideo(String uploadUrl) {
+        String prefix = "/uploads/videos/";
+        if (uploadUrl == null || !uploadUrl.startsWith(prefix)) {
+            return;
+        }
+        Path target = videoDirectory.resolve(uploadUrl.substring(prefix.length())).normalize();
+        if (target.startsWith(videoDirectory)) {
+            deleteStoredFile(target);
         }
     }
 

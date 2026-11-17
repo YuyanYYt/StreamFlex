@@ -95,7 +95,9 @@ public class SeedDataService {
             commentItem.content(),
             commentItem.likeCount(),
             commentItem.createdAt(),
-            commentItem.status() == null ? CommentStatus.VISIBLE : commentItem.status()
+            commentItem.status() == null ? CommentStatus.VISIBLE : commentItem.status(),
+            commentItem.parentId(),
+            commentItem.replyToNickname()
         );
     }
 

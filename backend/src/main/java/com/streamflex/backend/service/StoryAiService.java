@@ -50,9 +50,9 @@ public class StoryAiService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "对话里至少需要一条用户消息");
         }
 
-        String evidence;
+        RagKnowledgeService.StoryEvidence evidence;
         try {
-            evidence = ragKnowledgeService.buildStoryEvidenceContext(media.id(), query, 8);
+            evidence = ragKnowledgeService.buildStoryEvidence(media.id(), query, 8);
         } catch (AiAgentClient.AgentUnavailableException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, exception.getMessage());
         }
@@ -60,7 +60,8 @@ public class StoryAiService {
             你是 StreamFlex 播放页独立的剧情与视频内容解析 AI。
             你的职责是解释当前视频的内容、时间线、核心观点、人物和产品。
             你不负责推荐其他影片，也不得引用其他视频。回答只能依据下面的本地 RAG 证据；
-            如果证据不足，必须直说。尽量给出证据中的时间范围。
+            如果证据不足，必须直说。引用具体内容时，用 [分:秒] 的形式标出证据里的开始时间，
+            例如 [02:15]，方便观众跳转；不要编造证据中没有的时间点。
 
             当前视频标题：%s
             当前用户：%s
@@ -70,7 +71,7 @@ public class StoryAiService {
             """.formatted(
             media.title(),
             userAccount == null ? "访客" : userAccount.getNickname(),
-            evidence
+            evidence.context()
         );
 
         try {
@@ -86,7 +87,17 @@ public class StoryAiService {
             if (!StringUtils.hasText(response.reply())) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "剧情 AI 返回了空内容");
             }
-            return new AiChatResponse(response.reply(), response.model(), Instant.now().toString());
+            return new AiChatResponse(
+                response.reply(),
+                response.model(),
+                Instant.now().toString(),
+                List.of(),
+                evidence.citations(),
+                evidence.suggestedQuestions().stream()
+                    .filter(question -> !question.equals(query))
+                    .limit(3)
+                    .toList()
+            );
         } catch (AiAgentClient.AgentUnavailableException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, exception.getMessage());
         }

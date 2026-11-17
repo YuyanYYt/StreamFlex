@@ -9,6 +9,10 @@ public record MediaDetailResponse(
     boolean favorited,
     boolean locked,
     long commentsCount,
-    List<MediaSummaryView> recommendations
+    List<MediaSummaryView> recommendations,
+    long likeCount,
+    boolean liked,
+    long danmakuCount,
+    double resumeSeconds
 ) {
 }

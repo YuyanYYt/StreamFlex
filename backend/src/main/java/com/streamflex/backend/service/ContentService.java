@@ -48,6 +48,7 @@ public class ContentService {
     private final MediaRecordRepository mediaRecordRepository;
     private final CommentRecordRepository commentRecordRepository;
     private final CommentLikeRepository commentLikeRepository;
+    private final EngagementService engagementService;
     private final Map<String, MediaItem> mediaById = new ConcurrentHashMap<>();
     private final Map<String, CopyOnWriteArrayList<CommentItem>> commentsByMedia = new ConcurrentHashMap<>();
     private final Map<String, CommentItem> commentsById = new ConcurrentHashMap<>();
@@ -60,9 +61,11 @@ public class ContentService {
         RecommendationService recommendationService,
         MediaRecordRepository mediaRecordRepository,
         CommentRecordRepository commentRecordRepository,
-        CommentLikeRepository commentLikeRepository
+        CommentLikeRepository commentLikeRepository,
+        EngagementService engagementService
     ) {
         this.viewMapper = viewMapper;
+        this.engagementService = engagementService;
         this.mediaAnalyticsService = mediaAnalyticsService;
         this.recommendationService = recommendationService;
         this.mediaRecordRepository = mediaRecordRepository;
@@ -200,23 +203,49 @@ public class ContentService {
             favorited,
             locked,
             commentsCount,
-            recommendations
+            recommendations,
+            engagementService.countLikes(mediaId),
+            engagementService.isLikedBy(mediaId, userAccount),
+            engagementService.countDanmaku(mediaId),
+            resolveResumeSeconds(mediaId, userAccount)
         );
     }
 
     public List<CommentResponse> getComments(String mediaId, UserAccount userAccount) {
+        return getComments(mediaId, userAccount, "latest");
+    }
+
+    /**
+     * Returns root comments and their replies as one flat list. Roots are ordered
+     * by the requested sort; the client groups replies under {@code parentId}.
+     */
+    public List<CommentResponse> getComments(String mediaId, UserAccount userAccount, String sort) {
         requirePublicMedia(mediaId);
         String currentUserId = userAccount == null ? null : userAccount.getId();
-        return commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>())
-            .stream()
-            .filter(comment -> comment.status().isVisible())
-            .sorted(Comparator.comparing(CommentItem::createdAt).reversed())
+        Comparator<CommentItem> newestFirst = Comparator.comparing(CommentItem::createdAt).reversed();
+        Comparator<CommentItem> order = "hot".equalsIgnoreCase(sort)
+            ? Comparator.comparingInt(this::effectiveLikeCount).reversed().thenComparing(newestFirst)
+            : newestFirst;
+        return visibleComments(mediaId).stream()
+            .sorted(order)
             .map(commentItem -> toCommentResponse(commentItem, currentUserId))
             .toList();
     }
 
     public CommentResponse addComment(String mediaId, UserAccount userAccount, String content) {
+        return addComment(mediaId, userAccount, content, null);
+    }
+
+    public CommentResponse addComment(String mediaId, UserAccount userAccount, String content, String parentId) {
         requirePublicMedia(mediaId);
+        String rootId = null;
+        String replyToNickname = null;
+        if (StringUtils.hasText(parentId)) {
+            CommentItem target = requireVisibleComment(mediaId, parentId.trim());
+            // Threads are two levels deep: a reply to a reply joins the same root.
+            rootId = target.parentId() == null ? target.id() : target.parentId();
+            replyToNickname = target.parentId() == null ? null : target.nickname();
+        }
         CommentItem commentItem = new CommentItem(
             "comment-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
             mediaId,
@@ -225,7 +254,9 @@ public class ContentService {
             content.trim(),
             0,
             Instant.now(),
-            CommentStatus.VISIBLE
+            CommentStatus.VISIBLE,
+            rootId,
+            replyToNickname
         );
         commentRecordRepository.save(CommentRecordEntity.from(commentItem));
         cacheComment(commentItem);
@@ -255,16 +286,7 @@ public class ContentService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
         }
 
-        CommentItem updated = new CommentItem(
-            commentItem.id(),
-            commentItem.mediaId(),
-            commentItem.userId(),
-            commentItem.nickname(),
-            commentItem.content(),
-            commentItem.likeCount(),
-            commentItem.createdAt(),
-            status
-        );
+        CommentItem updated = commentItem.withStatus(status);
         replaceComment(updated);
         return updated;
     }
@@ -362,10 +384,39 @@ public class ContentService {
     }
 
     public long countVisibleCommentsForMedia(String mediaId) {
-        return commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>())
+        return visibleComments(mediaId).size();
+    }
+
+    /** Visible comments, excluding replies whose root comment is hidden or gone. */
+    private List<CommentItem> visibleComments(String mediaId) {
+        List<CommentItem> comments = commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>())
             .stream()
             .filter(comment -> comment.status().isVisible())
-            .count();
+            .toList();
+        Set<String> visibleRootIds = comments.stream()
+            .filter(comment -> comment.parentId() == null)
+            .map(CommentItem::id)
+            .collect(java.util.stream.Collectors.toSet());
+        return comments.stream()
+            .filter(comment -> comment.parentId() == null || visibleRootIds.contains(comment.parentId()))
+            .toList();
+    }
+
+    private int effectiveLikeCount(CommentItem commentItem) {
+        return commentItem.likeCount() + likedUserIdsByComment.getOrDefault(commentItem.id(), Set.of()).size();
+    }
+
+    private double resolveResumeSeconds(String mediaId, UserAccount userAccount) {
+        if (userAccount == null) {
+            return 0;
+        }
+        return userAccount.getHistorySnapshot().stream()
+            .filter(item -> mediaId.equals(item.mediaId()))
+            .findFirst()
+            // A finished video restarts from the beginning.
+            .filter(item -> item.progressPercent() < 95)
+            .map(item -> item.progressSeconds())
+            .orElse(0.0);
     }
 
     public List<CommentItem> listAllComments() {
@@ -457,6 +508,7 @@ public class ContentService {
         mediaById.remove(mediaId);
         mediaRecordRepository.deleteById(mediaId);
         mediaAnalyticsService.purgeMedia(mediaId);
+        engagementService.purgeMedia(mediaId);
         commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()).forEach(comment -> {
             commentsById.remove(comment.id());
             likedUserIdsByComment.remove(comment.id());
@@ -519,6 +571,20 @@ public class ContentService {
     }
 
     private void removeComment(CommentItem commentItem) {
+        CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.get(commentItem.mediaId());
+        if (comments != null) {
+            if (commentItem.parentId() == null) {
+                // Deleting a root comment removes its whole thread.
+                comments.stream()
+                    .filter(item -> commentItem.id().equals(item.parentId()))
+                    .toList()
+                    .forEach(this::removeSingleComment);
+            }
+        }
+        removeSingleComment(commentItem);
+    }
+
+    private void removeSingleComment(CommentItem commentItem) {
         CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.get(commentItem.mediaId());
         if (comments != null) {
             comments.removeIf(item -> item.id().equals(commentItem.id()));

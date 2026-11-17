@@ -37,6 +37,12 @@ public class CommentRecordEntity {
     @Column(length = 20, nullable = false)
     private CommentStatus status;
 
+    @Column(length = 64)
+    private String parentId;
+
+    @Column(length = 80)
+    private String replyToNickname;
+
     protected CommentRecordEntity() {
     }
 
@@ -57,9 +63,13 @@ public class CommentRecordEntity {
         baseLikeCount = item.likeCount();
         createdAt = item.createdAt();
         status = item.status();
+        parentId = item.parentId();
+        replyToNickname = item.replyToNickname();
     }
 
     public CommentItem toModel() {
-        return new CommentItem(id, mediaId, userId, nickname, content, baseLikeCount, createdAt, status);
+        return new CommentItem(
+            id, mediaId, userId, nickname, content, baseLikeCount, createdAt, status, parentId, replyToNickname
+        );
     }
 }

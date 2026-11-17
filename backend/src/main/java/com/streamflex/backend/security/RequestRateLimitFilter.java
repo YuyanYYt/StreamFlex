@@ -50,10 +50,13 @@ public class RequestRateLimitFilter extends OncePerRequestFilter {
     }
 
     private int resolveLimit(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        if ("GET".equalsIgnoreCase(request.getMethod()) && "/api/search/semantic".equals(uri)) {
+            return 90;
+        }
         if (!"POST".equalsIgnoreCase(request.getMethod())) {
             return 0;
         }
-        String uri = request.getRequestURI();
         if ("/api/auth/login".equals(uri) || "/api/auth/register".equals(uri)) {
             return authAttemptsPerMinute;
         }

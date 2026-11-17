@@ -12,5 +12,12 @@ public interface KnowledgeDocumentRepository extends JpaRepository<KnowledgeDocu
 
     Optional<KnowledgeDocumentEntity> findByMediaId(String mediaId);
 
+    List<KnowledgeDocumentEntity> findAllByMediaId(String mediaId);
+
     List<KnowledgeDocumentEntity> findByMediaIdIn(Collection<String> mediaIds);
+
+    List<KnowledgeDocumentEntity> findByChecksumAndPipelineVersionOrderByCreatedAtDesc(
+        String checksum,
+        String pipelineVersion
+    );
 }

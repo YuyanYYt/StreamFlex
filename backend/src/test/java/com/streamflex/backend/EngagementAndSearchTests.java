@@ -1,0 +1,249 @@
+package com.streamflex.backend;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = {
+    "spring.datasource.url=jdbc:h2:mem:streamflex-engagement;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
+class EngagementAndSearchTests {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    void danmakuRequiresLoginIsStoredByPlaybackTimeAndRateLimited() throws Exception {
+        mockMvc.perform(post("/api/media/movie-1/danmaku")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"未登录\",\"timeSeconds\":3}"))
+            .andExpect(status().isUnauthorized());
+
+        String token = login("explorer@streamflex.dev", "StreamFlex123!");
+        mockMvc.perform(post("/api/media/movie-1/danmaku")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"  前方高能  \",\"timeSeconds\":42.5,\"color\":\"#FDE047\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.content").value("前方高能"))
+            .andExpect(jsonPath("$.timeSeconds").value(42.5))
+            .andExpect(jsonPath("$.color").value("#fde047"))
+            .andExpect(jsonPath("$.mine").value(true));
+
+        mockMvc.perform(post("/api/media/movie-1/danmaku")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"刷屏\",\"timeSeconds\":43}"))
+            .andExpect(status().isTooManyRequests());
+
+        mockMvc.perform(post("/api/media/movie-1/danmaku")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"" + "长".repeat(61) + "\",\"timeSeconds\":1}"))
+            .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/media/movie-1/danmaku"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(1)))
+            .andExpect(jsonPath("$[0].content").value("前方高能"))
+            .andExpect(jsonPath("$[0].mine").value(false));
+
+        mockMvc.perform(get("/api/media/movie-1"))
+            .andExpect(jsonPath("$.danmakuCount").value(1));
+    }
+
+    @Test
+    void userCanLikeAndUnlikeAVideo() throws Exception {
+        String token = login("explorer@streamflex.dev", "StreamFlex123!");
+
+        mockMvc.perform(post("/api/media/movie-2/likes"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/media/movie-2/likes").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.liked").value(true))
+            .andExpect(jsonPath("$.likeCount").value(1));
+        // Liking twice is idempotent.
+        mockMvc.perform(post("/api/media/movie-2/likes").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(jsonPath("$.likeCount").value(1));
+
+        mockMvc.perform(get("/api/media/movie-2").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(jsonPath("$.liked").value(true))
+            .andExpect(jsonPath("$.likeCount").value(1));
+        mockMvc.perform(get("/api/media/movie-2"))
+            .andExpect(jsonPath("$.liked").value(false))
+            .andExpect(jsonPath("$.likeCount").value(1));
+
+        mockMvc.perform(delete("/api/media/movie-2/likes").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(jsonPath("$.liked").value(false))
+            .andExpect(jsonPath("$.likeCount").value(0));
+    }
+
+    @Test
+    void repliesJoinTheRootThreadAndFollowItsVisibilityAndDeletion() throws Exception {
+        String token = login("explorer@streamflex.dev", "StreamFlex123!");
+        String adminToken = login("admin@streamflex.dev", "StreamFlexAdmin123!");
+        int before = commentCount("movie-3");
+
+        String rootId = comment(token, "movie-3", "{\"content\":\"根评论\"}").get("id").asText();
+        JsonNode reply = comment(token, "movie-3", "{\"content\":\"一级回复\",\"parentId\":\"" + rootId + "\"}");
+        org.junit.jupiter.api.Assertions.assertEquals(rootId, reply.get("parentId").asText());
+        org.junit.jupiter.api.Assertions.assertTrue(reply.get("replyToNickname").isNull());
+
+        JsonNode nested = comment(
+            token, "movie-3", "{\"content\":\"回复的回复\",\"parentId\":\"" + reply.get("id").asText() + "\"}"
+        );
+        org.junit.jupiter.api.Assertions.assertEquals(rootId, nested.get("parentId").asText());
+        org.junit.jupiter.api.Assertions.assertFalse(nested.get("replyToNickname").isNull());
+
+        org.junit.jupiter.api.Assertions.assertEquals(before + 3, commentCount("movie-3"));
+        mockMvc.perform(get("/api/media/movie-3"))
+            .andExpect(jsonPath("$.commentsCount").value(before + 3));
+
+        mockMvc.perform(post("/api/media/movie-3/comments")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"回复不存在的评论\",\"parentId\":\"comment-missing\"}"))
+            .andExpect(status().isNotFound());
+
+        // Hiding the root hides the whole thread from viewers.
+        mockMvc.perform(put("/api/admin/comments/{commentId}/status", rootId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"HIDDEN\"}"))
+            .andExpect(status().isOk());
+        org.junit.jupiter.api.Assertions.assertEquals(before, commentCount("movie-3"));
+
+        mockMvc.perform(put("/api/admin/comments/{commentId}/status", rootId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"VISIBLE\"}"))
+            .andExpect(status().isOk());
+        org.junit.jupiter.api.Assertions.assertEquals(before + 3, commentCount("movie-3"));
+
+        // Deleting the root deletes its replies.
+        mockMvc.perform(delete("/api/media/movie-3/comments/{commentId}", rootId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(status().isOk());
+        org.junit.jupiter.api.Assertions.assertEquals(before, commentCount("movie-3"));
+    }
+
+    @Test
+    void hotSortPutsTheMostLikedCommentFirst() throws Exception {
+        String token = login("explorer@streamflex.dev", "StreamFlex123!");
+        String first = comment(token, "movie-4", "{\"content\":\"较早但被点赞\"}").get("id").asText();
+        comment(token, "movie-4", "{\"content\":\"更新的评论\"}");
+        // Give the earlier comment more likes than any seeded comment.
+        for (String email : new String[] {"explorer@streamflex.dev", "admin@streamflex.dev"}) {
+            String password = email.startsWith("admin") ? "StreamFlexAdmin123!" : "StreamFlex123!";
+            mockMvc.perform(post("/api/media/movie-4/comments/{commentId}/likes", first)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + login(email, password)))
+                .andExpect(status().isOk());
+        }
+
+        JsonNode latest = objectMapper.readTree(mockMvc.perform(get("/api/media/movie-4/comments"))
+            .andReturn().getResponse().getContentAsString());
+        org.junit.jupiter.api.Assertions.assertNotEquals(first, latest.get(0).get("id").asText());
+
+        JsonNode hot = objectMapper.readTree(mockMvc.perform(get("/api/media/movie-4/comments").queryParam("sort", "hot"))
+            .andReturn().getResponse().getContentAsString());
+        int topLikes = hot.get(0).get("likeCount").asInt();
+        for (JsonNode item : hot) {
+            org.junit.jupiter.api.Assertions.assertTrue(item.get("likeCount").asInt() <= topLikes);
+        }
+    }
+
+    @Test
+    void searchSuggestionsMatchTitlesAndTrackHotKeywords() throws Exception {
+        mockMvc.perform(get("/api/search/suggestions").queryParam("q", "星际"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.suggestions[0].kind").value("media"))
+            .andExpect(jsonPath("$.suggestions[0].text").value("星际漫游者"))
+            .andExpect(jsonPath("$.suggestions[0].mediaId").value("movie-1"))
+            .andExpect(jsonPath("$.hotKeywords", hasSize(greaterThan(0))));
+
+        mockMvc.perform(get("/api/search/suggestions"))
+            .andExpect(jsonPath("$.suggestions", hasSize(0)))
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("深海纪录片"))));
+
+        for (int index = 0; index < 2; index++) {
+            mockMvc.perform(get("/api/media").queryParam("keyword", "深海纪录片")).andExpect(status().isOk());
+        }
+        mockMvc.perform(get("/api/search/suggestions"))
+            .andExpect(jsonPath("$.hotKeywords[0]").value("深海纪录片"));
+    }
+
+    @Test
+    void detailExposesResumePositionAndAiFeaturesDegradeWithoutKnowledge() throws Exception {
+        String token = login("explorer@streamflex.dev", "StreamFlex123!");
+        mockMvc.perform(post("/api/users/me/history")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"mediaId\":\"movie-5\",\"progressSeconds\":125,\"durationSeconds\":600}"))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/media/movie-5").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(jsonPath("$.resumeSeconds").value(125.0));
+        mockMvc.perform(get("/api/media/movie-5"))
+            .andExpect(jsonPath("$.resumeSeconds").value(0.0));
+
+        mockMvc.perform(get("/api/media/movie-5/outline"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ready").value(false))
+            .andExpect(jsonPath("$.chapters", hasSize(0)));
+
+        mockMvc.perform(get("/api/search/semantic").queryParam("q", "太空冒险"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.available").value(false))
+            .andExpect(jsonPath("$.items", hasSize(0)));
+    }
+
+    private JsonNode comment(String token, String mediaId, String body) throws Exception {
+        return objectMapper.readTree(mockMvc.perform(post("/api/media/{mediaId}/comments", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+    }
+
+    private int commentCount(String mediaId) throws Exception {
+        return objectMapper.readTree(mockMvc.perform(get("/api/media/{mediaId}/comments", mediaId))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString()).size();
+    }
+
+    private String login(String email, String password) throws Exception {
+        String response = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(response).get("token").asText();
+    }
+}

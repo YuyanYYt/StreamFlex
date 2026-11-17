@@ -39,6 +39,12 @@ public class KnowledgeChunkEntity {
 
     private int embeddingDimensions;
 
+    @Column(length = 24, nullable = false)
+    private String chunkType;
+
+    @Column(columnDefinition = "TEXT")
+    private String keywordsJson;
+
     protected KnowledgeChunkEntity() {
     }
 
@@ -52,7 +58,9 @@ public class KnowledgeChunkEntity {
         String content,
         String embeddingJson,
         String embeddingModel,
-        int embeddingDimensions
+        int embeddingDimensions,
+        String chunkType,
+        String keywordsJson
     ) {
         this.id = id;
         this.knowledgeId = knowledgeId;
@@ -64,6 +72,34 @@ public class KnowledgeChunkEntity {
         this.embeddingJson = embeddingJson;
         this.embeddingModel = embeddingModel;
         this.embeddingDimensions = embeddingDimensions;
+        this.chunkType = chunkType;
+        this.keywordsJson = keywordsJson;
+    }
+
+    /** Copies this chunk under another knowledge document (same file, new upload). */
+    public KnowledgeChunkEntity copyFor(String newId, String newKnowledgeId) {
+        return new KnowledgeChunkEntity(
+            newId,
+            newKnowledgeId,
+            sequenceNumber,
+            startSeconds,
+            endSeconds,
+            title,
+            content,
+            embeddingJson,
+            embeddingModel,
+            embeddingDimensions,
+            chunkType,
+            keywordsJson
+        );
+    }
+
+    public String getChunkType() {
+        return chunkType;
+    }
+
+    public String getKeywordsJson() {
+        return keywordsJson;
     }
 
     public void bindToMedia(String mediaId) {

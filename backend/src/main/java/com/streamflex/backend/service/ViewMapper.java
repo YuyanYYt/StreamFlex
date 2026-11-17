@@ -56,7 +56,9 @@ public class ViewMapper {
             likeCount,
             ownedByCurrentUser,
             likedByMe,
-            DateTimeFormatter.ISO_INSTANT.format(commentItem.createdAt())
+            DateTimeFormatter.ISO_INSTANT.format(commentItem.createdAt()),
+            commentItem.parentId(),
+            commentItem.replyToNickname()
         );
     }
 

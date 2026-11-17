@@ -55,6 +55,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.DELETE, "/api/media/*/comments/*").authenticated()
                 .requestMatchers(HttpMethod.POST, "/api/media/*/comments/*/likes").authenticated()
                 .requestMatchers(HttpMethod.DELETE, "/api/media/*/comments/*/likes").authenticated()
+                .requestMatchers(HttpMethod.POST, "/api/media/*/danmaku", "/api/media/*/likes").authenticated()
+                .requestMatchers(HttpMethod.DELETE, "/api/media/*/likes").authenticated()
                 .requestMatchers("/api/payments/webhooks/**").permitAll()
                 .requestMatchers("/api/payments/**").authenticated()
                 .requestMatchers("/api/recommendations/**").authenticated()

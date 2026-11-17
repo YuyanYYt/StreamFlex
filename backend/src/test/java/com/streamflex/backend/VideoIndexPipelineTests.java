@@ -1,0 +1,379 @@
+package com.streamflex.backend;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.service.AiAgentClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Upload -> automatic chunking and vectorisation -> publish -> retrieval, with the
+ * Python agent replaced by a mock that returns a fixed understanding result.
+ */
+@SpringBootTest(properties = {
+    "spring.datasource.url=jdbc:h2:mem:streamflex-index;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+    "streamflex.ai.enabled=true",
+    "streamflex.ai.index-poll-interval-millis=200",
+    "streamflex.storage.root-path=target/test-storage"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
+class VideoIndexPipelineTests {
+
+    private static final String EMBEDDING_MODEL = "test-embedding";
+    private static final int DIMENSIONS = 64;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @MockitoBean
+    private AiAgentClient aiAgentClient;
+
+    @BeforeEach
+    void stubEmbeddings() {
+        when(aiAgentClient.vectorize(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            return new AiAgentClient.AgentVectorizeResponse(
+                texts.stream().map(VideoIndexPipelineTests::embed).toList(),
+                EMBEDDING_MODEL,
+                DIMENSIONS
+            );
+        });
+    }
+
+    @Test
+    void uploadedVideoIsChunkedVectorizedAndServedToEveryAiFeature() throws Exception {
+        String adminToken = loginAdmin();
+        stubAgentJob("agent-job-1", false);
+
+        JsonNode submitted = upload(adminToken, "polar-station.mp4", "video-bytes-one".getBytes());
+        assertEquals("QUEUED", submitted.get("status").asText());
+        String uploadUrl = submitted.get("url").asText();
+
+        // Saving is refused while the video is still being indexed.
+        mockMvc.perform(post("/api/admin/media")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload(uploadUrl)))
+            .andExpect(status().isConflict());
+
+        JsonNode ready = awaitJob(adminToken, submitted.get("jobId").asText());
+        assertEquals("READY", ready.get("status").asText(), ready.toString());
+        assertEquals(100, ready.get("progress").asInt());
+        assertFalse(ready.get("reused").asBoolean());
+        JsonNode uploadResult = ready.get("upload");
+        assertTrue(uploadResult.get("ready").asBoolean());
+        assertEquals(6, uploadResult.get("ragChunkCount").asInt());
+        assertEquals(EMBEDDING_MODEL, uploadResult.get("embeddingModel").asText());
+        assertEquals(2, uploadResult.get("segmentCount").asInt());
+        assertEquals("极地科考站的一天", uploadResult.get("suggestion").get("title").asText());
+        assertEquals("纪录片", uploadResult.get("suggestion").get("genres").get(0).asText());
+
+        String created = mockMvc.perform(post("/api/admin/media")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload(uploadUrl)))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        String mediaId = objectMapper.readTree(created).get("id").asText();
+
+        mockMvc.perform(get("/api/admin/media/{mediaId}/knowledge", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.pipelineVersion").value("mm-rag-v2"))
+            .andExpect(jsonPath("$.chunkCount").value(6))
+            .andExpect(jsonPath("$.chunkTypeCounts.segment").value(2))
+            .andExpect(jsonPath("$.chunkTypeCounts.chapter").value(2))
+            .andExpect(jsonPath("$.durationSeconds").value(120.0));
+
+        mockMvc.perform(get("/api/media/{mediaId}/outline", mediaId))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ready").value(true))
+            .andExpect(jsonPath("$.chapters", hasSize(2)))
+            .andExpect(jsonPath("$.chapters[1].title").value("极光观测"))
+            .andExpect(jsonPath("$.chapters[1].startSeconds").value(60.0))
+            .andExpect(jsonPath("$.chapters[1].summary").value("夜晚队员在站外记录极光。"))
+            .andExpect(jsonPath("$.highlights[0].title").value("极光爆发"))
+            .andExpect(jsonPath("$.suggestedQuestions", hasSize(3)));
+
+        // Content-level search finds the video by what happens in it and points at the moment.
+        mockMvc.perform(get("/api/search/semantic").queryParam("q", "队员在夜晚观测极光"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.available").value(true))
+            .andExpect(jsonPath("$.items[0].media.id").value(mediaId))
+            .andExpect(jsonPath("$.items[0].startSeconds").value(60.0))
+            .andExpect(jsonPath("$.items[0].score", greaterThan(0.2)));
+
+        when(aiAgentClient.storyChat(anyString(), anyList()))
+            .thenReturn(new AiAgentClient.AgentChatResponse("极光出现在 [01:00] 之后。", "story-model"));
+        mockMvc.perform(post("/api/story-ai/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"mediaId\":\"" + mediaId + "\",\"messages\":[{\"role\":\"user\",\"content\":\"极光是什么时候出现的？\"}]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply", containsString("[01:00]")))
+            .andExpect(jsonPath("$.citations[0].startSeconds").value(60.0))
+            .andExpect(jsonPath("$.citations[0].endSeconds").value(120.0))
+            .andExpect(jsonPath("$.suggestions", hasSize(2)));
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(aiAgentClient).storyChat(prompt.capture(), anyList());
+        assertTrue(prompt.getValue().contains("夜空出现绿色极光"), prompt.getValue());
+        assertTrue(prompt.getValue().contains("01:00-02:00"), prompt.getValue());
+
+        // The identical file is recognised by checksum: no second model run.
+        JsonNode second = upload(adminToken, "polar-station-copy.mp4", "video-bytes-one".getBytes());
+        JsonNode reused = awaitJob(adminToken, second.get("jobId").asText());
+        assertEquals("READY", reused.get("status").asText(), reused.toString());
+        assertTrue(reused.get("reused").asBoolean());
+        assertEquals(6, reused.get("upload").get("ragChunkCount").asInt());
+        verify(aiAgentClient, times(1)).submitIndexJob(any());
+
+        // Deleting the media removes its knowledge from retrieval.
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .delete("/api/admin/media/{mediaId}", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/api/search/semantic").queryParam("q", "队员在夜晚观测极光"))
+            .andExpect(jsonPath("$.items", hasSize(0)));
+    }
+
+    @Test
+    void failedIndexingRollsBackTheUploadedFile() throws Exception {
+        String adminToken = loginAdmin();
+        stubAgentJob("agent-job-2", true);
+
+        JsonNode submitted = upload(adminToken, "broken.mp4", "video-bytes-two".getBytes());
+        JsonNode failed = awaitJob(adminToken, submitted.get("jobId").asText());
+
+        assertEquals("FAILED", failed.get("status").asText(), failed.toString());
+        assertEquals("未能从视频中解码出任何画面", failed.get("error").asText());
+        assertTrue(failed.get("upload").isNull());
+        Path stored = Path.of("target/test-storage/videos", submitted.get("filename").asText());
+        assertFalse(Files.exists(stored), "failed upload must not leave a file behind");
+
+        mockMvc.perform(post("/api/admin/media")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload(submitted.get("url").asText())))
+            .andExpect(status().isConflict());
+    }
+
+    @Test
+    void existingMediaCanBeReindexedAndIdenticalVideosShareOneModelRun() throws Exception {
+        String adminToken = loginAdmin();
+        stubAgentJob("agent-job-3", false);
+
+        JsonNode first = objectMapper.readTree(mockMvc.perform(post("/api/admin/media/movie-1/knowledge/reindex")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        assertEquals("movie-1", first.get("mediaId").asText());
+        assertEquals("READY", awaitJob(adminToken, first.get("jobId").asText()).get("status").asText());
+
+        mockMvc.perform(get("/api/media/movie-1/outline"))
+            .andExpect(jsonPath("$.ready").value(true))
+            .andExpect(jsonPath("$.chapters", hasSize(2)));
+
+        // movie-2 uses the same demo file, so its knowledge is cloned instead of recomputed.
+        JsonNode second = objectMapper.readTree(mockMvc.perform(post("/api/admin/media/movie-2/knowledge/reindex")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        JsonNode reused = awaitJob(adminToken, second.get("jobId").asText());
+        assertEquals("READY", reused.get("status").asText(), reused.toString());
+        assertTrue(reused.get("reused").asBoolean());
+        verify(aiAgentClient, times(1)).submitIndexJob(any());
+
+        mockMvc.perform(get("/api/admin/media/movie-2/knowledge")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.chunkCount").value(6));
+
+        // Re-indexing again replaces the document instead of duplicating it.
+        JsonNode again = objectMapper.readTree(mockMvc.perform(post("/api/admin/media/movie-1/knowledge/reindex")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .queryParam("force", "true"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        assertEquals("READY", awaitJob(adminToken, again.get("jobId").asText()).get("status").asText());
+        verify(aiAgentClient, times(2)).submitIndexJob(any());
+        mockMvc.perform(get("/api/admin/media/movie-1/knowledge")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.chunkCount").value(6));
+    }
+
+    private void stubAgentJob(String agentJobId, boolean fail) {
+        when(aiAgentClient.submitIndexJob(any())).thenReturn(
+            new AiAgentClient.AgentIndexJobResponse(agentJobId, "QUEUED", "QUEUED", 0, "等待解析", "", null)
+        );
+        AtomicInteger polls = new AtomicInteger();
+        when(aiAgentClient.getIndexJob(agentJobId)).thenAnswer(invocation -> {
+            if (polls.incrementAndGet() == 1) {
+                return new AiAgentClient.AgentIndexJobResponse(
+                    agentJobId, "RUNNING", "VISUAL", 50, "多模态片段理解 1/2", "", null
+                );
+            }
+            if (fail) {
+                return new AiAgentClient.AgentIndexJobResponse(
+                    agentJobId, "FAILED", "FAILED", 50, "视频解析失败", "未能从视频中解码出任何画面", null
+                );
+            }
+            return new AiAgentClient.AgentIndexJobResponse(
+                agentJobId, "SUCCEEDED", "DONE", 100, "完成", "", indexResult()
+            );
+        });
+    }
+
+    private AiAgentClient.AgentIndexVideoResponse indexResult() {
+        List<AiAgentClient.AgentIndexedChunk> chunks = new ArrayList<>();
+        chunks.add(chunk("summary", "影片摘要", 0, 120, "一段记录极地科考站日常的短片。"));
+        chunks.add(chunk("plot", "完整梗概", 0, 120, "影片展示科考站从白天检修设备到夜晚观测极光的一天。"));
+        chunks.add(chunk("chapter", "白天检修", 0, 60, "白天检修：工程师在机房检查发电机和通讯设备。"));
+        chunks.add(chunk("chapter", "极光观测", 60, 120, "极光观测：夜晚队员在站外记录极光。"));
+        chunks.add(chunk("segment", "机房检修", 0, 60, "工程师打开机柜，逐一检查发电机仪表读数。"));
+        chunks.add(chunk("segment", "夜空极光", 60, 120, "夜空出现绿色极光，队员架起相机在夜晚观测极光并记录数据。"));
+        return new AiAgentClient.AgentIndexVideoResponse(
+            "极地科考站的一天",
+            "一段记录极地科考站日常的短片。",
+            "影片展示科考站从白天检修设备到夜晚观测极光的一天。",
+            List.of("纪录片"),
+            List.of("极地", "科考"),
+            List.of("工程师"),
+            List.of(),
+            List.of(
+                new AiAgentClient.AgentVideoChapter(0, 60, "白天检修", "工程师在机房检查发电机和通讯设备。"),
+                new AiAgentClient.AgentVideoChapter(60, 120, "极光观测", "夜晚队员在站外记录极光。")
+            ),
+            List.of(new AiAgentClient.AgentVideoHighlight(70, 85, "极光爆发", "全片最壮观的画面")),
+            List.of("科考站白天在做什么？", "极光是什么时候出现的？", "影片的时间线是怎样的？"),
+            chunks,
+            120,
+            2,
+            1,
+            true,
+            "audio-model",
+            "video-model",
+            "segmented-frames",
+            9,
+            EMBEDDING_MODEL,
+            DIMENSIONS,
+            false,
+            "mm-rag-v2"
+        );
+    }
+
+    private AiAgentClient.AgentIndexedChunk chunk(String type, String title, double start, double end, String content) {
+        return new AiAgentClient.AgentIndexedChunk(type, title, start, end, content, List.of(), embed(content));
+    }
+
+    /** Deterministic bag-of-characters embedding: texts sharing characters are close. */
+    private static List<Double> embed(String text) {
+        double[] vector = new double[DIMENSIONS];
+        text.codePoints().forEach(codePoint -> vector[Math.floorMod(codePoint * 31, DIMENSIONS)] += 1);
+        List<Double> values = new ArrayList<>(DIMENSIONS);
+        for (double value : vector) {
+            values.add(value);
+        }
+        return values;
+    }
+
+    private JsonNode upload(String adminToken, String filename, byte[] content) throws Exception {
+        MockMultipartFile file = new MockMultipartFile("file", filename, "video/mp4", content);
+        return objectMapper.readTree(mockMvc.perform(multipart("/api/admin/uploads/video/jobs")
+                .file(file)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+    }
+
+    private JsonNode awaitJob(String adminToken, String jobId) throws Exception {
+        JsonNode job = null;
+        for (int attempt = 0; attempt < 100; attempt++) {
+            job = objectMapper.readTree(mockMvc.perform(get("/api/admin/uploads/video/jobs/{jobId}", jobId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+            String jobStatus = job.get("status").asText();
+            if ("READY".equals(jobStatus) || "FAILED".equals(jobStatus)) {
+                return job;
+            }
+            Thread.sleep(100);
+        }
+        return job;
+    }
+
+    private String loginAdmin() throws Exception {
+        String response = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\"admin@streamflex.dev\",\"password\":\"StreamFlexAdmin123!\"}"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(response).get("token").asText();
+    }
+
+    private String mediaPayload(String videoUrl) {
+        return """
+            {
+              "type": "movie",
+              "title": "极地科考站的一天",
+              "subtitle": "RAG pipeline",
+              "genres": ["纪录片"],
+              "year": 2026,
+              "region": "CN",
+              "rating": 8.6,
+              "duration": "02:00",
+              "quality": "1080P",
+              "vipOnly": false,
+              "posterUrl": "/images/poster-cosmic.svg",
+              "videoUrl": "%s",
+              "description": "Uploaded through the automatic index pipeline.",
+              "tags": ["极地"],
+              "status": "PUBLISHED",
+              "rankScore": 90,
+              "publishedAt": "2026-03-30T12:00:00Z",
+              "releaseDate": "2026-03-30",
+              "badge": "测试",
+              "creatorName": "QA Bot",
+              "creatorFollowers": "100"
+            }
+            """.formatted(videoUrl);
+    }
+}

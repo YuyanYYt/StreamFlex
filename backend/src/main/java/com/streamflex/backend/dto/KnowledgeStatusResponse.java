@@ -1,5 +1,7 @@
 package com.streamflex.backend.dto;
 
+import java.util.Map;
+
 public record KnowledgeStatusResponse(
     String mediaId,
     String knowledgeId,
@@ -13,6 +15,12 @@ public record KnowledgeStatusResponse(
     int sampledFrames,
     boolean audioTrackPresent,
     int audioSummarySegmentCount,
-    String audioSummaryModel
+    String audioSummaryModel,
+    String pipelineVersion,
+    double durationSeconds,
+    int segmentCount,
+    boolean multimodalEmbedding,
+    Map<String, Long> chunkTypeCounts,
+    String updatedAt
 ) {
 }
