@@ -157,6 +157,17 @@ class VideoIndexPipelineTests {
         assertTrue(prompt.getValue().contains("夜空出现绿色极光"), prompt.getValue());
         assertTrue(prompt.getValue().contains("01:00-02:00"), prompt.getValue());
 
+        // Editing metadata keeps the knowledge; it does not demand a re-index.
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .put("/api/admin/media/{mediaId}", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload(uploadUrl).replace("RAG pipeline", "Edited subtitle")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.subtitle").value("Edited subtitle"));
+        mockMvc.perform(get("/api/media/{mediaId}/outline", mediaId))
+            .andExpect(jsonPath("$.ready").value(true));
+
         // The identical file is recognised by checksum: no second model run.
         JsonNode second = upload(adminToken, "polar-station-copy.mp4", "video-bytes-one".getBytes());
         JsonNode reused = awaitJob(adminToken, second.get("jobId").asText());
@@ -164,6 +175,24 @@ class VideoIndexPipelineTests {
         assertTrue(reused.get("reused").asBoolean());
         assertEquals(6, reused.get("upload").get("ragChunkCount").asInt());
         verify(aiAgentClient, times(1)).submitIndexJob(any());
+
+        // Pointing the media at another video drops knowledge that described the old one.
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .put("/api/admin/media/{mediaId}", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload("/media/streamflex-demo.mp4")))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/api/media/{mediaId}/outline", mediaId))
+            .andExpect(jsonPath("$.ready").value(false));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .put("/api/admin/media/{mediaId}", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload(second.get("url").asText())))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/api/media/{mediaId}/outline", mediaId))
+            .andExpect(jsonPath("$.ready").value(true));
 
         // Deleting the media removes its knowledge from retrieval.
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders

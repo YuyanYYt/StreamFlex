@@ -70,7 +70,11 @@ public class MediaController {
         @RequestParam(defaultValue = "24") int pageSize
     ) {
         if (page <= 1) {
-            searchService.recordSearch(keyword);
+            try {
+                searchService.recordSearch(keyword);
+            } catch (RuntimeException ignored) {
+                // Hot-keyword statistics must never fail a catalog request.
+            }
         }
         return contentService.getCatalog(type, keyword, genre, year, region, sort, page, pageSize);
     }

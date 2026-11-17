@@ -441,10 +441,18 @@ public class RagKnowledgeService {
             return List.of();
         }
 
-        AiAgentClient.AgentVectorizeResponse queryEmbedding = aiAgentClient.vectorize(List.of(normalizedQuery));
-        double[] queryVector = queryEmbedding.vectors() == null || queryEmbedding.vectors().isEmpty()
-            ? null
-            : toArray(queryEmbedding.vectors().get(0));
+        // Without the embedding service retrieval degrades to keyword matching instead of failing.
+        String queryModel = "";
+        double[] queryVector = null;
+        try {
+            AiAgentClient.AgentVectorizeResponse queryEmbedding = aiAgentClient.vectorize(List.of(normalizedQuery));
+            if (queryEmbedding.vectors() != null && !queryEmbedding.vectors().isEmpty()) {
+                queryVector = toArray(queryEmbedding.vectors().get(0));
+                queryModel = queryEmbedding.model() == null ? "" : queryEmbedding.model();
+            }
+        } catch (AiAgentClient.AgentUnavailableException exception) {
+            queryVector = null;
+        }
 
         Set<String> queryTerms = LexicalScorer.terms(normalizedQuery);
         Map<String, Double> termWeights = LexicalScorer.inverseDocumentFrequency(
@@ -458,7 +466,7 @@ public class RagKnowledgeService {
             boolean comparable = queryVector != null
                 && chunk.vector() != null
                 && chunk.vector().length == queryVector.length
-                && chunk.embeddingModel().equals(queryEmbedding.model());
+                && chunk.embeddingModel().equals(queryModel);
             double vectorScore = comparable ? Math.max(0, cosine(queryVector, chunk.vector())) : 0;
             double lexicalScore = Math.min(1.0, LexicalScorer.score(queryTerms, termWeights, candidate.terms())
                 + LexicalScorer.keywordBonus(normalizedQuery, chunk.keywords()));
@@ -487,7 +495,10 @@ public class RagKnowledgeService {
                 );
             })
             .toList();
-        redisSupportService.set(resultCacheKey, writeJson(result), Duration.ofMinutes(5));
+        if (queryVector != null) {
+            // A degraded keyword-only answer is not worth serving from cache for minutes.
+            redisSupportService.set(resultCacheKey, writeJson(result), Duration.ofMinutes(5));
+        }
         return result;
     }
 
@@ -580,7 +591,7 @@ public class RagKnowledgeService {
             .filter(this::isTimedEvidence)
             .mapToDouble(RagEvidence::score)
             .max()
-            .orElse(0) * 0.75;
+            .orElse(0) * 0.8;
         for (int index = 0; index < evidence.size(); index++) {
             RagEvidence item = evidence.get(index);
             boolean timed = isTimedEvidence(item);
@@ -595,8 +606,9 @@ public class RagKnowledgeService {
             }
             context.append("，相关度=").append(String.format("%.3f", item.score())).append("] ")
                 .append(item.content()).append("\n");
+            // A chapter and the segment inside it start within moments of each other: cite once.
             if (timed && item.score() >= citationFloor && citations.size() < 3 && citations.stream().noneMatch(existing ->
-                existing.startSeconds() == item.startSeconds() && existing.endSeconds() == item.endSeconds())) {
+                Math.abs(existing.startSeconds() - item.startSeconds()) < 3)) {
                 citations.add(new AiCitation(
                     item.startSeconds(),
                     item.endSeconds(),
@@ -605,7 +617,6 @@ public class RagKnowledgeService {
                 ));
             }
         }
-        citations.sort(Comparator.comparingDouble(AiCitation::startSeconds));
         return new StoryEvidence(context.toString(), citations, suggestedQuestions);
     }
 

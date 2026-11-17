@@ -19,6 +19,7 @@ import com.streamflex.backend.dto.MediaAnalysisResponse;
 import com.streamflex.backend.dto.KnowledgeStatusResponse;
 import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.AdminService;
+import com.streamflex.backend.service.ContentService;
 import com.streamflex.backend.service.FileStorageService;
 import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
@@ -52,6 +53,7 @@ public class AdminController {
     private final ValidatedVideoUploadService validatedVideoUploadService;
     private final RagKnowledgeService ragKnowledgeService;
     private final VideoIndexService videoIndexService;
+    private final ContentService contentService;
 
     public AdminController(
         AdminService adminService,
@@ -61,9 +63,11 @@ public class AdminController {
         VideoAnalysisService videoAnalysisService,
         ValidatedVideoUploadService validatedVideoUploadService,
         RagKnowledgeService ragKnowledgeService,
-        VideoIndexService videoIndexService
+        VideoIndexService videoIndexService,
+        ContentService contentService
     ) {
         this.videoIndexService = videoIndexService;
+        this.contentService = contentService;
         this.adminService = adminService;
         this.userService = userService;
         this.fileStorageService = fileStorageService;
@@ -161,9 +165,23 @@ public class AdminController {
         Authentication authentication
     ) {
         requireAdmin(authentication);
-        requireIndexedUpload(request.videoUrl());
+        boolean videoChanged = contentService.findMedia(mediaId)
+            .map(existing -> !existing.videoUrl().equals(request.videoUrl()))
+            .orElse(true);
+        // Editing metadata never needs a re-index; only a newly attached upload must be indexed first.
+        if (videoChanged) {
+            requireIndexedUpload(request.videoUrl());
+        }
         AdminMediaView media = adminService.updateMedia(mediaId, request);
-        bindUploadedKnowledge(request.videoUrl(), media);
+        boolean indexedUpload = request.videoUrl() != null
+            && request.videoUrl().startsWith("/uploads/videos/")
+            && ragKnowledgeService.hasKnowledge(request.videoUrl());
+        if (indexedUpload) {
+            bindUploadedKnowledge(request.videoUrl(), media);
+        } else if (videoChanged) {
+            // Knowledge describing the replaced video would answer about the wrong content.
+            ragKnowledgeService.deleteByMediaId(mediaId);
+        }
         realtimeEventService.publishMediaChanged("updated", media.id());
         return media;
     }
