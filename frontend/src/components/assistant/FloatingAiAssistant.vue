@@ -42,7 +42,11 @@
                 </div>
                 <div class="floating-ai__message-bubble">
                   <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
-                  <p>{{ message.content }}</p>
+                  <AssistantMarkdown
+                    v-if="message.role === 'assistant' && !message.localOnly"
+                    :content="message.content"
+                  />
+                  <p v-else>{{ message.content }}</p>
                   <div
                     v-if="message.citations?.length"
                     class="floating-ai__prompts floating-ai__citations"
@@ -161,6 +165,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { chatWithAssistant, chatWithStoryAi } from '@/api/assistant'
+import AssistantMarkdown from '@/components/assistant/AssistantMarkdown.vue'
 import { useWatchStore } from '@/stores/watch'
 import { buildPayloadMessages } from '@/utils/chat'
 import { formatTimestamp } from '@/utils/formatters'
