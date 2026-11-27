@@ -150,12 +150,12 @@ public class AdminController {
 
     @PostMapping("/media")
     public AdminMediaView createMedia(@Valid @RequestBody AdminMediaUpsertRequest request, Authentication authentication) {
-        requireAdmin(authentication);
-        requireIndexedUpload(request.videoUrl());
-        AdminMediaView media = adminService.createMedia(request);
-        bindUploadedKnowledge(request.videoUrl(), media);
-        realtimeEventService.publishMediaChanged("created", media.id());
-        return media;
+        synchronized (contentService) {
+            requireAdmin(authentication);
+            AdminMediaView media = adminService.createMedia(request);
+            realtimeEventService.publishMediaChanged("created", media.id());
+            return media;
+        }
     }
 
     @PutMapping("/media/{mediaId}")
@@ -166,23 +166,7 @@ public class AdminController {
     ) {
         synchronized (contentService) {
             requireAdmin(authentication);
-            boolean videoChanged = contentService.findMedia(mediaId)
-                .map(existing -> !existing.videoUrl().equals(request.videoUrl()))
-                .orElse(true);
-            // Editing metadata never needs a re-index; only a newly attached upload must be indexed first.
-            if (videoChanged) {
-                requireIndexedUpload(request.videoUrl());
-            }
             AdminMediaView media = adminService.updateMedia(mediaId, request);
-            boolean indexedUpload = request.videoUrl() != null
-                && request.videoUrl().startsWith("/uploads/videos/")
-                && ragKnowledgeService.hasKnowledge(request.videoUrl());
-            if (indexedUpload) {
-                bindUploadedKnowledge(request.videoUrl(), media);
-            } else if (videoChanged) {
-                // Knowledge describing the replaced video would answer about the wrong content.
-                ragKnowledgeService.deleteByMediaId(mediaId);
-            }
             realtimeEventService.publishMediaChanged("updated", media.id());
             return media;
         }
@@ -193,7 +177,6 @@ public class AdminController {
         synchronized (contentService) {
             requireAdmin(authentication);
             adminService.deleteMedia(mediaId);
-            ragKnowledgeService.deleteByMediaId(mediaId);
             realtimeEventService.publishMediaChanged("deleted", mediaId);
             return new ActionResponse("内容已删除");
         }
@@ -303,19 +286,4 @@ public class AdminController {
         userService.requireAdmin(authenticatedUser.userId());
     }
 
-    /** Checked before saving, so a video that is still being indexed never creates a half-published item. */
-    private void requireIndexedUpload(String videoUrl) {
-        if (videoUrl != null && videoUrl.startsWith("/uploads/videos/") && !ragKnowledgeService.hasKnowledge(videoUrl)) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                org.springframework.http.HttpStatus.CONFLICT,
-                "视频尚未完成解析和 RAG 入库，不能保存或发布"
-            );
-        }
-    }
-
-    private void bindUploadedKnowledge(String videoUrl, AdminMediaView media) {
-        if (videoUrl != null && videoUrl.startsWith("/uploads/videos/")) {
-            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
-        }
-    }
 }

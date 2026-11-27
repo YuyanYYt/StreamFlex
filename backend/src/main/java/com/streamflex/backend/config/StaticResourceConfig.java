@@ -20,7 +20,8 @@ public class StaticResourceConfig implements WebMvcConfigurer {
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         Path rootPath = Paths.get(storageProperties.rootPath()).toAbsolutePath().normalize();
-        String resourceLocation = rootPath.toUri().toString();
-        registry.addResourceHandler("/uploads/**").addResourceLocations(resourceLocation);
+        String resourceLocation = rootPath.resolve("posters").toUri().toString();
+        registry.addResourceHandler("/uploads/posters/**")
+            .addResourceLocations(resourceLocation.endsWith("/") ? resourceLocation : resourceLocation + "/");
     }
 }

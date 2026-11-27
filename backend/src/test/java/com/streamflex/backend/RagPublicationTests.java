@@ -1,0 +1,302 @@
+package com.streamflex.backend;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.model.KnowledgeChunkEntity;
+import com.streamflex.backend.model.KnowledgeDocumentEntity;
+import com.streamflex.backend.repository.KnowledgeChunkRepository;
+import com.streamflex.backend.repository.KnowledgeDocumentRepository;
+import com.streamflex.backend.service.AiAgentClient;
+import com.streamflex.backend.service.RagKnowledgeService;
+import com.streamflex.backend.service.RedisSupportService;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = {
+    "spring.datasource.url=jdbc:h2:mem:streamflex-rag-publication;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+    "streamflex.ai.enabled=true"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
+class RagPublicationTests {
+
+    private static final String QUERY = "共享内容";
+    private static final String PUBLIC_EVIDENCE = "PUBLIC-FIXTURE-EVIDENCE";
+    private static final String TARGET_EVIDENCE = "TARGET-FIXTURE-EVIDENCE";
+    private static final String VECTOR_MODEL = "fixture-vector-model";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private KnowledgeDocumentRepository documents;
+
+    @Autowired
+    private KnowledgeChunkRepository chunks;
+
+    @Autowired
+    private RagKnowledgeService ragKnowledge;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @MockitoBean
+    private AiAgentClient agent;
+
+    @MockitoBean
+    private RedisSupportService redis;
+
+    @Test
+    void explicitTimestampUsesOnlyCoveringEvidenceFromTheCurrentVideo() throws Exception {
+        when(agent.storyChat(anyString(), anyList())).thenAnswer(call ->
+            new AiAgentClient.AgentChatResponse(call.getArgument(0), "fixture-story")
+        );
+        String token = loginAdmin();
+        String mediaId = createMedia(token, "timed-fixture", "PUBLISHED");
+        String otherMediaId = createMedia(token, "other-fixture", "PUBLISHED");
+        index(mediaId, "COVERING-FIXTURE", "[0.8,0.6]", 240, 118, 177);
+        index(otherMediaId, "OTHER-MEDIA-FIXTURE", "[1.0,0.0]", 240, 118, 177);
+        var far = new KnowledgeChunkEntity(
+            "far-window", "test-" + mediaId, 1, 180, 240, "Later shot", "LATER-FIXTURE", "[1.0,0.0]",
+            VECTOR_MODEL, 2, RagKnowledgeService.CHUNK_SEGMENT, "[]"
+        );
+        far.bindToMedia(mediaId);
+        chunks.saveAndFlush(far);
+
+        for (String question : List.of("视频2分钟讲了什么", "02:00 附近讲了什么？", "2分半那段讲了什么？")) {
+            mockMvc.perform(post("/api/story-ai/chat")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(chatBody(mediaId, question)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply", containsString("COVERING-FIXTURE")))
+                .andExpect(jsonPath("$.reply", not(containsString("LATER-FIXTURE"))))
+                .andExpect(jsonPath("$.reply", not(containsString("OTHER-MEDIA-FIXTURE"))))
+                .andExpect(jsonPath("$.citations.length()").value(1))
+                .andExpect(jsonPath("$.citations[0].startSeconds").value(118.0));
+        }
+        mockMvc.perform(post("/api/story-ai/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(chatBody(mediaId, "视频 05:00 附近讲了什么？")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply", containsString("超出本视频时长")))
+            .andExpect(jsonPath("$.citations").isEmpty());
+        verify(agent, never()).vectorize(anyList());
+    }
+
+    @ParameterizedTest(name = "legacy Redis results present: {0}")
+    @ValueSource(booleans = {true, false})
+    void publicAiUsesCommittedPublicationAndIgnoresLegacyResults(boolean legacyResultsPresent) throws Exception {
+        when(agent.vectorize(anyList())).thenReturn(
+            new AiAgentClient.AgentVectorizeResponse(List.of(List.of(1.0, 0.0)), VECTOR_MODEL, 2)
+        );
+        when(agent.chat(anyString(), anyList())).thenAnswer(call ->
+            new AiAgentClient.AgentChatResponse(call.getArgument(0), "fixture-chat")
+        );
+        when(agent.storyChat(anyString(), anyList())).thenAnswer(call ->
+            new AiAgentClient.AgentChatResponse(call.getArgument(0), "fixture-story")
+        );
+        when(agent.recommend(any())).thenAnswer(call -> {
+            AiAgentClient.AgentRecommendationRequest request = call.getArgument(0);
+            return new AiAgentClient.AgentRecommendationResponse(
+                request.candidates().stream().map(AiAgentClient.AgentRecommendationCandidate::id).toList(),
+                request.candidates().stream().map(AiAgentClient.AgentRecommendationCandidate::description)
+                    .reduce("", (left, right) -> left + right),
+                "fixture-recommend"
+            );
+        });
+
+        String token = loginAdmin();
+        String alwaysPublic = createMedia(token, "control", "PUBLISHED");
+        String target = createMedia(token, "target", "DRAFT");
+        index(alwaysPublic, PUBLIC_EVIDENCE, "[0.8,0.6]");
+        index(target, TARGET_EVIDENCE, "[1.0,0.0]");
+
+        assertOnlyPublic(token, alwaysPublic);
+        assertEquals(alwaysPublic, ragKnowledge.retrieve(QUERY, 1).get(0).mediaId());
+
+        updateStatus(token, target, "PUBLISHED");
+        assertBothPublic(token, alwaysPublic, target);
+        var publishedRecommendation = mockMvc.perform(recommend(token))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        if (legacyResultsPresent) {
+            String publishedEvidence = objectMapper.writeValueAsString(ragKnowledge.retrieve(QUERY, 30));
+            lenient().when(redis.get(startsWith("rag:recommendation:"))).thenReturn(Optional.of(publishedRecommendation));
+            lenient().when(redis.get(startsWith("rag:result:"))).thenReturn(Optional.of(publishedEvidence));
+        }
+
+        mockMvc.perform(post("/api/story-ai/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(chatBody(target)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply", containsString(TARGET_EVIDENCE)))
+            .andExpect(jsonPath("$.reply", not(containsString(PUBLIC_EVIDENCE))))
+            .andExpect(jsonPath("$.citations[0].startSeconds").value(12.0));
+
+        updateStatus(token, target, "HIDDEN");
+        assertOnlyPublic(token, alwaysPublic);
+        assertTrue(documents.findByMediaId(target).isPresent());
+        assertTargetUnavailable(target);
+
+        updateStatus(token, target, "PUBLISHED");
+        assertBothPublic(token, alwaysPublic, target);
+
+        // Model a committed change from a second writer without refreshing this process's catalog cache.
+        assertEquals(1, jdbc.update("update media_items set status = ? where id = ?", "HIDDEN", target));
+        assertOnlyPublic(token, alwaysPublic);
+        assertTargetUnavailable(target);
+
+        mockMvc.perform(delete("/api/admin/media/{id}", target).header(HttpHeaders.AUTHORIZATION, token))
+            .andExpect(status().isOk());
+        assertTrue(documents.findByMediaId(target).isEmpty());
+        assertOnlyPublic(token, alwaysPublic);
+        verify(redis, never()).get(startsWith("rag:"));
+    }
+
+    private void assertOnlyPublic(String token, String alwaysPublic) throws Exception {
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(null)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply", containsString(PUBLIC_EVIDENCE)))
+            .andExpect(jsonPath("$.reply", not(containsString(TARGET_EVIDENCE))))
+            .andExpect(jsonPath("$.recommendations[*].id", containsInAnyOrder(alwaysPublic)));
+        mockMvc.perform(get("/api/search/semantic").queryParam("q", QUERY))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[*].media.id", containsInAnyOrder(alwaysPublic)));
+        mockMvc.perform(recommend(token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[*].id", containsInAnyOrder(alwaysPublic)))
+            .andExpect(jsonPath("$.reason", containsString(PUBLIC_EVIDENCE)))
+            .andExpect(jsonPath("$.reason", not(containsString(TARGET_EVIDENCE))));
+    }
+
+    private void assertBothPublic(String token, String alwaysPublic, String target) throws Exception {
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(null)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply", containsString(TARGET_EVIDENCE)))
+            .andExpect(jsonPath("$.recommendations[*].id", containsInAnyOrder(alwaysPublic, target)));
+        mockMvc.perform(get("/api/search/semantic").queryParam("q", QUERY))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[*].media.id", containsInAnyOrder(alwaysPublic, target)));
+        mockMvc.perform(recommend(token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[*].id", containsInAnyOrder(alwaysPublic, target)));
+    }
+
+    private void assertTargetUnavailable(String target) throws Exception {
+        mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(target)))
+            .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(target)))
+            .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/media/{id}/outline", target)).andExpect(status().isNotFound());
+    }
+
+    private MockHttpServletRequestBuilder recommend(String token) {
+        return post("/api/recommendations").header(HttpHeaders.AUTHORIZATION, token)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"query\":\"" + QUERY + "\",\"limit\":5}");
+    }
+
+    private String chatBody(String mediaId) {
+        return chatBody(mediaId, QUERY);
+    }
+
+    private String chatBody(String mediaId, String query) {
+        String messages = "\"messages\":[{\"role\":\"user\",\"content\":\"" + query + "\"}]";
+        return mediaId == null ? "{" + messages + "}" : "{\"mediaId\":\"" + mediaId + "\"," + messages + "}";
+    }
+
+    private String loginAdmin() throws Exception {
+        String response = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\"admin@streamflex.dev\",\"password\":\"StreamFlexAdmin123!\"}"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        return "Bearer " + objectMapper.readTree(response).get("token").asText();
+    }
+
+    private String createMedia(String token, String title, String publication) throws Exception {
+        JsonNode media = objectMapper.readTree(mockMvc.perform(post("/api/admin/media")
+                .header(HttpHeaders.AUTHORIZATION, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload(title, publication)))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        return media.get("id").asText();
+    }
+
+    private void updateStatus(String token, String mediaId, String publication) throws Exception {
+        mockMvc.perform(put("/api/admin/media/{id}", mediaId)
+                .header(HttpHeaders.AUTHORIZATION, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mediaPayload("target", publication)))
+            .andExpect(status().isOk());
+    }
+
+    private String mediaPayload(String title, String publication) {
+        return """
+            {"type":"movie","title":"%s","subtitle":"","genres":["纪录片"],
+             "year":2026,"region":"CN","rating":8.0,"duration":"01:00","quality":"1080P","vipOnly":false,
+             "posterUrl":"/images/poster-cosmic.svg","videoUrl":"https://example.test/%s.mp4",
+             "description":"Synthetic media","tags":["资料"],"status":"%s","rankScore":8,
+             "publishedAt":"2026-11-01","releaseDate":"2026-11-01"}
+            """.formatted(title, title, publication);
+    }
+
+    private void index(String mediaId, String evidence, String vector) {
+        index(mediaId, evidence, vector, 60, 12, 24);
+    }
+
+    private void index(String mediaId, String evidence, String vector, double duration, double start, double end) {
+        String knowledgeId = "test-" + mediaId;
+        var document = new KnowledgeDocumentEntity(
+            knowledgeId, "media:" + mediaId, mediaId, "test.mp4", "Fixture", evidence, evidence,
+            "{}", "fixture", VECTOR_MODEL, 2, duration, RagKnowledgeService.PIPELINE_VERSION
+        );
+        document.bindToMedia(mediaId, "Fixture");
+        documents.saveAndFlush(document);
+        var chunk = new KnowledgeChunkEntity(
+            "chunk-" + mediaId, knowledgeId, 0, start, end, "Fixture segment", evidence, vector,
+            VECTOR_MODEL, 2, RagKnowledgeService.CHUNK_SEGMENT, "[]"
+        );
+        chunk.bindToMedia(mediaId);
+        chunks.saveAndFlush(chunk);
+    }
+}

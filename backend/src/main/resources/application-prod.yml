@@ -18,6 +18,8 @@ streamflex:
     admin-password: ${ADMIN_BOOTSTRAP_PASSWORD}
   security:
     secret: ${JWT_SECRET}
+  playback:
+    secure-cookie: true
   payment:
     mock-enabled: false
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET}

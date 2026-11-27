@@ -136,7 +136,12 @@ public class SearchService {
         evidence.forEach(item -> byMedia.computeIfAbsent(item.mediaId(), ignored -> new ArrayList<>()).add(item));
 
         List<SemanticSearchResponse.Item> items = new ArrayList<>();
-        byMedia.forEach((mediaId, hits) -> contentService.findPublicMedia(mediaId).ifPresent(media -> {
+        Map<String, MediaItem> published = contentService.findPublishedMedia(byMedia.keySet());
+        byMedia.forEach((mediaId, hits) -> {
+            MediaItem media = published.get(mediaId);
+            if (media == null) {
+                return;
+            }
             RagKnowledgeService.RagEvidence best = hits.get(0);
             // Prefer a hit that points at a concrete moment over a whole-video summary.
             RagKnowledgeService.RagEvidence moment = hits.stream()
@@ -147,14 +152,14 @@ public class SearchService {
                 .orElse(null);
             RagKnowledgeService.RagEvidence shown = moment == null ? best : moment;
             items.add(new SemanticSearchResponse.Item(
-                viewMapper.toMediaSummary(media, contentService.resolveViewCount(mediaId)),
+                viewMapper.toMediaSummary(media, contentService.resolveViewCount(media)),
                 best.score(),
                 moment == null ? 0 : moment.startSeconds(),
                 moment == null ? 0 : moment.endSeconds(),
                 moment == null || !StringUtils.hasText(moment.title()) ? "" : moment.title(),
                 snippet(shown.content())
             ));
-        }));
+        });
         items.sort(Comparator.comparingDouble(SemanticSearchResponse.Item::score).reversed());
         return new SemanticSearchResponse(
             query,

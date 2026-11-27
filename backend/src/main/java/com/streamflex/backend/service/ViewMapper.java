@@ -32,7 +32,6 @@ public class ViewMapper {
             mediaItem.quality(),
             mediaItem.vipOnly(),
             mediaItem.posterUrl(),
-            mediaItem.videoUrl(),
             mediaItem.description(),
             mediaItem.tags(),
             mediaItem.rankScore(),

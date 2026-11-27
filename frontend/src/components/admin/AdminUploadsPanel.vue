@@ -202,7 +202,13 @@
                 <h3>视频上传</h3>
                 <p>支持 MP4 / WEBM，上传后自动解析入库，并按 AI 理解填写资料。</p>
               </div>
-              <video v-if="form.videoUrl" class="admin-upload-card__video" controls :src="form.videoUrl"></video>
+              <video v-if="previewUrl" :key="previewUrl" class="admin-upload-card__video" controls
+                preload="metadata" :src="previewUrl" @error="reportPreviewError"></video>
+              <p v-else-if="previewLoading" class="admin-upload-note" role="status">正在准备视频预览…</p>
+              <div v-else-if="previewError" class="admin-upload-note" role="status">
+                {{ previewError }}
+                <button class="ghost-button" type="button" @click="retryPreview">重试预览</button>
+              </div>
               <input ref="videoInput" class="admin-hidden-input" type="file" accept="video/mp4,video/webm" @change="uploadVideo">
               <div class="admin-upload-card__actions">
                 <button class="ghost-button" type="button" @click="videoInput?.click()">选择视频</button>
@@ -262,7 +268,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import http from '@/api/http'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { usePlaybackAccess } from '@/composables/usePlaybackAccess'
 import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 import { useToastStore } from '@/stores/toast'
@@ -284,6 +292,17 @@ const draftItems = ref([])
 const posterUploadInfo = ref(null)
 const videoUploadInfo = ref(null)
 const form = reactive(createEmptyForm())
+const {
+  url: previewUrl,
+  error: previewError,
+  loading: previewLoading,
+  retry: retryPreview,
+  reportError: reportPreviewError
+} = usePlaybackAccess(
+  () => form.videoUrl.trim(),
+  (videoUrl, signal) => http.post('/admin/uploads/video/preview', { videoUrl }, { signal }),
+  300
+)
 const savingStatus = ref('')
 const videoPending = ref(false)
 const posterPending = ref(false)

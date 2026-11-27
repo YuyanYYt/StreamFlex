@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -30,11 +31,21 @@ public class AdminService {
     private final ContentService contentService;
     private final UserService userService;
     private final MediaAnalyticsService mediaAnalyticsService;
+    private final RagKnowledgeService ragKnowledgeService;
+    private final PlaybackService playbackService;
 
-    public AdminService(ContentService contentService, UserService userService, MediaAnalyticsService mediaAnalyticsService) {
+    public AdminService(
+        ContentService contentService,
+        UserService userService,
+        MediaAnalyticsService mediaAnalyticsService,
+        RagKnowledgeService ragKnowledgeService,
+        PlaybackService playbackService
+    ) {
         this.contentService = contentService;
         this.userService = userService;
         this.mediaAnalyticsService = mediaAnalyticsService;
+        this.ragKnowledgeService = ragKnowledgeService;
+        this.playbackService = playbackService;
     }
 
     public AdminDashboardResponse getDashboard() {
@@ -131,17 +142,51 @@ public class AdminService {
         );
     }
 
+    @Transactional
     public AdminMediaView createMedia(AdminMediaUpsertRequest request) {
-        return toAdminMediaView(contentService.createMedia(request));
+        String videoUrl = request.videoUrl().trim();
+        requireIndexedUpload(videoUrl);
+        MediaItem media = contentService.createMedia(request);
+        playbackService.validatePublication(media);
+        if (isUploadedVideo(videoUrl)) {
+            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
+        }
+        return toAdminMediaView(media);
     }
 
+    @Transactional
     public AdminMediaView updateMedia(String mediaId, AdminMediaUpsertRequest request) {
-        return toAdminMediaView(contentService.updateMedia(mediaId, request));
+        String videoUrl = request.videoUrl().trim();
+        boolean videoChanged = !contentService.requireMedia(mediaId).videoUrl().equals(videoUrl);
+        // Metadata edits can keep existing knowledge. A newly attached upload must be indexed.
+        if (videoChanged) {
+            requireIndexedUpload(videoUrl);
+        }
+        MediaItem media = contentService.updateMedia(mediaId, request);
+        playbackService.validatePublication(media);
+        if (isUploadedVideo(videoUrl) && ragKnowledgeService.hasKnowledge(videoUrl)) {
+            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
+        } else if (videoChanged) {
+            ragKnowledgeService.deleteByMediaId(mediaId);
+        }
+        return toAdminMediaView(media);
     }
 
+    @Transactional
     public void deleteMedia(String mediaId) {
         userService.purgeMediaReferences(mediaId);
         contentService.deleteMedia(mediaId);
+        ragKnowledgeService.deleteByMediaId(mediaId);
+    }
+
+    private void requireIndexedUpload(String videoUrl) {
+        if (isUploadedVideo(videoUrl) && !ragKnowledgeService.hasKnowledge(videoUrl)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "视频尚未完成解析和 RAG 入库，不能保存或发布");
+        }
+    }
+
+    private boolean isUploadedVideo(String videoUrl) {
+        return videoUrl.startsWith(MediaSourceResolver.UPLOADED_VIDEO_PREFIX);
     }
 
     public AdminUserPageResponse listUsers(String keyword, Boolean vip, Boolean admin, Boolean disabled, int page, int pageSize) {
@@ -229,7 +274,7 @@ public class AdminService {
             mediaItem.description(),
             mediaItem.tags(),
             mediaItem.rankScore(),
-            contentService.resolveViewCount(mediaItem.id()),
+            contentService.resolveViewCount(mediaItem),
             mediaItem.badge(),
             mediaItem.publishedAt(),
             mediaItem.releaseDate(),

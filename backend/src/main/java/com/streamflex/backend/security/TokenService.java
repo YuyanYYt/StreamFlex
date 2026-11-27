@@ -67,6 +67,37 @@ public class TokenService {
         }
     }
 
+    public String generatePlaybackToken(String userId, String streamPath, String source, Instant expiresAt) {
+        return Jwts.builder()
+            .subject(userId)
+            .issuer(issuer)
+            .audience().add(audience + ":playback").and()
+            .expiration(Date.from(expiresAt))
+            .claim("stream", streamPath)
+            .claim("source", source)
+            .signWith(signingKey, Jwts.SIG.HS256)
+            .compact();
+    }
+
+    public Optional<PlaybackToken> parsePlaybackToken(String token, String streamPath) {
+        try {
+            Claims claims = Jwts.parser()
+                .verifyWith(signingKey)
+                .requireIssuer(issuer)
+                .requireAudience(audience + ":playback")
+                .require("stream", streamPath)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+            return Optional.of(new PlaybackToken(claims.getSubject(), claims.get("source", String.class)));
+        } catch (JwtException | IllegalArgumentException exception) {
+            return Optional.empty();
+        }
+    }
+
     public record TokenPayload(String userId) {
+    }
+
+    public record PlaybackToken(String userId, String source) {
     }
 }

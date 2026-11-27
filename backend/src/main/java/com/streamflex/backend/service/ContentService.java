@@ -24,6 +24,7 @@ import com.streamflex.backend.repository.CommentRecordRepository;
 import com.streamflex.backend.repository.MediaRecordRepository;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +37,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -185,7 +188,7 @@ public class ContentService {
     public MediaDetailResponse getMediaDetail(String mediaId, UserAccount userAccount) {
         MediaItem mediaItem = requirePublicMedia(mediaId);
         boolean favorited = userAccount != null && userAccount.hasFavorite(mediaId);
-        boolean locked = mediaItem.vipOnly() && (userAccount == null || !userAccount.isVipActive());
+        boolean locked = requiresVip(mediaItem) && (userAccount == null || !userAccount.isVipActive());
         List<MediaItem> recommendationCandidates = streamPublicMedia()
             .filter(item -> !item.id().equals(mediaId))
             .toList();
@@ -206,7 +209,8 @@ public class ContentService {
             recommendations,
             engagementService.countLikes(mediaId),
             engagementService.isLikedBy(mediaId, userAccount),
-            resolveResumeSeconds(mediaId, userAccount)
+            resolveResumeSeconds(mediaId, userAccount),
+            mediaItem.updatedAt()
         );
     }
 
@@ -462,7 +466,7 @@ public class ContentService {
             now
         );
         mediaRecordRepository.saveAndFlush(MediaRecordEntity.from(mediaItem));
-        mediaById.put(mediaItem.id(), mediaItem);
+        afterCommit(() -> mediaById.put(mediaItem.id(), mediaItem));
         return mediaItem;
     }
 
@@ -498,31 +502,58 @@ public class ContentService {
             Instant.now().toString()
         );
         mediaRecordRepository.saveAndFlush(MediaRecordEntity.from(updated));
-        mediaById.put(mediaId, updated);
+        afterCommit(() -> mediaById.put(mediaId, updated));
         return updated;
     }
 
     public void deleteMedia(String mediaId) {
         requireMedia(mediaId);
-        mediaById.remove(mediaId);
+        List<CommentItem> mediaComments = List.copyOf(commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()));
         mediaRecordRepository.deleteById(mediaId);
-        mediaAnalyticsService.purgeMedia(mediaId);
         engagementService.purgeMedia(mediaId);
-        commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()).forEach(comment -> {
-            commentsById.remove(comment.id());
-            likedUserIdsByComment.remove(comment.id());
+        mediaComments.forEach(comment -> {
             commentLikeRepository.deleteByCommentId(comment.id());
             commentRecordRepository.deleteById(comment.id());
         });
-        commentsByMedia.remove(mediaId);
+        afterCommit(() -> {
+            mediaById.remove(mediaId);
+            mediaAnalyticsService.purgeMedia(mediaId);
+            mediaComments.forEach(comment -> {
+                commentsById.remove(comment.id());
+                likedUserIdsByComment.remove(comment.id());
+            });
+            commentsByMedia.remove(mediaId);
+        });
+    }
+
+    private void afterCommit(Runnable updateCache) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    updateCache.run();
+                }
+            });
+        } else {
+            updateCache.run();
+        }
     }
 
     public List<MediaSummaryView> getMediaSummaries(Iterable<String> mediaIds) {
-        List<MediaSummaryView> items = new ArrayList<>();
-        for (String mediaId : mediaIds) {
-            findPublicMedia(mediaId).ifPresent(mediaItem -> items.add(toMediaSummary(mediaItem)));
+        List<String> ids = new ArrayList<>();
+        mediaIds.forEach(ids::add);
+        Map<String, MediaItem> published = findPublishedMedia(ids);
+        return ids.stream().filter(published::containsKey).map(published::get).map(this::toMediaSummary).toList();
+    }
+
+    public Map<String, MediaItem> findPublishedMedia(Collection<String> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
         }
-        return items;
+        Map<String, MediaItem> published = new LinkedHashMap<>();
+        mediaRecordRepository.findAllByIdInAndStatus(ids, MediaStatus.PUBLISHED)
+            .forEach(item -> published.put(item.getId(), item.toModel()));
+        return published;
     }
 
     public Optional<MediaItem> findMedia(String mediaId) {
@@ -542,11 +573,16 @@ public class ContentService {
     }
 
     public MediaItem requirePublicMedia(String mediaId) {
-        MediaItem mediaItem = requireMedia(mediaId);
-        if (!mediaItem.status().isPubliclyVisible()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在");
-        }
-        return mediaItem;
+        return mediaRecordRepository.findByIdAndStatus(mediaId, MediaStatus.PUBLISHED)
+            .map(MediaRecordEntity::toModel)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在"));
+    }
+
+    boolean requiresVip(MediaItem media) {
+        return media.vipOnly() || (media.videoUrl().startsWith(MediaSourceResolver.UPLOADED_VIDEO_PREFIX)
+            && mediaRecordRepository.existsByVideoUrlAndIdNotAndVipOnlyAndStatus(
+                media.videoUrl(), media.id(), true, MediaStatus.PUBLISHED
+            ));
     }
 
     public int countCommentsByUser(String userId) {
@@ -732,7 +768,7 @@ public class ContentService {
         );
     }
 
-    private long resolveViewCount(MediaItem mediaItem) {
+    long resolveViewCount(MediaItem mediaItem) {
         return mediaItem.viewCount() + mediaAnalyticsService.getAdditionalViews(mediaItem.id());
     }
 

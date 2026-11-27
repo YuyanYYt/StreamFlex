@@ -80,7 +80,7 @@ public class FileStorageService {
         }
     }
 
-    /** Deletes a stored video addressed by its public {@code /uploads/videos/...} URL. */
+    /** Deletes a stored video addressed by its legacy {@code /uploads/videos/...} reference. */
     public void deleteStoredVideo(String uploadUrl) {
         String prefix = "/uploads/videos/";
         if (uploadUrl == null || !uploadUrl.startsWith(prefix)) {

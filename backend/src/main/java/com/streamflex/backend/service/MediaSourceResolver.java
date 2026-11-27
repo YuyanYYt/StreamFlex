@@ -11,6 +11,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class MediaSourceResolver {
 
+    static final String UPLOADED_VIDEO_PREFIX = "/uploads/videos/";
+
     private final StorageProperties storageProperties;
 
     public MediaSourceResolver(StorageProperties storageProperties) {
@@ -27,9 +29,9 @@ public class MediaSourceResolver {
 
         Path videoRoot;
         String relative;
-        if (videoUrl.startsWith("/uploads/videos/")) {
+        if (videoUrl.startsWith(UPLOADED_VIDEO_PREFIX)) {
             videoRoot = Paths.get(storageProperties.rootPath()).toAbsolutePath().normalize().resolve("videos");
-            relative = videoUrl.substring("/uploads/videos/".length());
+            relative = videoUrl.substring(UPLOADED_VIDEO_PREFIX.length());
         } else if (videoUrl.startsWith("/media/")) {
             Path backendRelative = Paths.get("src/main/resources/static/media").toAbsolutePath().normalize();
             Path rootRelative = Paths.get("backend/src/main/resources/static/media").toAbsolutePath().normalize();

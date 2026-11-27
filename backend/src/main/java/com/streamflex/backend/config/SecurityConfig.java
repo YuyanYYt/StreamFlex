@@ -47,7 +47,8 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/ws/**").permitAll()
                 .requestMatchers("/actuator/health/**").permitAll()
-                .requestMatchers("/images/**", "/media/**", "/uploads/**", "/error").permitAll()
+                .requestMatchers("/images/**", "/media/streamflex-demo.mp4", "/uploads/posters/**", "/error").permitAll()
+                .requestMatchers("/media/**", "/uploads/**").denyAll()
                 .requestMatchers(HttpMethod.GET, "/api/home", "/api/media/**", "/api/rankings", "/api/vip", "/api/sections/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register", "/api/media/*/views", "/api/media/*/completions").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
@@ -77,7 +78,7 @@ public class SecurityConfig {
             .map(String::trim)
             .filter(origin -> !origin.isBlank())
             .toList());
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+        configuration.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("*"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);

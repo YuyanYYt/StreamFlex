@@ -5,6 +5,7 @@
       <VideoPlayerPanel
         :detail="watchStore.detail"
         :is-authenticated="authStore.isAuthenticated"
+        :viewer-id="authStore.user?.id || ''"
         :toggling-like="watchStore.togglingLike"
         :start-seconds="startSeconds"
         :seek-request="watchStore.seekRequest"
@@ -115,6 +116,9 @@ const refreshDetail = debounceRefresh((mediaId) => {
   if (mediaId) {
     watchStore.fetchDetail(mediaId).catch(() => {})
   }
+})
+watch([() => authStore.user?.id, () => authStore.isVip], () => {
+  refreshDetail(route.params.id)
 })
 const refreshComments = debounceRefresh((mediaId) => {
   if (mediaId) {

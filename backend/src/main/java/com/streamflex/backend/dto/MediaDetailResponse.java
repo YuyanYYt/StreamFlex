@@ -12,6 +12,7 @@ public record MediaDetailResponse(
     List<MediaSummaryView> recommendations,
     long likeCount,
     boolean liked,
-    double resumeSeconds
+    double resumeSeconds,
+    String playbackRevision
 ) {
 }

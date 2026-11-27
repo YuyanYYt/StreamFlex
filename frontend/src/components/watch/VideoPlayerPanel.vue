@@ -4,19 +4,26 @@
       <template v-if="!detail.locked">
         <div ref="stageRef" class="watch-player__stage">
           <video
+            v-if="playbackUrl"
+            :key="playbackUrl"
             ref="videoRef"
             controls
             playsinline
             preload="metadata"
             :poster="detail.media.posterUrl"
-            :src="detail.media.videoUrl"
+            :src="playbackUrl"
             @play="handlePlay"
             @loadedmetadata="handleLoadedMetadata"
             @timeupdate="handleTimeUpdate"
             @seeking="handleSeeking"
             @pause="handlePause"
             @ended="handleEnded"
+            @error="reportPlaybackError"
           />
+          <div v-else class="watch-player__status" role="status">
+            <p>{{ playbackError || '正在取得播放权限…' }}</p>
+            <button v-if="playbackError" class="ghost-button" type="button" @click="retryPlayback">重试</button>
+          </div>
         </div>
       </template>
 
@@ -84,7 +91,9 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import http from '@/api/http'
+import { usePlaybackAccess } from '@/composables/usePlaybackAccess'
 import { useToastStore } from '@/stores/toast'
 import { formatTimestamp } from '@/utils/formatters'
 
@@ -96,6 +105,10 @@ const props = defineProps({
   isAuthenticated: {
     type: Boolean,
     default: false
+  },
+  viewerId: {
+    type: String,
+    default: ''
   },
   togglingLike: {
     type: Boolean,
@@ -125,6 +138,22 @@ const videoRef = ref(null)
 const stageRef = ref(null)
 const currentTime = ref(0)
 let resumedMediaId = ''
+let pendingSeek = null
+const playbackSelection = computed(() => {
+  const mediaId = props.detail?.media?.id
+  return mediaId && !props.detail.locked
+    ? JSON.stringify([mediaId, props.detail.playbackRevision, props.viewerId])
+    : ''
+})
+const {
+  url: playbackUrl,
+  error: playbackError,
+  retry: retryPlayback,
+  reportError: reportPlaybackError
+} = usePlaybackAccess(playbackSelection, (selection, signal) => {
+  const [mediaId] = JSON.parse(selection)
+  return http.post(`/media/${encodeURIComponent(mediaId)}/playback`, null, { signal })
+})
 
 watch(
   () => props.seekRequest?.nonce,
@@ -139,6 +168,7 @@ watch(
   () => props.detail?.media?.id,
   () => {
     currentTime.value = 0
+    pendingSeek = null
   }
 )
 
@@ -153,6 +183,14 @@ onBeforeUnmount(() => {
 function handleLoadedMetadata(event) {
   const video = event.target
   const mediaId = props.detail?.media?.id
+  if (pendingSeek) {
+    const { seconds, autoplay } = pendingSeek
+    pendingSeek = null
+    resumedMediaId = mediaId
+    seekTo(seconds, autoplay)
+  } else if (resumedMediaId === mediaId && currentTime.value > 0) {
+    video.currentTime = Math.min(currentTime.value, Math.max(0, video.duration - 0.5))
+  }
   // Resume once per video: from a shared ?t= link or the saved watch progress.
   if (mediaId && resumedMediaId !== mediaId) {
     resumedMediaId = mediaId
@@ -194,7 +232,8 @@ function handleEnded(event) {
 
 function seekTo(seconds, autoplay = false) {
   const video = videoRef.value
-  if (!video) {
+  if (!video || video.readyState < 1) {
+    pendingSeek = { seconds, autoplay }
     return
   }
   const upperBound = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.5) : seconds
@@ -293,6 +332,11 @@ function handleKeydown(event) {
 .watch-player__stage {
   line-height: 0;
   background: #020617;
+}
+
+.watch-player__status {
+  padding: 2rem;
+  line-height: 1.5;
 }
 
 /* The whole player always fits under the header, so its controls never fall below the fold. */

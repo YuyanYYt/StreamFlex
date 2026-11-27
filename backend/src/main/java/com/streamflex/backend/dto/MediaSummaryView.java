@@ -15,7 +15,6 @@ public record MediaSummaryView(
     String quality,
     boolean vipOnly,
     String posterUrl,
-    String videoUrl,
     String description,
     List<String> tags,
     double rankScore,

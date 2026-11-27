@@ -8,15 +8,15 @@ import com.streamflex.backend.dto.KnowledgeStatusResponse;
 import com.streamflex.backend.dto.MediaOutlineResponse;
 import com.streamflex.backend.model.KnowledgeChunkEntity;
 import com.streamflex.backend.model.KnowledgeDocumentEntity;
+import com.streamflex.backend.model.MediaStatus;
 import com.streamflex.backend.repository.KnowledgeChunkRepository;
 import com.streamflex.backend.repository.KnowledgeDocumentRepository;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import com.streamflex.backend.repository.KnowledgeDocumentRepository.KnowledgeBinding;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +47,6 @@ public class RagKnowledgeService {
     public static final String CHUNK_SEGMENT = "segment";
     public static final String CHUNK_HIGHLIGHT = "highlight";
 
-    private static final String VECTOR_INDEX_CACHE_KEY = "rag:vector-index:v2";
-    private static final String KNOWLEDGE_VERSION_KEY = "rag:knowledge-version";
     private static final Duration INDEX_TTL = Duration.ofMinutes(10);
     private static final double VECTOR_WEIGHT = 0.72;
     private static final double LEXICAL_WEIGHT = 0.28;
@@ -58,7 +56,6 @@ public class RagKnowledgeService {
     private final KnowledgeDocumentRepository documentRepository;
     private final KnowledgeChunkRepository chunkRepository;
     private final AiAgentClient aiAgentClient;
-    private final RedisSupportService redisSupportService;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
     private volatile IndexSnapshot snapshot;
@@ -67,14 +64,12 @@ public class RagKnowledgeService {
         KnowledgeDocumentRepository documentRepository,
         KnowledgeChunkRepository chunkRepository,
         AiAgentClient aiAgentClient,
-        RedisSupportService redisSupportService,
         ObjectMapper objectMapper,
         TransactionTemplate transactionTemplate
     ) {
         this.documentRepository = documentRepository;
         this.chunkRepository = chunkRepository;
         this.aiAgentClient = aiAgentClient;
-        this.redisSupportService = redisSupportService;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
     }
@@ -230,7 +225,6 @@ public class RagKnowledgeService {
             documentRepository.save(document);
             chunkRepository.saveAll(chunks);
         });
-        invalidate();
     }
 
     public void bindToMedia(String uploadUrl, String mediaId, String title) {
@@ -253,7 +247,6 @@ public class RagKnowledgeService {
             chunks.forEach(chunk -> chunk.bindToMedia(mediaId));
             chunkRepository.saveAll(chunks);
         });
-        invalidate();
     }
 
     public boolean hasKnowledge(String uploadUrl) {
@@ -272,7 +265,6 @@ public class RagKnowledgeService {
                 documentRepository.delete(document);
             })
         );
-        invalidate();
     }
 
     public void deleteByMediaId(String mediaId) {
@@ -282,7 +274,6 @@ public class RagKnowledgeService {
                 documentRepository.delete(document);
             })
         );
-        invalidate();
     }
 
     // ------------------------------------------------------------------ lookups
@@ -420,22 +411,15 @@ public class RagKnowledgeService {
         }
         String normalizedQuery = query.trim();
         int boundedLimit = Math.max(1, Math.min(limit, 30));
-        String resultCacheKey = "rag:result:v2:" + sha256(
-            (mediaId == null ? "*" : mediaId)
-                + ":" + normalizedQuery + ":" + boundedLimit + ":" + knowledgeVersion()
-        );
-        Optional<String> cached = redisSupportService.get(resultCacheKey);
-        if (cached.isPresent()) {
-            try {
-                return objectMapper.readValue(cached.get(), new TypeReference<>() {});
-            } catch (Exception ignored) {
-                redisSupportService.delete(resultCacheKey);
-            }
+        // Bind cached chunk data to the currently published catalog on every request.
+        Map<String, KnowledgeBinding> bindings = new LinkedHashMap<>();
+        documentRepository.findBindingsByMediaStatus(MediaStatus.PUBLISHED, mediaId)
+            .forEach(binding -> bindings.put(binding.getKnowledgeId(), binding));
+        if (bindings.isEmpty()) {
+            return List.of();
         }
-
-        List<IndexedChunk> candidates = currentIndex().stream()
-            .filter(item -> item.chunk().mediaId() != null)
-            .filter(item -> mediaId == null || mediaId.equals(item.chunk().mediaId()))
+        List<IndexedChunk> candidates = currentIndex(bindings.keySet()).stream()
+            .filter(item -> bindings.containsKey(item.chunk().knowledgeId()))
             .toList();
         if (candidates.isEmpty()) {
             return List.of();
@@ -480,12 +464,13 @@ public class RagKnowledgeService {
         }
         ranked.sort(Comparator.comparingDouble(ScoredChunk::score).reversed());
 
-        List<RagEvidence> result = diversify(ranked, boundedLimit).stream()
+        return diversify(ranked, boundedLimit).stream()
             .map(item -> {
                 VectorChunk chunk = item.indexed().chunk();
+                KnowledgeBinding binding = bindings.get(chunk.knowledgeId());
                 return new RagEvidence(
-                    chunk.mediaId(),
-                    chunk.mediaTitle(),
+                    binding.getMediaId(),
+                    binding.getMediaTitle(),
                     chunk.startSeconds(),
                     chunk.endSeconds(),
                     chunk.content(),
@@ -495,11 +480,6 @@ public class RagKnowledgeService {
                 );
             })
             .toList();
-        if (queryVector != null) {
-            // A degraded keyword-only answer is not worth serving from cache for minutes.
-            redisSupportService.set(resultCacheKey, writeJson(result), Duration.ofMinutes(5));
-        }
-        return result;
     }
 
     /**
@@ -575,11 +555,27 @@ public class RagKnowledgeService {
         if (document.getDurationSeconds() > 0) {
             context.append("视频时长：").append(formatTimestamp(document.getDurationSeconds())).append("\n");
         }
-        context.append("本地摘要：").append(document.getSummary()).append("\n")
-            .append("本地完整梗概：").append(document.getPlot()).append("\n")
-            .append("与问题最相关的当前视频证据（按相关度排序）：\n");
-        List<RagEvidence> evidence = retrieveForMedia(mediaId, query, limit);
         List<String> suggestedQuestions = stringListMetadata(readMetadata(document), "suggestedQuestions");
+        var timestamp = StoryTimestamp.find(query);
+        List<RagEvidence> evidence;
+        if (timestamp.isPresent()) {
+            int seconds = timestamp.getAsInt();
+            double duration = document.getDurationSeconds();
+            boolean outside = duration > 0 && seconds > Math.ceil(duration);
+            double position = duration > 0 && seconds >= duration ? Math.max(0, duration - 0.001) : seconds;
+            context.append("用户询问视频的 ").append(formatTimestamp(seconds)).append(" 附近。\n");
+            evidence = outside ? List.of() : evidenceAtTime(document, position, limit);
+            if (evidence.isEmpty()) {
+                context.append(outside ? "所问时间超出本视频时长。\n" : "该时间没有可用的时间窗证据。\n");
+                return new StoryEvidence(context.toString(), List.of(), suggestedQuestions);
+            }
+            context.append("下面是覆盖所问时间的证据。先使用最窄的片段描述，只在有证据时说明具体时刻。\n");
+        } else {
+            context.append("本地摘要：").append(document.getSummary()).append("\n")
+                .append("本地完整梗概：").append(document.getPlot()).append("\n")
+                .append("与问题最相关的当前视频证据（按相关度排序）：\n");
+            evidence = retrieveForMedia(mediaId, query, limit);
+        }
         if (evidence.isEmpty()) {
             context.append("没有额外命中片段，只能依据上面的摘要与梗概回答。\n");
             return new StoryEvidence(context.toString(), List.of(), suggestedQuestions);
@@ -620,6 +616,29 @@ public class RagKnowledgeService {
         return new StoryEvidence(context.toString(), citations, suggestedQuestions);
     }
 
+    private List<RagEvidence> evidenceAtTime(KnowledgeDocumentEntity document, double seconds, int limit) {
+        return chunkRepository.findByKnowledgeIdOrderBySequenceNumber(document.getId()).stream()
+            .filter(chunk -> chunk.getStartSeconds() <= seconds && seconds < chunk.getEndSeconds())
+            .map(chunk -> {
+                String type = normalizeChunkType(chunk.getChunkType());
+                double priority = switch (type) {
+                    case CHUNK_SEGMENT -> 1.0;
+                    case CHUNK_HIGHLIGHT -> 0.7;
+                    case CHUNK_CHAPTER -> 0.5;
+                    default -> 0.0;
+                };
+                return new RagEvidence(
+                    document.getMediaId(), document.getTitle(), chunk.getStartSeconds(), chunk.getEndSeconds(),
+                    chunk.getContent(), priority, chunk.getTitle(), type
+                );
+            })
+            .filter(item -> item.score() > 0 && isTimedEvidence(item))
+            .sorted(Comparator.comparingDouble(RagEvidence::score).reversed()
+                .thenComparingDouble(item -> item.endSeconds() - item.startSeconds()))
+            .limit(Math.max(1, Math.min(limit, 4)))
+            .toList();
+    }
+
     private boolean isTimedEvidence(RagEvidence item) {
         return item.endSeconds() > item.startSeconds()
             && !CHUNK_SUMMARY.equals(item.chunkType())
@@ -628,72 +647,37 @@ public class RagKnowledgeService {
 
     // -------------------------------------------------------------------- index
 
-    private List<IndexedChunk> currentIndex() {
-        String version = knowledgeVersion();
+    private List<IndexedChunk> currentIndex(Set<String> knowledgeIds) {
         IndexSnapshot current = snapshot;
         if (current != null
-            && current.version().equals(version)
+            && current.knowledgeIds().containsAll(knowledgeIds)
             && current.loadedAt().plus(INDEX_TTL).isAfter(Instant.now())) {
             return current.chunks();
         }
-        List<VectorChunk> chunks = loadVectorChunks();
+        List<VectorChunk> chunks = chunkRepository.findAll().stream()
+            .map(chunk -> new VectorChunk(
+                chunk.getKnowledgeId(),
+                chunk.getStartSeconds(),
+                chunk.getEndSeconds(),
+                chunk.getTitle(),
+                normalizeChunkType(chunk.getChunkType()),
+                chunk.getContent(),
+                readStringList(chunk.getKeywordsJson()),
+                readVector(chunk.getEmbeddingJson()),
+                chunk.getEmbeddingModel()
+            ))
+            .toList();
         List<IndexedChunk> indexed = chunks.stream()
             .map(chunk -> new IndexedChunk(
                 chunk,
                 LexicalScorer.terms(chunk.title() + " " + chunk.content() + " " + String.join(" ", chunk.keywords()))
             ))
             .toList();
-        snapshot = new IndexSnapshot(version, Instant.now(), indexed);
+        // A replacement creates a new knowledge ID. Binding and title edits leave chunk data intact.
+        Set<String> loadedIds = new HashSet<>(knowledgeIds);
+        chunks.forEach(chunk -> loadedIds.add(chunk.knowledgeId()));
+        snapshot = new IndexSnapshot(Set.copyOf(loadedIds), Instant.now(), indexed);
         return indexed;
-    }
-
-    private List<VectorChunk> loadVectorChunks() {
-        Optional<String> cached = redisSupportService.get(VECTOR_INDEX_CACHE_KEY);
-        if (cached.isPresent()) {
-            try {
-                return objectMapper.readValue(cached.get(), new TypeReference<>() {});
-            } catch (Exception ignored) {
-                redisSupportService.delete(VECTOR_INDEX_CACHE_KEY);
-            }
-        }
-
-        Map<String, KnowledgeDocumentEntity> documents = new LinkedHashMap<>();
-        documentRepository.findAll().forEach(document -> documents.put(document.getId(), document));
-        List<VectorChunk> chunks = chunkRepository.findAll().stream()
-            .map(chunk -> {
-                KnowledgeDocumentEntity document = documents.get(chunk.getKnowledgeId());
-                if (document == null) {
-                    return null;
-                }
-                return new VectorChunk(
-                    chunk.getId(),
-                    chunk.getMediaId(),
-                    document.getTitle(),
-                    chunk.getStartSeconds(),
-                    chunk.getEndSeconds(),
-                    chunk.getTitle(),
-                    normalizeChunkType(chunk.getChunkType()),
-                    chunk.getContent(),
-                    readStringList(chunk.getKeywordsJson()),
-                    readVector(chunk.getEmbeddingJson()),
-                    chunk.getEmbeddingModel(),
-                    chunk.getEmbeddingDimensions()
-                );
-            })
-            .filter(item -> item != null)
-            .toList();
-        redisSupportService.set(VECTOR_INDEX_CACHE_KEY, writeJson(chunks), INDEX_TTL);
-        return chunks;
-    }
-
-    private void invalidate() {
-        snapshot = null;
-        redisSupportService.delete(VECTOR_INDEX_CACHE_KEY);
-        redisSupportService.increment(KNOWLEDGE_VERSION_KEY, Duration.ofDays(3650));
-    }
-
-    public String knowledgeVersion() {
-        return redisSupportService.get(KNOWLEDGE_VERSION_KEY).orElse("0");
     }
 
     // ------------------------------------------------------------------ helpers
@@ -872,16 +856,6 @@ public class RagKnowledgeService {
         return "chunk-" + UUID.randomUUID().toString().replace("-", "");
     }
 
-    private String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))
-            );
-        } catch (Exception exception) {
-            throw new IllegalStateException(exception);
-        }
-    }
-
     public record IngestedKnowledge(
         String knowledgeId,
         String summary,
@@ -915,9 +889,7 @@ public class RagKnowledgeService {
     }
 
     private record VectorChunk(
-        String id,
-        String mediaId,
-        String mediaTitle,
+        String knowledgeId,
         double startSeconds,
         double endSeconds,
         String title,
@@ -925,15 +897,14 @@ public class RagKnowledgeService {
         String content,
         List<String> keywords,
         double[] vector,
-        String embeddingModel,
-        int embeddingDimensions
+        String embeddingModel
     ) {
     }
 
     private record IndexedChunk(VectorChunk chunk, Set<String> terms) {
     }
 
-    private record IndexSnapshot(String version, Instant loadedAt, List<IndexedChunk> chunks) {
+    private record IndexSnapshot(Set<String> knowledgeIds, Instant loadedAt, List<IndexedChunk> chunks) {
     }
 
     private record ScoredChunk(IndexedChunk indexed, double score) {
