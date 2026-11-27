@@ -30,75 +30,7 @@
               <span>{{ contextLabel }}</span>
             </div>
 
-            <div
-              v-if="outline"
-              class="floating-ai__prompts floating-ai__tabs"
-              role="tablist"
-              aria-label="剧情 AI 视图"
-            >
-              <button
-                class="floating-ai__prompt"
-                type="button"
-                role="tab"
-                data-testid="story-ai-tab-outline"
-                :aria-selected="activeTab === 'outline'"
-                :class="{ 'floating-ai__prompt--active': activeTab === 'outline' }"
-                @click="switchTab('outline')"
-              >
-                <i class="fa-solid fa-list-ul"></i>
-                看点
-              </button>
-              <button
-                class="floating-ai__prompt"
-                type="button"
-                role="tab"
-                data-testid="story-ai-tab-chat"
-                :aria-selected="activeTab === 'chat'"
-                :class="{ 'floating-ai__prompt--active': activeTab === 'chat' }"
-                @click="switchTab('chat')"
-              >
-                <i class="fa-regular fa-comments"></i>
-                对话
-              </button>
-            </div>
-
-            <!-- The outline built at ingestion time: summary, highlights and chapter navigation. -->
-            <div v-if="showOutline" class="floating-ai__outline" data-testid="ai-outline">
-              <p class="floating-ai__outline-summary">{{ outline.summary }}</p>
-
-              <div v-if="outline.highlights.length" class="floating-ai__prompts floating-ai__citations">
-                <button
-                  v-for="highlight in outline.highlights"
-                  :key="`${highlight.startSeconds}-${highlight.title}`"
-                  class="floating-ai__prompt"
-                  type="button"
-                  :title="highlight.reason"
-                  @click="jumpTo(highlight.startSeconds)"
-                >
-                  <i class="fa-solid fa-bolt"></i>
-                  {{ formatTimestamp(highlight.startSeconds) }} {{ highlight.title }}
-                </button>
-              </div>
-
-              <button
-                v-for="(chapter, index) in outline.chapters"
-                :key="`${chapter.startSeconds}-${index}`"
-                class="floating-ai__chapter"
-                type="button"
-                :data-testid="`ai-chapter-${index}`"
-                :class="{ 'floating-ai__chapter--active': index === activeChapterIndex }"
-                :title="`跳转到 ${formatTimestamp(chapter.startSeconds)}`"
-                @click="jumpTo(chapter.startSeconds)"
-              >
-                <span class="floating-ai__chapter-time">{{ formatTimestamp(chapter.startSeconds) }}</span>
-                <span class="floating-ai__chapter-copy">
-                  <strong>{{ chapter.title }}</strong>
-                  <small>{{ chapter.summary }}</small>
-                </span>
-              </button>
-            </div>
-
-            <div v-show="!showOutline" class="floating-ai__messages">
+            <div class="floating-ai__messages">
               <article
                 v-for="message in currentMessages"
                 :key="message.id"
@@ -110,7 +42,44 @@
                 </div>
                 <div class="floating-ai__message-bubble">
                   <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
-                  <p>{{ message.content }}</p>
+                  <p>{{ message.localOnly && outline?.summary ? outline.summary : message.content }}</p>
+                  <details
+                    v-if="message.localOnly && outline && (outline.highlights.length || outline.chapters.length)"
+                    class="floating-ai__outline"
+                    data-testid="ai-outline"
+                  >
+                    <summary>看点与章节</summary>
+                    <div class="floating-ai__outline-items">
+                      <div v-if="outline.highlights.length" class="floating-ai__prompts">
+                        <button
+                          v-for="highlight in outline.highlights"
+                          :key="`${highlight.startSeconds}-${highlight.title}`"
+                          class="floating-ai__prompt"
+                          type="button"
+                          :title="highlight.reason"
+                          @click="jumpTo(highlight.startSeconds)"
+                        >
+                          {{ formatTimestamp(highlight.startSeconds) }} {{ highlight.title }}
+                        </button>
+                      </div>
+                      <button
+                        v-for="(chapter, index) in outline.chapters"
+                        :key="`${chapter.startSeconds}-${index}`"
+                        class="floating-ai__chapter"
+                        type="button"
+                        :data-testid="`ai-chapter-${index}`"
+                        :class="{ 'floating-ai__chapter--active': index === activeChapterIndex }"
+                        :title="`跳转到 ${formatTimestamp(chapter.startSeconds)}`"
+                        @click="jumpTo(chapter.startSeconds)"
+                      >
+                        <span class="floating-ai__chapter-time">{{ formatTimestamp(chapter.startSeconds) }}</span>
+                        <span class="floating-ai__chapter-copy">
+                          <strong>{{ chapter.title }}</strong>
+                          <small>{{ chapter.summary }}</small>
+                        </span>
+                      </button>
+                    </div>
+                  </details>
                   <div
                     v-if="message.citations?.length"
                     class="floating-ai__prompts floating-ai__citations"
@@ -123,7 +92,7 @@
                       type="button"
                       data-testid="story-ai-citation"
                       :title="`跳转到 ${formatTimestamp(citation.startSeconds)}`"
-                      @click="jumpToCitation(citation)"
+                      @click="jumpTo(citation.startSeconds)"
                     >
                       <i class="fa-solid fa-circle-play"></i>
                       {{ formatTimestamp(citation.startSeconds) }} {{ citation.title }}
@@ -278,13 +247,10 @@ const currentContextKey = computed(() => (
 ))
 
 const currentMessages = computed(() => conversations.value[currentContextKey.value] ?? [])
-const activeTab = ref('chat')
-// The AI outline of the video being watched lives here instead of in a separate page section.
 const outline = computed(() => {
   const current = watchStore.outline
   return currentMediaId.value && current?.ready && current.mediaId === currentMediaId.value ? current : null
 })
-const showOutline = computed(() => Boolean(outline.value) && activeTab.value === 'outline')
 const activeChapterIndex = computed(() => {
   const second = watchStore.playbackSecond
   let active = -1
@@ -319,7 +285,7 @@ const quickPrompts = computed(() => {
   if (currentMediaId.value && followUps?.length) {
     return followUps
   }
-  const outlineQuestions = watchStore.outline?.suggestedQuestions
+  const outlineQuestions = outline.value?.suggestedQuestions
   if (currentMediaId.value && outlineQuestions?.length) {
     return outlineQuestions.slice(0, 3)
   }
@@ -394,16 +360,6 @@ watch(
   { immediate: true }
 )
 
-// Open on the outline until the viewer starts asking questions about this video.
-watch(
-  () => [currentContextKey.value, Boolean(outline.value)],
-  () => {
-    const asked = currentMessages.value.some((message) => message.role === 'user')
-    activeTab.value = outline.value && !asked ? 'outline' : 'chat'
-  },
-  { immediate: true }
-)
-
 watch(currentMessages, async () => {
   if (!isOpen.value) {
     return
@@ -442,7 +398,6 @@ async function submitMessage() {
   }
 
   ensureConversation()
-  activeTab.value = 'chat'
 
   const contextKey = currentContextKey.value
   const mediaId = currentMediaId.value || null
@@ -483,18 +438,8 @@ async function submitMessage() {
   }
 }
 
-function jumpToCitation(citation) {
-  watchStore.requestSeek(citation.startSeconds)
-}
-
 function jumpTo(seconds) {
   watchStore.requestSeek(seconds)
-}
-
-async function switchTab(tab) {
-  activeTab.value = tab
-  await nextTick()
-  scrollToBottom()
 }
 
 function usePrompt(prompt) {
@@ -747,8 +692,7 @@ function scrollToBottom() {
   if (!scrollBodyRef.value) {
     return
   }
-  // The outline reads from the top; a conversation follows its newest message.
-  scrollBodyRef.value.scrollTop = showOutline.value ? 0 : scrollBodyRef.value.scrollHeight
+  scrollBodyRef.value.scrollTop = currentMessages.value.length > 1 ? scrollBodyRef.value.scrollHeight : 0
 }
 
 function clamp(value, min, max) {
@@ -1067,39 +1011,21 @@ function createMessageId() {
   margin-top: 0.6rem;
 }
 
-.floating-ai__tabs .floating-ai__prompt {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding-inline: 0.9rem;
+.floating-ai__outline {
+  margin-top: 0.65rem;
+}
+
+.floating-ai__outline summary {
+  color: var(--text-subtle);
+  cursor: pointer;
+  font-size: 0.88rem;
   font-weight: 700;
 }
 
-.floating-ai__prompt.floating-ai__prompt--active {
-  border-color: transparent;
-  background: linear-gradient(135deg, var(--primary), var(--primary-hover));
-  color: white;
-  box-shadow: 0 12px 22px rgba(15, 23, 42, 0.16);
-}
-
-.floating-ai__outline {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.floating-ai__outline .floating-ai__citations {
-  margin-top: 0;
-}
-
-.floating-ai__outline-summary {
-  margin: 0;
-  padding: 0.8rem 0.9rem;
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.82);
-  color: var(--text-subtle);
-  font-size: 0.92rem;
-  line-height: 1.7;
+.floating-ai__outline-items {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.55rem;
 }
 
 .floating-ai__chapter {

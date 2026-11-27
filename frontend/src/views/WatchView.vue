@@ -9,6 +9,7 @@
         :toggling-like="watchStore.togglingLike"
         :start-seconds="startSeconds"
         :seek-request="watchStore.seekRequest"
+        :chapters="chapters"
         @toggle-favorite="toggleFavorite"
         @toggle-like="toggleLike"
         @promote-vip="promoteVip"
@@ -90,6 +91,10 @@ const authStore = useAuthStore()
 const watchStore = useWatchStore()
 const profileStore = useProfileStore()
 const toastStore = useToastStore()
+const chapters = computed(() => {
+  const outline = watchStore.outline
+  return outline?.ready && outline.mediaId === watchStore.detail?.media?.id ? outline.chapters : []
+})
 const commentSortOptions = [
   { value: 'latest', label: '最新' },
   { value: 'hot', label: '最热' }

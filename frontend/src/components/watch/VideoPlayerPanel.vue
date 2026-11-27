@@ -12,7 +12,9 @@
             preload="metadata"
             :poster="detail.media.posterUrl"
             :src="playbackUrl"
+            :style="{ '--chapter-markers': chapterMarkers }"
             @play="handlePlay"
+            @durationchange="videoDuration = $event.target.duration"
             @loadedmetadata="handleLoadedMetadata"
             @timeupdate="handleTimeUpdate"
             @seeking="handleSeeking"
@@ -121,6 +123,10 @@ const props = defineProps({
   seekRequest: {
     type: Object,
     default: null
+  },
+  chapters: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -137,6 +143,18 @@ const toastStore = useToastStore()
 const videoRef = ref(null)
 const stageRef = ref(null)
 const currentTime = ref(0)
+const videoDuration = ref(0)
+const chapterMarkers = computed(() => {
+  const duration = videoDuration.value
+  if (!Number.isFinite(duration) || duration <= 0) {
+    return null
+  }
+  const starts = new Set(props.chapters.map(chapter => chapter.startSeconds))
+  return [...starts]
+    .filter(second => Number.isFinite(second) && second > 0 && second < duration)
+    .map(second => `radial-gradient(circle at ${second / duration * 100}% 50%, white 1.5px, transparent 2px)`)
+    .join(', ') || null
+})
 let resumedMediaId = ''
 let pendingSeek = null
 const playbackSelection = computed(() => {
@@ -153,6 +171,10 @@ const {
 } = usePlaybackAccess(playbackSelection, (selection, signal) => {
   const [mediaId] = JSON.parse(selection)
   return http.post(`/media/${encodeURIComponent(mediaId)}/playback`, null, { signal })
+})
+
+watch(playbackUrl, () => {
+  videoDuration.value = 0
 })
 
 watch(
@@ -344,6 +366,15 @@ function handleKeydown(event) {
   display: block;
   max-height: calc(100vh - var(--header-height) - 3.5rem);
   object-fit: contain;
+}
+
+.watch-player__stage video::-webkit-media-controls-timeline {
+  background-image: var(--chapter-markers, none);
+  background-origin: content-box;
+  /* Match the thumb's travel and let the dots peek below the played track. */
+  background-size: calc(100% - 12px) 6px;
+  background-position: center calc(50% + 2px);
+  background-repeat: no-repeat;
 }
 
 .watch-panel__actions {
