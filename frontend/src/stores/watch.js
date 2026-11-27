@@ -24,8 +24,7 @@ export const useWatchStore = defineStore('watch', {
     deletingCommentIds: [],
     trackingView: false,
     trackingCompletion: false,
-    seekRequest: null,
-    playbackSecond: 0
+    seekRequest: null
   }),
   actions: {
     async fetchMedia(mediaId) {
@@ -35,7 +34,6 @@ export const useWatchStore = defineStore('watch', {
       this.comments = []
       this.loading = true
       this.outline = null
-      this.playbackSecond = 0
       this.commentSort = 'latest'
       try {
         await Promise.all([this.fetchDetail(mediaId), this.fetchComments(mediaId)])
@@ -182,7 +180,7 @@ export const useWatchStore = defineStore('watch', {
         this.togglingLike = false
       }
     },
-    // Lets any component (AI outline, story AI citations) move the player.
+    // Lets story AI citations move the player.
     requestSeek(seconds) {
       seekNonce += 1
       this.seekRequest = {
@@ -249,7 +247,6 @@ export const useWatchStore = defineStore('watch', {
       this.trackingView = false
       this.trackingCompletion = false
       this.seekRequest = null
-      this.playbackSecond = 0
     }
   }
 })

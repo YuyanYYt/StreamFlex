@@ -42,44 +42,7 @@
                 </div>
                 <div class="floating-ai__message-bubble">
                   <span class="floating-ai__message-label">{{ message.role === 'user' ? '你' : '助手' }}</span>
-                  <p>{{ message.localOnly && outline?.summary ? outline.summary : message.content }}</p>
-                  <details
-                    v-if="message.localOnly && outline && (outline.highlights.length || outline.chapters.length)"
-                    class="floating-ai__outline"
-                    data-testid="ai-outline"
-                  >
-                    <summary>看点与章节</summary>
-                    <div class="floating-ai__outline-items">
-                      <div v-if="outline.highlights.length" class="floating-ai__prompts">
-                        <button
-                          v-for="highlight in outline.highlights"
-                          :key="`${highlight.startSeconds}-${highlight.title}`"
-                          class="floating-ai__prompt"
-                          type="button"
-                          :title="highlight.reason"
-                          @click="jumpTo(highlight.startSeconds)"
-                        >
-                          {{ formatTimestamp(highlight.startSeconds) }} {{ highlight.title }}
-                        </button>
-                      </div>
-                      <button
-                        v-for="(chapter, index) in outline.chapters"
-                        :key="`${chapter.startSeconds}-${index}`"
-                        class="floating-ai__chapter"
-                        type="button"
-                        :data-testid="`ai-chapter-${index}`"
-                        :class="{ 'floating-ai__chapter--active': index === activeChapterIndex }"
-                        :title="`跳转到 ${formatTimestamp(chapter.startSeconds)}`"
-                        @click="jumpTo(chapter.startSeconds)"
-                      >
-                        <span class="floating-ai__chapter-time">{{ formatTimestamp(chapter.startSeconds) }}</span>
-                        <span class="floating-ai__chapter-copy">
-                          <strong>{{ chapter.title }}</strong>
-                          <small>{{ chapter.summary }}</small>
-                        </span>
-                      </button>
-                    </div>
-                  </details>
+                  <p>{{ message.content }}</p>
                   <div
                     v-if="message.citations?.length"
                     class="floating-ai__prompts floating-ai__citations"
@@ -250,16 +213,6 @@ const currentMessages = computed(() => conversations.value[currentContextKey.val
 const outline = computed(() => {
   const current = watchStore.outline
   return currentMediaId.value && current?.ready && current.mediaId === currentMediaId.value ? current : null
-})
-const activeChapterIndex = computed(() => {
-  const second = watchStore.playbackSecond
-  let active = -1
-  ;(outline.value?.chapters ?? []).forEach((chapter, index) => {
-    if (second > 0 && second >= chapter.startSeconds) {
-      active = index
-    }
-  })
-  return active
 })
 const isCurrentContextLoading = computed(() => loadingContextKeys.value.includes(currentContextKey.value))
 const currentErrorMessage = computed(() => errors.value[currentContextKey.value] ?? '')
@@ -1009,79 +962,6 @@ function createMessageId() {
 
 .floating-ai__citations {
   margin-top: 0.6rem;
-}
-
-.floating-ai__outline {
-  margin-top: 0.65rem;
-}
-
-.floating-ai__outline summary {
-  color: var(--text-subtle);
-  cursor: pointer;
-  font-size: 0.88rem;
-  font-weight: 700;
-}
-
-.floating-ai__outline-items {
-  display: grid;
-  gap: 0.55rem;
-  margin-top: 0.55rem;
-}
-
-.floating-ai__chapter {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.7rem;
-  padding: 0.7rem 0.8rem;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.82);
-  color: var(--text-main);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
-}
-
-.floating-ai__chapter:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.08);
-}
-
-.floating-ai__chapter--active {
-  border-color: rgba(37, 99, 235, 0.28);
-  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.12);
-}
-
-.floating-ai__chapter-time {
-  align-self: start;
-  padding: 0.2rem 0.55rem;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.06);
-  color: var(--primary-soft);
-  font-size: 0.8rem;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-
-.floating-ai__chapter-copy {
-  display: grid;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.floating-ai__chapter-copy strong {
-  font-size: 0.92rem;
-}
-
-.floating-ai__chapter-copy small {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-size: 0.82rem;
-  line-height: 1.55;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
 }
 
 .floating-ai__citations .floating-ai__prompt {

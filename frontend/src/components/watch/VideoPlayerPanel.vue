@@ -2,7 +2,13 @@
   <section v-if="detail" class="watch-panel">
     <div class="watch-player" :class="{ 'watch-player--locked': detail.locked }">
       <template v-if="!detail.locked">
-        <div ref="stageRef" class="watch-player__stage">
+        <div
+          ref="stageRef"
+          class="watch-player__stage"
+          @pointermove.capture="handleTimelinePointer"
+          @pointerleave="leaveTimeline"
+          @pointerdown.capture="activeCue = null"
+        >
           <video
             v-if="playbackUrl"
             :key="playbackUrl"
@@ -12,7 +18,7 @@
             preload="metadata"
             :poster="detail.media.posterUrl"
             :src="playbackUrl"
-            :style="{ '--chapter-markers': chapterMarkers }"
+            :style="{ '--timeline-markers': timelineMarkers }"
             @play="handlePlay"
             @durationchange="videoDuration = $event.target.duration"
             @loadedmetadata="handleLoadedMetadata"
@@ -25,6 +31,43 @@
           <div v-else class="watch-player__status" role="status">
             <p>{{ playbackError || '正在取得播放权限…' }}</p>
             <button v-if="playbackError" class="ghost-button" type="button" @click="retryPlayback">重试</button>
+          </div>
+          <div
+            v-if="playedCues.length && (!isPlaying || overControls)"
+            class="watch-player__played-markers"
+            aria-hidden="true"
+          >
+            <span v-for="cue in playedCues" :key="cue.seconds" :style="{ left: `${cue.fraction * 100}%` }" />
+          </div>
+          <div
+            v-if="previewRequested && playbackUrl"
+            v-show="activeCue"
+            class="watch-player__preview"
+            :style="{ '--preview-position': previewPosition }"
+            role="tooltip"
+          >
+            <div class="watch-player__preview-frame">
+              <video
+                ref="previewRef"
+                :key="playbackUrl"
+                :src="playbackUrl"
+                :class="{ 'watch-player__preview-frame--ready': previewStatus === 'ready' }"
+                muted
+                playsinline
+                preload="metadata"
+                aria-hidden="true"
+                @loadedmetadata="seekPreview"
+                @loadeddata="showPreviewFrame"
+                @seeked="showPreviewFrame"
+                @error="previewStatus = 'unavailable'"
+              />
+              <span v-if="previewStatus === 'unavailable'">预览图暂不可用</span>
+            </div>
+            <div v-if="activeCue" class="watch-player__preview-copy">
+              <time>{{ formatTimestamp(activeCue.seconds) }}</time>
+              <strong>{{ activeCue.title }}</strong>
+              <p v-if="activeCue.description">{{ activeCue.description }}</p>
+            </div>
           </div>
         </div>
       </template>
@@ -124,9 +167,9 @@ const props = defineProps({
     type: Object,
     default: null
   },
-  chapters: {
-    type: Array,
-    default: () => []
+  outline: {
+    type: Object,
+    default: null
   }
 })
 
@@ -142,18 +185,46 @@ const emit = defineEmits([
 const toastStore = useToastStore()
 const videoRef = ref(null)
 const stageRef = ref(null)
+const previewRef = ref(null)
 const currentTime = ref(0)
 const videoDuration = ref(0)
-const chapterMarkers = computed(() => {
+const isPlaying = ref(false)
+const overControls = ref(false)
+const activeCue = ref(null)
+const previewRequested = ref(false)
+const previewStatus = ref('loading')
+const supportsTimelineMarkers = CSS.supports('selector(video::-webkit-media-controls-timeline)')
+// Desktop Chromium has a 16px timeline gutter and a 6px thumb radius.
+const timelineInset = 22
+const timelineBottom = 22
+const timelineCues = computed(() => {
   const duration = videoDuration.value
-  if (!Number.isFinite(duration) || duration <= 0) {
-    return null
+  if (!supportsTimelineMarkers || !Number.isFinite(duration) || duration <= 0) {
+    return []
   }
-  const starts = new Set(props.chapters.map(chapter => chapter.startSeconds))
-  return [...starts]
-    .filter(second => Number.isFinite(second) && second > 0 && second < duration)
-    .map(second => `radial-gradient(circle at ${second / duration * 100}% 50%, white 1.5px, transparent 2px)`)
-    .join(', ') || null
+  const bySecond = new Map()
+  for (const item of props.outline?.chapters ?? []) {
+    if (item.startSeconds > 0 && item.startSeconds < duration) {
+      bySecond.set(item.startSeconds, { title: item.title, description: item.summary })
+    }
+  }
+  for (const item of props.outline?.highlights ?? []) {
+    if (item.startSeconds >= 0 && item.startSeconds < duration) {
+      bySecond.set(item.startSeconds, {
+        title: item.title,
+        description: item.reason || bySecond.get(item.startSeconds)?.description
+      })
+    }
+  }
+  return [...bySecond].map(([seconds, cue]) => ({ ...cue, seconds, fraction: seconds / duration }))
+})
+const timelineMarkers = computed(() => timelineCues.value
+  .map(({ fraction }) => `radial-gradient(circle at ${fraction * 100}% 50%, white 1.75px, transparent 2.25px)`)
+  .join(', ') || null)
+const playedCues = computed(() => timelineCues.value.filter(cue => cue.seconds < currentTime.value))
+const previewPosition = computed(() => {
+  const fraction = activeCue.value?.fraction ?? 0
+  return `calc(${fraction * 100}% + ${timelineInset * (1 - 2 * fraction)}px)`
 })
 let resumedMediaId = ''
 let pendingSeek = null
@@ -175,7 +246,13 @@ const {
 
 watch(playbackUrl, () => {
   videoDuration.value = 0
+  isPlaying.value = false
+  leaveTimeline()
+  previewRequested.value = false
+  previewStatus.value = 'loading'
 })
+watch(timelineCues, () => { activeCue.value = null })
+watch(activeCue, seekPreview, { flush: 'post' })
 
 watch(
   () => props.seekRequest?.nonce,
@@ -229,11 +306,69 @@ function handleLoadedMetadata(event) {
   emit('progress', event)
 }
 
+function handleTimelinePointer(event) {
+  const player = videoRef.value
+  if (!player || !timelineCues.value.length || event.pointerType !== 'mouse' || document.fullscreenElement) {
+    leaveTimeline()
+    return
+  }
+  const bounds = player.getBoundingClientRect()
+  const fromBottom = bounds.bottom - event.clientY
+  overControls.value = fromBottom >= 0 && fromBottom < 68
+  let closest = null
+  if (!event.buttons && Math.abs(fromBottom - timelineBottom) <= 7) {
+    let nearestDistance = 9
+    for (const cue of timelineCues.value) {
+      const center = bounds.left + timelineInset + (bounds.width - 2 * timelineInset) * cue.fraction
+      const distance = Math.abs(event.clientX - center)
+      if (distance < nearestDistance) {
+        closest = cue
+        nearestDistance = distance
+      }
+    }
+  }
+  activeCue.value = closest
+  if (closest) {
+    previewRequested.value = true
+  }
+}
+
+function leaveTimeline() {
+  activeCue.value = null
+  overControls.value = false
+}
+
+function seekPreview() {
+  const video = previewRef.value
+  const cue = activeCue.value
+  if (!cue || video?.error) {
+    return
+  }
+  previewStatus.value = 'loading'
+  if (video && video.readyState >= 1) {
+    if (Math.abs(video.currentTime - cue.seconds) > 0.01) {
+      video.currentTime = cue.seconds
+    }
+    showPreviewFrame()
+  }
+}
+
+function showPreviewFrame() {
+  const video = previewRef.value
+  const cue = activeCue.value
+  if (cue && video && !video.seeking && video.readyState >= 2 &&
+    Math.abs(video.currentTime - cue.seconds) <= 0.01) {
+    previewStatus.value = 'ready'
+  }
+}
+
 function handlePlay() {
+  isPlaying.value = true
   emit('play-started')
 }
 
 function handlePause(event) {
+  isPlaying.value = false
   emit('progress', event)
 }
 
@@ -244,11 +379,11 @@ function handleTimeUpdate(event) {
 
 function handleSeeking(event) {
   currentTime.value = event.target.currentTime
-  // Keeps chapter highlighting and saved progress in step even while paused.
   emit('progress', event)
 }
 
 function handleEnded(event) {
+  isPlaying.value = false
   emit('progress', event)
 }
 
@@ -352,6 +487,7 @@ function handleKeydown(event) {
 
 <style scoped>
 .watch-player__stage {
+  position: relative;
   line-height: 0;
   background: #020617;
 }
@@ -362,19 +498,89 @@ function handleKeydown(event) {
 }
 
 /* The whole player always fits under the header, so its controls never fall below the fold. */
-.watch-player__stage video {
+.watch-player__stage > video {
   display: block;
   max-height: calc(100vh - var(--header-height) - 3.5rem);
   object-fit: contain;
 }
 
 .watch-player__stage video::-webkit-media-controls-timeline {
-  background-image: var(--chapter-markers, none);
+  background-image: var(--timeline-markers, none);
   background-origin: content-box;
-  /* Match the thumb's travel and let the dots peek below the played track. */
+  /* Center on the native track along the thumb's usable travel. */
   background-size: calc(100% - 12px) 6px;
-  background-position: center calc(50% + 2px);
+  background-position: center;
   background-repeat: no-repeat;
+}
+
+.watch-player__played-markers {
+  position: absolute;
+  inset-inline: 22px;
+  bottom: 22px;
+  pointer-events: none;
+}
+
+.watch-player__played-markers > span {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  transform: translate(-50%, -50%);
+  border: 1px solid #383838;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.watch-player__preview {
+  --preview-width: min(15rem, calc(100% - 16px));
+  position: absolute;
+  z-index: 1;
+  bottom: 3.5rem;
+  left: clamp(
+    calc(var(--preview-width) / 2 + 8px),
+    var(--preview-position),
+    calc(100% - var(--preview-width) / 2 - 8px)
+  );
+  width: var(--preview-width);
+  transform: translateX(-50%);
+  overflow: hidden;
+  border: 1px solid #ffffff24;
+  border-radius: 9px;
+  background: #171717;
+  color: #fff;
+  box-shadow: 0 4px 16px #0008;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.watch-player__preview-frame {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  background: #0b0b0b;
+}
+
+.watch-player__preview-frame > video {
+  display: none;
+  background: #0b0b0b;
+}
+
+.watch-player__preview-frame > .watch-player__preview-frame--ready {
+  display: block;
+}
+
+.watch-player__preview-copy {
+  padding: 0.55rem 0.7rem;
+}
+
+.watch-player__preview-copy time {
+  margin-right: 0.45rem;
+  color: #c3c3c3;
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-player__preview-copy p {
+  margin: 0.25rem 0 0;
 }
 
 .watch-panel__actions {
