@@ -1,6 +1,7 @@
 """Ark client for versioned story evidence, speech review and question answering."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import base64
 import hashlib
 import json
@@ -22,6 +23,9 @@ BASE = "https://ark.cn-beijing.volces.com/api/plan/v3"
 EMBED_MODEL = "doubao-embedding-vision-251215"
 CHAT_ALLOWED = {"doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "doubao-seed-evolving"}
 DIMENSIONS = 2048
+# All film builds in this process share the provider capacity. Online QA and
+# the embedding Retry-After waits do not hold these offline HTTP slots.
+_offline_requests = threading.BoundedSemaphore(6)
 _index_embedding_lock = threading.Lock()
 _index_embedding_gap = 0.40
 _next_index_embedding = 0.0
@@ -114,7 +118,9 @@ class Provider:
                 entry["request_fields"] = sorted(payload)
             retry_after = 0
             try:
-                response = self.http.post(BASE + "/" + route, json=payload)
+                offline = stage.startswith("index_") or stage == "offline_conflict_audio"
+                with _offline_requests if offline else nullcontext():
+                    response = self.http.post(BASE + "/" + route, json=payload)
                 entry["status"] = response.status_code
                 entry["request_id"] = response.headers.get("x-request-id") or response.headers.get("x-tt-logid", "")
                 try:

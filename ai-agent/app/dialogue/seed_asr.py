@@ -1,14 +1,17 @@
 """Transcribe a time-aligned local PCM track via the Ark Plan speech endpoint."""
 import asyncio
+from itertools import islice
 import gzip
 import json
 import os
 import struct
+import threading
 import uuid
 import wave
 
 from dotenv import dotenv_values
 from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from .provider import PROFILE
 from .route import save
@@ -17,6 +20,7 @@ ENDPOINT = "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream"
 RESOURCE = "volc.seedasr.sauc.duration"
 MODEL = "doubao-seed-asr-2.0"
 RATE = 16000
+_speech_slots = threading.BoundedSemaphore(2)
 
 
 def packet(kind, flags, sequence, payload, encoding):
@@ -111,17 +115,39 @@ async def transcribe(folder):
             raise ValueError("语音识别需要 16 kHz 单声道 PCM")
         length = audio.getnframes()
         frames_per_ms = RATE // 1000
-        for begin in range(0, length, 60 * RATE):
+        async def block(begin):
             end = min(length, begin + 60 * RATE)
             left, right = max(0, begin - 2 * RATE), min(length, end + 2 * RATE)
             part = receipts / f"{begin}-{end}.json"
             if part.exists():
                 data = json.loads(part.read_text())
             else:
-                audio.setpos(left)
-                data = await recognize(audio.readframes(right - left), key)
+                # Concurrent films run on separate event loops in the upload worker.
+                # Wait cooperatively before touching the wave cursor or opening a socket.
+                while not _speech_slots.acquire(blocking=False):
+                    await asyncio.sleep(0.1)
+                try:
+                    audio.setpos(left)
+                    data = await recognize(audio.readframes(right - left), key)
+                finally:
+                    _speech_slots.release()
             end_ms = (end + frames_per_ms - 1) // frames_per_ms
-            rows.extend(segments_from(data["utterances"], left // frames_per_ms, begin // frames_per_ms, end_ms))
+            result = segments_from(data["utterances"], left // frames_per_ms, begin // frames_per_ms, end_ms)
             if not part.exists():
                 save(part, data)
+            return result
+
+        # A shared wave reader is safe here: setpos and readframes execute
+        # together before the first await. Gather returns blocks in input order.
+        workers = max(1, min(2, int(os.getenv("STORY_ASR_WORKERS", "1"))))
+        starts = iter(range(0, length, 60 * RATE))
+        while batch := list(islice(starts, workers)):
+            replies = await asyncio.gather(*(block(start) for start in batch), return_exceptions=True)
+            for start, result in zip(batch, replies):
+                if isinstance(result, InvalidStatus) and result.response.status_code == 429 and len(batch) > 1:
+                    workers = 1
+                    result = await block(start)
+                if isinstance(result, BaseException):
+                    raise result
+                rows.extend(result)
     return rows

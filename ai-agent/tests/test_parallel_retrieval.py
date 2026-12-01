@@ -10,6 +10,21 @@ from app.dialogue import fast, route
 
 
 class ParallelRetrievalTests(unittest.TestCase):
+    def test_review_targets_merge_after_clipping_to_the_picture_track(self):
+        index = Mock(duration=30000, meta={"video_start_ms": 10000, "video_end_ms": 12000})
+        index.center.side_effect = lambda _row, _hint, at: at
+        targets = [
+            {"ref": "E1", "hint": "看左手", "mode": "frames", "at_ms": 6000},
+            {"ref": "E1", "hint": "看右手", "mode": "frames", "at_ms": 7000},
+        ]
+        planned = route.review_targets(index, {"E1": object()}, targets)
+        self.assertEqual([(x["left"], x["right"], x["mode"], x["hint"]) for x in planned],
+                         [(10000, 12000, "frames", "看左手；看右手")])
+        targets[1]["mode"] = "audio"
+        planned = route.review_targets(index, {"E1": object()}, targets)
+        self.assertEqual([(x["left"], x["right"], x["mode"]) for x in planned],
+                         [(10000, 12000, "frames"), (1000, 13000, "audio")])
+
     def test_index_hash_check_and_retrieval_match_serial_reference(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

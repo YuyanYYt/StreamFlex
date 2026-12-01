@@ -4,7 +4,8 @@ import asyncio
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
-from itertools import chain, islice
+from itertools import chain, islice, takewhile
+from threading import Event
 import hashlib
 import json
 import os
@@ -225,8 +226,7 @@ def prepare_assets(source, media, workers):
         return list(parallel_results(pool, make_asset, tasks, workers))
 
 
-def generate_windows(db, database, source, media, provider, words, assets, progress, pool, workers):
-    film, duration = source.film, source.duration_ms
+def register_assets(db, words, assets):
     word_starts = [word[0] for word in words]
     with db:
         for kind, start, end, path in assets:
@@ -239,6 +239,9 @@ def generate_windows(db, database, source, media, provider, words, assets, progr
             dialogue = "".join(word[2] for word in words[left:right] if word[1] > start)
             save_row(db, ident, kind, start, end, dialogue, path, "原片短片及同期词级转写", ident)
             link(db, ident, [row[0] for row in overlap(db, ("subtitle", "asr"), start, end)])
+
+def generate_windows(database, source, media, provider, progress, pool, workers, raw_vectors):
+    film, duration = source.film, source.duration_ms
 
     def describe_window(window):
         # A SQLite connection belongs to one thread. generated() holds a transaction only for its writes.
@@ -257,6 +260,8 @@ def generate_windows(db, database, source, media, provider, words, assets, progr
     plans = source.picture_windows(27000, 24000)
     progress("STORY_SCENE", 30, "提取场景与事件")
     for completed, _ in enumerate(parallel_results(pool, describe_window, plans, workers), 1):
+        if raw_vectors is not None and raw_vectors.done():
+            raw_vectors.result()
         progress("STORY_SCENE", 30 + int(22 * completed / len(plans)), f"提取场景与事件 {completed}/{len(plans)}")
 
     def describe_chapter(start):
@@ -285,6 +290,25 @@ def embed_row(row, provider):
         parts.append({"type":"video_url","video_url":{"url":data_url(path),"fps":4 if kind=="clip" else 1,
                       "min_frames":5,"min_frame_tokens":64,"max_frame_tokens":256}})
     return ident,PACK.pack(*provider.embed(parts,stage="index_embed_"+kind))
+
+
+def embed_pending(database, provider, pool, workers, *, raw_only=False, progress=None, stop=None):
+    # The producer has committed these rows before this stage starts. Hold no
+    # read cursor or write transaction across a provider call.
+    with closing(sqlite3.connect(database, timeout=30)) as db:
+        sql = "SELECT id,kind,body,asset_path FROM evidence WHERE vector IS NULL"
+        if raw_only:
+            sql += " AND kind IN ('subtitle','asr','frame','clip')"
+        rows = db.execute(sql + " ORDER BY id").fetchall()
+        pending = takewhile(lambda _: not stop.is_set(), rows) if stop is not None else rows
+        for completed, (ident, vector) in enumerate(
+            parallel_results(pool, lambda row: embed_row(row, provider), pending, workers), 1
+        ):
+            with db:
+                db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id=? AND vector IS NULL",
+                           (vector, EMBED_MODEL, ident))
+            if progress and (completed % workers == 0 or completed == len(rows)):
+                progress("STORY_EMBED", 55 + int(39 * completed / len(rows)), "写入多模态证据向量")
 
 
 def seal(db, source, *, imported=False):
@@ -346,16 +370,23 @@ def build(root, folder, source, provider, progress):
         words = dialogue_rows(db, source, media, provider, captions, segments, pool, generation_workers)
         progress("STORY_FRAME", 20, "关联原画帧、连续短片与同期对白")
         assets = prepare_assets(source, media, 1) if generation_workers == 1 else assets_task.result()
-        generate_windows(db, path, source, media, provider, words, assets, progress, pool, generation_workers)
-        pending = list(db.execute("SELECT id,kind,body,asset_path FROM evidence WHERE vector IS NULL ORDER BY id"))
-        progress("STORY_EMBED", 55, "写入多模态证据向量")
-        for completed, (ident, vector) in enumerate(
-            parallel_results(pool, lambda row: embed_row(row, provider), pending, embedding_workers), 1
-        ):
-            with db:
-                db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id=?", (vector, EMBED_MODEL, ident))
-            if completed % embedding_workers == 0 or completed == len(pending):
-                progress("STORY_EMBED", 55 + int(39 * completed / len(pending)), "写入多模态证据向量")
+        register_assets(db, words, assets)
+        if generation_workers == 1:
+            generate_windows(path, source, media, provider, progress, pool, 1, None)
+        else:
+            # Raw evidence is immutable here. Keep its encoder separate from the
+            # scene workers so neither executor can wait on its own queued tasks.
+            with ThreadPoolExecutor(max_workers=embedding_workers) as encoders, ThreadPoolExecutor(max_workers=1) as stage:
+                stop = Event()
+                raw_vectors = stage.submit(embed_pending, path, provider, encoders, embedding_workers,
+                                          raw_only=True, stop=stop)
+                try:
+                    generate_windows(path, source, media, provider, progress, pool, generation_workers, raw_vectors)
+                    raw_vectors.result()
+                finally:
+                    stop.set()
+        progress("STORY_EMBED", 55, "写入剩余的多模态证据向量")
+        embed_pending(path, provider, pool, embedding_workers, progress=progress)
         checked=seal(db,source)
         with db:
             values={"ready":"1","source_sha256":source.sha256,"duration_ms":str(source.duration_ms),"embedding_model":EMBED_MODEL,

@@ -311,6 +311,28 @@ def extract_media(original, directory, start, end, mode, frame_rows=()):
     return {"video": clip}, []
 
 
+def review_targets(index, entries, targets):
+    """Group targets by the actual media interval so concurrent readers never share an output."""
+    specs = {}
+    for target in targets:
+        hint = str(target.get("hint", ""))
+        center = index.center(entries[target["ref"]], hint, target.get("at_ms"))
+        mode = target.get("mode")
+        if mode not in {"frames", "audio", "video"}:
+            mode = "frames"
+        left = min(max(0, center - 6000), max(0, index.duration - 12000))
+        right = min(index.duration, left + 12000)
+        if mode in {"frames", "video"}:
+            left = max(left, int(index.meta.get("video_start_ms", 0)))
+            right = min(right, int(index.meta.get("video_end_ms", index.duration)))
+        key = (left, right, mode)
+        if key in specs:
+            specs[key]["hint"] += "；" + hint
+        else:
+            specs[key] = {**target, "hint": hint, "mode": mode, "left": left, "right": right}
+    return list(specs.values())
+
+
 def explicit_time(question):
     matches = re.findall(r"(?<!\d)(?:(\d{1,2})[:：])?(\d{1,3})\s*[:：]\s*([0-5]\d)(?:[.,](\d{1,3}))?(?!\d)", question)
     return [(int(h or 0) * 3600 + int(m) * 60 + int(s)) * 1000 + int(ms.ljust(3, "0"))
@@ -477,18 +499,9 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         return bool(added or promoted)
 
     def review_one(target):
-        row = entries[target["ref"]]
-        mode = target.get("mode", "frames")
-        if mode not in {"frames", "audio", "video"}:
-            mode = "frames"
-        center = index.center(row, target.get("hint", ""), target.get("at_ms"))
-        left = min(max(0, center - 6000), max(0, index.duration - 12000))
-        right = min(index.duration, left + 12000)
-        if mode in {"frames","video"}:
-            left=max(left,int(index.meta.get("video_start_ms",0)))
-            right=min(right,int(index.meta.get("video_end_ms",index.duration)))
-            if right <= left:
-                raise ValueError("该时间段只有音轨")
+        left, right, mode = target["left"], target["right"], target["mode"]
+        if right <= left:
+            raise ValueError("该时间段只有音轨")
         target_dir = output / "original-media" / f"{target['ref']}-{left}-{right}-{mode}"
         if mode == "audio" and index.meta.get("has_audio") == "0":
             observation = Row(f"silent-{left}-{right}", "observation", left, right,
@@ -625,16 +638,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                 exhausted.add("review")
                 gap += "（本次没有可定位的原片时段，可先补搜。）"
                 continue
-            specs = {}
-            for target in targets:
-                center = index.center(entries[target["ref"]], target.get("hint", ""), target.get("at_ms"))
-                left = min(max(0, center - 6000), max(0, index.duration - 12000))
-                key = (left, target.get("mode") if target.get("mode") in {"frames", "audio", "video"} else "frames")
-                if key in specs:
-                    specs[key]["hint"] += "；" + str(target.get("hint", ""))
-                else:
-                    specs[key] = {**target, "hint": str(target.get("hint", "")), "mode": key[1], "at_ms": center}
-            targets = list(specs.values())
+            targets = review_targets(index, entries, targets)
             begin = monotonic()
             review_attempted = True
             observations = []
