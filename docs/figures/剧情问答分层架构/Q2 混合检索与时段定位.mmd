@@ -1,0 +1,18 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["原问题或去重后的补查问题<br/>限定原片摘要与已发布版本"] --> D["使用与入库相同的模型<br/>生成 2,048 维查询向量"]
+S --> K["提取汉字相邻二元词与拉丁词项<br/>计算逆文档频率权重"]
+D --> DV["按证据类型计算余弦相似度<br/>每类取 ≥ 0.70 的前 5 条"]
+K --> KW["按词项重合筛选<br/>每类取命中 ≥ 2 个词项的前 4 条"]
+DV --> MERGE["按证据 ID 合并通道命中<br/>保留通道、相似度和词项得分"]
+KW --> MERGE
+MERGE --> USE{{"调用方需要哪类证据？"}}
+USE -->|对白直答| H["仅取场景或章节并排序<br/>最多 8 条，返回 Q1 作定位提示"]
+USE -->|逐轮取证| E["将七类候选写入单题缓存<br/>同一证据保留各次命中来源"]
+E --> A["首搜先保留题面时码<br/>每次最多 3 个中心，自动中心间距 ≥ 12 秒"]
+A --> N["各读前后 6 秒的原行与帧记录<br/>补取紧邻的前后对白，避免断句"]
+N --> OUT["Q3　返回候选、时段、来源及新增线索"]
+classDef default fill:#fbf5eb,stroke:#89683f,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

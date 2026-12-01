@@ -29,12 +29,31 @@ class ChatResponse(ApiModel):
     model: str
 
 
-class StoryChatRequest(ChatRequest):
-    pass
+class StoryIndexRequest(ApiModel):
+    force: bool = False
+    title: str
+    local_path: str = ""
+    video_url: str = ""
+
+
+class StoryChatRequest(StoryIndexRequest):
+    playback_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    media_id: str = Field(min_length=1, max_length=120)
+    anchor_seconds: int | None = Field(default=None, ge=0)
+    messages: list[ChatMessage] = Field(min_length=1, max_length=12)
+
+
+class StoryCitation(ApiModel):
+    id: str
+    start_seconds: float = Field(ge=0)
+    end_seconds: float = Field(ge=0)
+    title: str
+    score: float = 0
+    thumbnail: str | None = None
 
 
 class StoryChatResponse(ChatResponse):
-    pass
+    citations: list[StoryCitation] = Field(default_factory=list)
 
 
 class VideoAnalysisRequest(ApiModel):
@@ -104,6 +123,7 @@ class RecommendationResponse(ApiModel):
 
 class VectorizeRequest(ApiModel):
     texts: list[str] = Field(min_length=1, max_length=128)
+    local_dimensions: int | None = Field(default=None, ge=128, le=4096)
 
 
 class VectorizeResponse(ApiModel):
@@ -113,6 +133,7 @@ class VectorizeResponse(ApiModel):
 
 
 class IndexVideoRequest(ApiModel):
+    evidence_version: str = ""
     knowledge_id: str
     title: str
     description: str = ""
@@ -172,3 +193,8 @@ class IndexJobResponse(ApiModel):
     message: str = ""
     error: str = ""
     result: IndexVideoResponse | None = None
+
+
+class StoryIndexJobResponse(IndexJobResponse):
+    source_sha256: str | None = None
+    evidence_version: str | None = None

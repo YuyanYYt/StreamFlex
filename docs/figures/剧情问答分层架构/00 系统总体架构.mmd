@@ -1,0 +1,39 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart LR
+subgraph OFF["离线建库"]
+direction TB
+A1["A1　片源登记与版本管理<br/>校验原片、解析音轨、决定复用或建库"]
+A2["A2　对白、字幕与疑难复听<br/>对齐原话和原画字幕，保留冲突"]
+A3["A3　视觉采样与时序语义<br/>帧、短片、场景、事件和章节"]
+A4["A4　向量索引与审计发布<br/>七类证据和来源关系一并发布"]
+A1 --> A2
+A1 --> A3
+A2 -. 同期对白 .-> A3
+A2 --> A4
+A3 --> A4
+A4 --> DB[("发布接口 ①<br/>版本、证据、向量与媒体引用")]
+end
+subgraph ON["在线问答"]
+direction TB
+Q1["Q1　版本校验与全片对白直答<br/>读取 ① 的版本，组装对白并作答"]
+Q2["Q2　混合检索与时段定位<br/>检索 ① 内的向量、原句与媒体记录"]
+Q3["Q3　证据判断与定向补查<br/>逐项给出依据并处理缺口"]
+Q4["Q4　定点原片核验<br/>读原帧、听原声或看短片"]
+Q5["Q5　答复生成与引用交付<br/>正文、可点击时段与追溯记录"]
+Q1 -->|取场景提示或转入深检| Q2
+Q2 -. 场景提示 .-> Q1
+Q2 --> Q3
+Q3 -. 定向补查 .-> Q2
+Q3 --> Q4
+Q4 -. 新观察 .-> Q3
+Q1 -->|直答通过| Q5
+Q3 -->|取证结束| Q5
+end
+OFF -->|① 就绪版本与索引| ON
+classDef default fill:#f0f5fb,stroke:#456780,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719
+class A1,A2,A3,A4,DB offline
+class Q1,Q5 online
+class Q2,Q3,Q4 review

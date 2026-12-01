@@ -1,5 +1,5 @@
 <template>
-  <div class="assistant-markdown" v-html="html" @wheel="handleWheel" />
+  <div class="assistant-markdown" v-html="html" @click="seekToClip" @wheel="handleWheel" />
 </template>
 
 <script setup>
@@ -10,10 +10,23 @@ const props = defineProps({
   content: {
     type: String,
     required: true
+  },
+  citations: {
+    type: Array,
+    default: () => []
   }
 })
+const emit = defineEmits(['seek'])
 
-const html = computed(() => renderAssistantMarkdown(props.content))
+const html = computed(() => renderAssistantMarkdown(props.content, props.citations))
+
+function seekToClip(event) {
+  const id = event.target.closest?.('a[data-story-clip]')?.dataset.storyClip
+  if (!id) return
+  event.preventDefault()
+  const clip = props.citations.find(item => item.id === id)
+  if (clip) emit('seek', clip.startSeconds)
+}
 
 function handleWheel(event) {
   const scrollable = event.target.closest?.('pre, .assistant-markdown__table')
@@ -69,9 +82,19 @@ function handleWheel(event) {
   color: var(--text-soft);
 }
 
-.assistant-markdown :deep(a) {
+.assistant-markdown :deep(a[href]) {
   color: #1d4ed8;
   text-underline-offset: 0.16em;
+}
+
+.assistant-markdown :deep(.assistant-markdown__clip) {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: #93b5ef;
+}
+
+.assistant-markdown :deep(.assistant-markdown__clip:hover) {
+  text-decoration-color: currentColor;
 }
 
 .assistant-markdown :deep(code) {

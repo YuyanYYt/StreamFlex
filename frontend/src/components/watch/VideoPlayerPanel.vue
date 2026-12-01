@@ -139,6 +139,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import http from '@/api/http'
 import { usePlaybackAccess } from '@/composables/usePlaybackAccess'
+import { useWatchStore } from '@/stores/watch'
 import { useToastStore } from '@/stores/toast'
 import { formatTimestamp } from '@/utils/formatters'
 
@@ -244,7 +245,9 @@ const {
   return http.post(`/media/${encodeURIComponent(mediaId)}/playback`, null, { signal })
 })
 
-watch(playbackUrl, () => {
+const playbackStore = useWatchStore()
+watch(playbackUrl, (url) => {
+  playbackStore.playbackUrl = url || ''
   videoDuration.value = 0
   isPlaying.value = false
   leaveTimeline()

@@ -1,0 +1,16 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S{{"上游依据来自哪条路径？"}} -->|Q1　已通过校验| F["采用一次生成的原答<br/>由有效对白引用还原区间"]
+S -->|Q3　逐轮核验结束| R["汇总已确认事实、证据引用、<br/>停止原因及尚未解决的疑点"]
+R --> FIN["依据单题证据生成最终正文<br/>区分原句、画面、角色转述及推断"]
+FIN --> E["核对正文引用的原句或核验记录<br/>仅有可追溯回看时，标为本题核验窗口"]
+F --> MAP["合并相同时段，保留原片绝对时间"]
+E --> MAP
+MAP --> META["按片源读取附近帧作缩略图<br/>用对白或核验要点生成片段标题"]
+META --> CARD["输出至多 4 个可回查片段<br/>生成标识、起止秒、标题与缩略图"]
+CARD --> VIEW["播放器渲染正文和片段卡片<br/>点击引用后跳转到对应原片时刻"]
+CARD --> LOG["保存本题证据记录、版本、请求回执<br/>以及各阶段耗时，供追溯与核对"]
+classDef default fill:#eef6f2,stroke:#427260,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

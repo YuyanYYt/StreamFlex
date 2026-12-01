@@ -38,3 +38,21 @@ test('escapes raw HTML and renders only explicit web links and image description
   assert.doesNotMatch(html, /<img\b/)
   assert.match(html, /&lt;图示&gt;/)
 })
+
+test('enables in-text seeking only for a clip from the same answer', () => {
+  const html = renderAssistantMarkdown(
+    '钥匙先在[红盒里](#clip-C1)，之后[拿去开门](#clip-C2)。',
+    [{ id: 'C1', startSeconds: 0, endSeconds: 5 }]
+  )
+  assert.match(html, /<a href="#clip-C1" data-story-clip="C1"[^>]*>红盒里<\/a>/)
+  assert.doesNotMatch(html, /href="#clip-C2"|data-story-clip="C2"|target="_blank"/)
+  assert.match(html, /拿去开门/)
+  assert.doesNotMatch(renderAssistantMarkdown('[红盒里](#clip-C1)'), /href=/)
+})
+
+test('inline clips beyond the four preview cards still seek', () => {
+  const links = [{id:'C5', startSeconds:70}]
+  const html = renderAssistantMarkdown('[窗外](#clip-C5)和[门边](#clip-C5)，[未知](#clip-C9)',links)
+  assert.equal((html.match(/data-story-clip="C5"/g) ?? []).length,2)
+  assert.doesNotMatch(html,/href="#clip-C9"/)
+})

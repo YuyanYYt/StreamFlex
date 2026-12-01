@@ -1,0 +1,11 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+q5fast["接收已通过校验的直答正文与对白引用"] --> q5map["按原始证据映射时段，合并重复区间"]
+q5deep["接收逐轮取证结果、停止原因及缺口"] --> q5gen["汇总生成正文<br/>区分原句、可见动作、角色转述与推断"]
+q5gen --> q5ref["核对正文引用的原句或原片观察<br/>必要时单列本题实际回看的窗口"]
+q5ref --> q5map
+q5map --> q5meta["从对应时段读取缩略图，生成片段标题"]
+q5meta --> q5cards["返回至多 4 个片段<br/>含标识、起止时间、标题和缩略图"]
+q5cards --> q5view["播放器展示正文与卡片，点击可跳转原片"]
+q5cards --> q5log["保存版本、实际输入、回执、证据轨迹和耗时"]
+classDef default fill:#eef6f2,stroke:#45715f,color:#192c24,stroke-width:1.2px

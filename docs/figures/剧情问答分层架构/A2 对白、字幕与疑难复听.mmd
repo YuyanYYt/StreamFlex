@@ -1,0 +1,22 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["A1　读取原片、时长及音轨信息"]
+S --> A{{"原片有音轨？"}}
+A -->|有| PCM["解码为 16 kHz 单声道<br/>按 120 秒分块，左右各扩 2 秒"]
+PCM --> ASR["原声转写并保留词级时码<br/>按句子中心去重，换算原片绝对时间"]
+A -->|无| N["建立空语音轨记录"]
+S --> F["每 0.2 秒采样字幕区域<br/>识别文字、位置与置信度"]
+F --> O["合并相邻的近似字幕<br/>保存代表帧、观察次数和起止时码"]
+ASR --> M["以一条转写匹配邻近 1–4 条字幕<br/>时间交并比 ≥ 0.52，文本相似度 ≥ 0.68"]
+O --> M
+M --> G{{"多帧字幕一致，且称谓、人称、<br/>否定或施受词存在差异？"}}
+G -->|是| J["合并相邻冲突，裁取同期音频<br/>仅凭原声记录原话、清晰度与不确定处"]
+G -->|否| P["保留原始语音与字幕记录"]
+N --> P
+O --> P
+J --> DB[("A4　字幕与转写证据<br/>复听作为独立转写记录关联原行")]
+P --> DB
+classDef default fill:#f0f5fb,stroke:#456780,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

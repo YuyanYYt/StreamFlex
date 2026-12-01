@@ -1,0 +1,174 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+subgraph A1["A1　片源登记与版本管理"]
+direction TB
+a1s["上传或重建任务"] --> a1t{"片源来自哪里？"}
+a1t -->|本地上传| a1l["校验文件路径、允许目录和视频类型"]
+a1t -->|远程片源| a1r["下载或复用缓存，检查地址、大小与视频流"]
+a1l --> a1p["探测时长及音轨，计算原片 SHA-256"]
+a1r --> a1p
+a1p --> a1k["按原片摘要加建库锁，查询活动版本"]
+a1k --> a1v{"已有就绪版本且无需重建？"}
+a1v -->|是| a1ok["返回原片摘要与版本回执"]
+a1v -->|否| a1new["建立候选版本，保留阶段结果"]
+a1new --> a1media[("原始媒体及带版本的工作目录")]
+end
+subgraph A2["A2　对白、字幕与疑难复听"]
+direction TB
+a2s["读取原片、时长与音轨信息"] --> a2a{"有音轨？"}
+a2a -->|有| a2pcm["16 kHz 单声道，120 秒分块<br/>左右各扩 2 秒"]
+a2pcm --> a2asr["转写原声，保留句级和词级时码<br/>按中心点去重，换算原片时间"]
+a2a -->|无| a2empty["登记空语音轨"]
+a2s --> a2f["每 0.2 秒采样字幕区域<br/>识别文字、位置与置信度"]
+a2f --> a2ocr["合并连续近似字幕<br/>保留代表帧、观测次数和时段"]
+a2asr --> a2align["每句转写匹配邻近 1–4 条字幕<br/>时间交并比 ≥ 0.52，文字相似度 ≥ 0.68"]
+a2ocr --> a2align
+a2align --> a2g{"多帧字幕一致，且人称、称谓、<br/>否定或施受词有冲突？"}
+a2g -->|是| a2hear["合并相邻冲突，截取原声复听<br/>另存原话、清晰度与未决之处"]
+a2g -->|否| a2out[("按时码保留各版原文和来源")]
+a2hear --> a2out
+a2asr --> a2out
+a2ocr --> a2out
+a2empty --> a2out
+end
+subgraph A3["A3　视觉采样与时序语义"]
+direction TB
+a3s["读取原片与完整时间轴"] --> a3f["每 2 秒采一张原画帧"]
+a3s --> a3c["短片窗长 2 秒，步长 1 秒<br/>末窗覆盖片尾"]
+a3w["同期对白及可用词级时码"] --> a3join["把同窗词语和原行关联到短片"]
+a3c --> a3join
+a3s --> a3win["场景窗长 27 秒，步长 24 秒<br/>末窗贴齐片尾"]
+a3win --> a3scene["结合同期对白、原画和帧记录<br/>生成带出处的场景描述"]
+a3f --> a3scene
+a3w --> a3scene
+a3scene --> a3event["提取事件、行动人和对象"]
+a3scene --> a3chapter["按 120 秒归纳场景与事件"]
+a3event --> a3chapter
+a3f --> a3out[("帧、短片、场景、事件、章节及来源")]
+a3join --> a3out
+a3scene --> a3out
+a3event --> a3out
+a3chapter --> a3out
+end
+subgraph A4["A4　向量索引、审计与发布"]
+direction TB
+a4db[("暂存七类证据、时码、来源关系和媒体路径")] --> a4type{"采用哪种编码输入？"}
+a4type -->|字幕、转写、事件、章节| a4txt["文本"]
+a4type -->|原帧| a4img["图像"]
+a4type -->|短片、场景| a4vid["视频及可用文本"]
+a4txt --> a4vec["生成 2,048 维向量，按证据 ID 回写"]
+a4img --> a4vec
+a4vid --> a4vec
+a4vec --> a4audit["检查时间覆盖、素材路径、维度、有限值和非零向量"]
+a4audit --> a4hash{"提交前原片校验值仍匹配？"}
+a4hash -->|否| a4err["报告失败，保留原活动版本"]
+a4hash -->|是| a4tx["开启发布事务<br/>写入证据、关系、版本摘要和推导回执"]
+a4tx --> a4check{"各类数量与维度一致，<br/>逐条回读的向量字节一致？"}
+a4check -->|否| a4rollback["回滚事务"] --> a4err
+a4check -->|是| a4active[("提交不可变证据版本，切换活动指针")]
+end
+subgraph Q1["Q1　版本校验与全片对白直答"]
+direction TB
+q1s["用户问题、影片标识与可选时码"] --> q1perm["校验播放权限，解析当前原片"]
+q1perm --> q1match{"原片与已发布索引匹配？"}
+q1match -->|否| q1err["返回索引未就绪状态"]
+q1match -->|是| q1pin["为本题固定证据版本"]
+q1pin --> q1vis{"本轮问题明确要求视觉辨认？"}
+q1vis -->|是| q1reset["从原问题启动逐轮取证<br/>建立独立单题缓存"]
+q1vis -->|否| q1read["读取全片字幕和全部疑难复听<br/>用语音转写补齐字幕空档"]
+q1read --> q1group["同源同文间隔小于 650 毫秒去重<br/>按 10 秒分组，保留对白编号与时码"]
+q1group --> q1fit{"有字幕，且对白 ≤ 22,000 字符？"}
+q1fit -->|否| q1reset
+q1fit -->|是| q1hint["向检索服务请求本题的场景或章节提示"]
+q1pack["组装原问题、全片对白及检索提示"] --> q1gen["一次生成可答状态、正文、引用或缺口"]
+q1gen --> q1valid{"可回答、正文非空、引用均有效<br/>且至少引用一组对白？"}
+q1valid -->|否| q1reset
+q1valid -->|是| q1done["交付已通过检查的原答"]
+end
+subgraph Q2["Q2　混合检索与时段定位"]
+direction TB
+q2s["接收查询及用途，限定同一原片版本"] --> q2v["问题向量化"]
+q2s --> q2k["提取相邻汉字二元词和拉丁词项"]
+q2v --> q2dense["每类取余弦相似度 ≥ 0.70 的前 5 条"]
+q2k --> q2lex["按词项权重排序<br/>每类取命中至少 2 个词项的前 4 条"]
+q2dense --> q2merge["按证据 ID 去重，保留通道与得分"]
+q2lex --> q2merge
+q2merge --> q2mode{"此次检索用于什么？"}
+q2mode -->|直答提示| q2hint["仅保留场景或章节，最多 8 条"]
+q2mode -->|首搜或补搜| q2pool["七类候选加入单题缓存"]
+q2pool --> q2anchor["首搜优先题面时码，每次最多 3 个中心<br/>自动中心与已选中心相距至少 12 秒"]
+q2anchor --> q2near["各读前后 6 秒的原行与帧记录<br/>兼取紧邻的前后对白"]
+q2near --> q2out["返回候选证据、来源、时段及新增线索"]
+end
+subgraph Q3["Q3　证据判断与定向补查"]
+direction TB
+q3cache[("更新单题缓存，保留证据 ID、时段与查证历史")] --> q3limit{"还可进行证据判断？"}
+q3limit -->|已满 8 轮| q3part["保留已确认部分及具体缺口"]
+q3limit -->|是| q3judge["逐项检查原句、带对白的短片或核验观察<br/>给出支持程度、引用和待查事实"]
+q3judge --> q3valid{"输出格式与动作有效？"}
+q3valid -->|否| q3retry["同轮修正一次"]
+q3retry -->|仍无效| q3part
+q3retry -->|有效| q3act
+q3valid -->|是| q3act{"现有依据能回答，还是需要补哪一项？"}
+q3act -->|要点已有依据| q3ok["交付已确认要点与对应证据"]
+q3act -->|缺另一场事件| q3gap["生成 1–2 个不同的补查问题<br/>通常至多 2 轮，有相关新线索才开放第 3 轮"]
+q3gap --> q3allow{"有未查过且符合轮次条件的问题？"}
+q3allow -->|是| q3search["并行补搜，再接收新候选"]
+q3allow -->|否| q3used["记录该动作已耗尽"] --> q3cache
+q3act -->|时段已知，话轮不全| q3local["按焦点与原词读前后 8 秒<br/>按半秒位置和焦点证据去重"]
+q3local --> q3cache
+q3act -->|须辨原话或动作| q3target["提交待核事实、锚点与媒体类型"]
+q3act -->|可行步骤已尽| q3part
+end
+subgraph Q4["Q4　定点原片核验"]
+direction TB
+q4s["接收已见证据 ID、核验目标与媒体类型"] --> q4can{"可以定位且尚有核验次数？"}
+q4can -->|否| q4gap["返回具体缺口，选择其他可行动作"]
+q4can -->|是| q4win["截取约 12 秒，限制在原片边界内"]
+q4win --> q4dedup["按窗口和媒体类型去重<br/>每题最多 1 轮，至多 2 个目标并行"]
+q4dedup --> q4kind{"需要核对哪种原始信息？"}
+q4kind -->|字幕或静态画面| q4frame["优先读已存原帧，按需补帧"]
+q4kind -->|同期原话| q4audio["截取原声音轨，无音轨则记录限制"]
+q4kind -->|连续动作| q4video["读取连续短片及可用同期原声"]
+q4frame --> q4obs["记录原话、动作、方向、对象、否定及未知处"]
+q4audio --> q4obs
+q4video --> q4obs
+q4obs --> q4out["追加独立观察和原片时段<br/>保留成功记录、失败目标与新线索"]
+end
+subgraph Q5["Q5　答复生成与引用交付"]
+direction TB
+q5fast["接收已通过校验的直答正文与对白引用"] --> q5map["按原始证据映射时段，合并重复区间"]
+q5deep["接收逐轮取证结果、停止原因及缺口"] --> q5gen["汇总生成正文<br/>区分原句、可见动作、角色转述与推断"]
+q5gen --> q5ref["核对正文引用的原句或原片观察<br/>必要时单列本题实际回看的窗口"]
+q5ref --> q5map
+q5map --> q5meta["从对应时段读取缩略图，生成片段标题"]
+q5meta --> q5cards["返回至多 4 个片段<br/>含标识、起止时间、标题和缩略图"]
+q5cards --> q5view["播放器展示正文与卡片，点击可跳转原片"]
+q5cards --> q5log["保存版本、实际输入、回执、证据轨迹和耗时"]
+end
+a1media -->|音轨与原画| a2s
+a1media -->|原片与时轴| a3s
+a2out -->|同期对白| a3w
+a2out -->|原句与复听记录| a4db
+a3out -->|视觉与时序证据| a4db
+a4active -. 发布回执 .-> a1ok
+a4active -. 就绪版本清单 .-> q1match
+a4active -. 已发布的证据版本 .-> q2s
+q1hint -->|用于直答提示| q2s
+q2hint -->|相关场景与章节| q1pack
+q1reset -->|用于逐轮取证| q2s
+q2out -->|首搜或补搜结果| q3cache
+q3search -->|新问题再次向量化| q2s
+q3target -->|须核验的目标| q4s
+a1media -. 按时码读取原片 .-> q4win
+q4out -->|核验结果与新线索| q3cache
+q4gap -->|未能核验的原因| q3cache
+q1done -->|直答正文| q5fast
+q3ok -->|已获支持的事实| q5deep
+q3part -->|部分事实与未决疑点| q5deep
+classDef offline fill:#eef4fa,stroke:#42627d,color:#182b39,stroke-width:1.2px
+class a1s,a1t,a1l,a1r,a1p,a1k,a1v,a1ok,a1new,a1media,a2s,a2a,a2pcm,a2asr,a2empty,a2f,a2ocr,a2align,a2g,a2hear,a2out,a3s,a3f,a3c,a3w,a3join,a3win,a3scene,a3event,a3chapter,a3out,a4db,a4type,a4txt,a4img,a4vid,a4vec,a4audit,a4hash,a4err,a4tx,a4check,a4rollback,a4active offline
+classDef online fill:#eef6f2,stroke:#45715f,color:#192c24,stroke-width:1.2px
+class q1s,q1perm,q1match,q1err,q1pin,q1vis,q1reset,q1read,q1group,q1fit,q1hint,q1pack,q1gen,q1valid,q1done,q5fast,q5map,q5deep,q5gen,q5ref,q5meta,q5cards,q5view,q5log online
+classDef review fill:#faf3e8,stroke:#896a42,color:#33271c,stroke-width:1.2px
+class q2s,q2v,q2k,q2dense,q2lex,q2merge,q2mode,q2hint,q2pool,q2anchor,q2near,q2out,q3cache,q3limit,q3part,q3judge,q3valid,q3retry,q3act,q3ok,q3gap,q3allow,q3search,q3used,q3local,q3target,q4s,q4can,q4gap,q4win,q4dedup,q4kind,q4frame,q4audio,q4video,q4obs,q4out review

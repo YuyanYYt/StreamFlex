@@ -116,6 +116,16 @@ PyAV 按视频时长动态抽取代表帧。默认每 15 秒一帧、至少 8 �
 | `AUDIO_SUMMARY_STRICT` | true | 设为 false 时音轨概要失败会降级为仅画面理解 |
 | `INDEX_MAX_CONCURRENT_JOBS` | 2 | 同时执行的入库任务数 |
 
+## 播放器剧情问答
+
+上传中心通过 `/v1/story-index-jobs` 建立剧情证据库。任务回执包含原片 SHA-256 和已发布版本。后台沿用这些场景和原帧生成目录、搜索与推荐资料。播放器通过 `/v1/story-chat` 固定读取当前原片的一个证据版本，结果包含正文、可跳转时段和缩略图。
+
+新建库默认使用方舟套餐的豆包流式语音识别 2.0 单流接口（`bigmodel_nostream`）处理对齐到原片时间轴的 16 kHz 音轨，保存句级和词级时码。疑难短段由 Seed 2.1 Lite 复听，画面字幕由本机 Vision 识别。配置 `STORY_ASR_ENGINE=whisper` 可显式选择本机转写。两种引擎各有独立暂存。已发布影片继续使用现有证据，上传中心的“重建”操作会按当前配置重新处理。索引存储在 PostgreSQL 的 `story_dialogue`，媒体和暂存位于 `STORY_DATA_DIR`。
+
+剧情回答由 Seed 2.0 Mini 默认思考档生成。直答和取证汇总都将引用绑在对应的正文短语上。播放器显示自然语言，点击短语可跳转到原片，最多加载四张预览图。外链的已缓存原片由播放和问答共用。分离部署时，两端可用 `STREAMFLEX_STORY_SOURCE_CACHE` 指定同一媒体目录。
+
+[系统总图与子系统流程](../docs/figures/剧情问答分层架构/全部可编辑流程图.md)
+
 ## 主要接口
 
 - `POST /v1/index-jobs`、`GET /v1/index-jobs/{jobId}`：上传入库任务（理解、切块、向量化）与进度。

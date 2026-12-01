@@ -1,0 +1,17 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+q4s["接收已见证据 ID、核验目标与媒体类型"] --> q4can{"可以定位且尚有核验次数？"}
+q4can -->|否| q4gap["返回具体缺口，选择其他可行动作"]
+q4can -->|是| q4win["截取约 12 秒，限制在原片边界内"]
+q4win --> q4dedup["按窗口和媒体类型去重<br/>每题最多 1 轮，至多 2 个目标并行"]
+q4dedup --> q4kind{"需要核对哪种原始信息？"}
+q4kind -->|字幕或静态画面| q4frame["优先读已存原帧，按需补帧"]
+q4kind -->|同期原话| q4audio["截取原声音轨，无音轨则记录限制"]
+q4kind -->|连续动作| q4video["读取连续短片及可用同期原声"]
+q4frame --> q4obs["记录原话、动作、方向、对象、否定及未知处"]
+q4audio --> q4obs
+q4video --> q4obs
+q4obs --> q4out["追加独立观察和原片时段<br/>保留成功记录、失败目标与新线索"]
+q4gap --> next["交 Q3 重新判断"]
+q4out --> next
+classDef default fill:#faf3e8,stroke:#896a42,color:#33271c,stroke-width:1.2px

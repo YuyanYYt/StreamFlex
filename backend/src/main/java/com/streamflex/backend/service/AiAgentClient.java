@@ -1,6 +1,7 @@
 package com.streamflex.backend.service;
 
 import com.streamflex.backend.config.AiProperties;
+import com.streamflex.backend.dto.AiCitation;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
@@ -17,6 +18,7 @@ import org.springframework.web.client.RestClientResponseException;
 public class AiAgentClient {
 
     private final RestClient restClient;
+    private final RestClient storyRestClient;
     private final Semaphore requestSlots;
     private final ObjectMapper objectMapper;
 
@@ -32,6 +34,10 @@ public class AiAgentClient {
             builder.defaultHeader("X-Agent-Token", properties.getAgentToken());
         }
         this.restClient = builder.build();
+        SimpleClientHttpRequestFactory storyFactory = new SimpleClientHttpRequestFactory();
+        storyFactory.setConnectTimeout(Duration.ofSeconds(3));
+        storyFactory.setReadTimeout(Duration.ofSeconds(Math.max(5, properties.getStoryReadTimeoutSeconds())));
+        this.storyRestClient = builder.requestFactory(storyFactory).build();
         this.requestSlots = new Semaphore(Math.max(1, properties.getMaxConcurrentRequests()), true);
         this.objectMapper = objectMapper;
     }
@@ -40,8 +46,8 @@ public class AiAgentClient {
         return execute("/v1/chat", new AgentChatRequest(systemPrompt, messages), AgentChatResponse.class);
     }
 
-    public AgentChatResponse storyChat(String systemPrompt, List<AgentChatMessage> messages) {
-        return execute("/v1/story-chat", new AgentChatRequest(systemPrompt, messages), AgentChatResponse.class);
+    public AgentStoryResponse storyChat(AgentStoryRequest request) {
+        return execute("/v1/story-chat", request, AgentStoryResponse.class);
     }
 
     public AgentVideoAnalysisResponse analyzeVideo(AgentVideoAnalysisRequest request) {
@@ -53,7 +59,11 @@ public class AiAgentClient {
     }
 
     public AgentVectorizeResponse vectorize(List<String> texts) {
-        return execute("/v1/vectorize", new AgentVectorizeRequest(texts), AgentVectorizeResponse.class);
+        return execute("/v1/vectorize", new AgentVectorizeRequest(texts, null), AgentVectorizeResponse.class);
+    }
+
+    public AgentVectorizeResponse vectorizeLocal(List<String> texts, int dimensions) {
+        return execute("/v1/vectorize", new AgentVectorizeRequest(texts, dimensions), AgentVectorizeResponse.class);
     }
 
     /** Queues understanding, chunking and embedding of one video on the agent. */
@@ -61,11 +71,23 @@ public class AiAgentClient {
         return execute("/v1/index-jobs", request, AgentIndexJobResponse.class);
     }
 
+    public AgentIndexJobResponse submitStoryIndexJob(AgentStoryIndexRequest request) {
+        return execute("/v1/story-index-jobs", request, AgentIndexJobResponse.class);
+    }
+
     /** Polls an index job. Cheap, so it does not occupy a model request slot. */
     public AgentIndexJobResponse getIndexJob(String jobId) {
+        return getIndexJob("/v1/index-jobs/{jobId}", jobId);
+    }
+
+    public AgentIndexJobResponse getStoryIndexJob(String jobId) {
+        return getIndexJob("/v1/story-index-jobs/{jobId}", jobId);
+    }
+
+    private AgentIndexJobResponse getIndexJob(String path, String jobId) {
         try {
             AgentIndexJobResponse response = restClient.get()
-                .uri("/v1/index-jobs/{jobId}", jobId)
+                .uri(path, jobId)
                 .retrieve()
                 .body(AgentIndexJobResponse.class);
             if (response == null) {
@@ -91,7 +113,8 @@ public class AiAgentClient {
             if (!acquired) {
                 throw new AgentUnavailableException("AI 请求繁忙，请稍后重试");
             }
-            T response = restClient.post()
+            RestClient client = request instanceof AgentStoryRequest ? storyRestClient : restClient;
+            T response = client.post()
                 .uri(path)
                 .body(request)
                 .retrieve()
@@ -103,9 +126,10 @@ public class AiAgentClient {
         } catch (AgentUnavailableException exception) {
             throw exception;
         } catch (RestClientResponseException exception) {
-            throw new AgentUnavailableException(
-                extractAgentError(exception)
-            );
+            if (request instanceof AgentStoryRequest && exception.getStatusCode().value() == 409) {
+                throw new StoryIndexNotReadyException(extractAgentError(exception));
+            }
+            throw new AgentUnavailableException(extractAgentError(exception));
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new AgentUnavailableException("AI Agent 请求被中断");
@@ -133,6 +157,15 @@ public class AiAgentClient {
 
     public record AgentChatMessage(String role, String content) {
     }
+
+    public record AgentStoryRequest(
+        String mediaId, String title, String localPath, String videoUrl, Integer anchorSeconds, List<AgentChatMessage> messages,
+        String playbackDigest
+    ) {}
+
+    public record AgentStoryResponse(String reply, String model, List<AiCitation> citations) {}
+
+    public record AgentStoryIndexRequest(String title, String localPath, String videoUrl, boolean force) {}
 
     public record AgentChatRequest(String systemPrompt, List<AgentChatMessage> messages) {
     }
@@ -201,7 +234,7 @@ public class AiAgentClient {
     public record AgentRecommendationResponse(List<String> mediaIds, String reason, String model) {
     }
 
-    public record AgentVectorizeRequest(List<String> texts) {
+    public record AgentVectorizeRequest(List<String> texts, Integer localDimensions) {
     }
 
     public record AgentVectorizeResponse(List<List<Double>> vectors, String model, int dimensions) {
@@ -213,8 +246,12 @@ public class AiAgentClient {
         String description,
         String videoUrl,
         String localPath,
-        double fps
+        double fps,
+        String evidenceVersion
     ) {
+        public AgentIndexVideoRequest(String knowledgeId, String title, String description, String videoUrl, String localPath, double fps) {
+            this(knowledgeId, title, description, videoUrl, localPath, fps, "");
+        }
     }
 
     public record AgentIndexJobResponse(
@@ -224,8 +261,15 @@ public class AiAgentClient {
         int progress,
         String message,
         String error,
-        AgentIndexVideoResponse result
+        AgentIndexVideoResponse result,
+        String sourceSha256,
+        String evidenceVersion
     ) {
+        public AgentIndexJobResponse(String jobId, String status, String stage, int progress,
+                                     String message, String error, AgentIndexVideoResponse result) {
+            this(jobId, status, stage, progress, message, error, result, null, null);
+        }
+
 
         public boolean succeeded() {
             return "SUCCEEDED".equals(status);
@@ -285,6 +329,12 @@ public class AiAgentClient {
     public static class AgentUnavailableException extends RuntimeException {
 
         public AgentUnavailableException(String message) {
+            super(message);
+        }
+    }
+
+    public static class StoryIndexNotReadyException extends AgentUnavailableException {
+        public StoryIndexNotReadyException(String message) {
             super(message);
         }
     }

@@ -1,0 +1,20 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["A2、A3　证据、媒体及来源关系"] --> ST[("本地暂存库<br/>字幕、转写、帧、短片、场景、事件、章节")]
+ST --> T{{"当前记录使用哪类输入？"}}
+T -->|字幕、转写、事件、章节| A["输入证据文本"]
+T -->|原画帧| B["输入原帧图像"]
+T -->|短片、场景| C["输入视频及可用文字"]
+A --> V["编码到同一 2,048 维向量空间<br/>按证据标识回写，重试只处理待完成项"]
+B --> V
+C --> V
+V --> AUD["核验时间窗覆盖、媒体存在性<br/>检查维度、有限值与非零向量"]
+AUD --> HASH["复核原片摘要，计算证据版本摘要<br/>校验失败时终止本次发布"]
+HASH --> COPY["按原片取得发布锁，开启事务<br/>写入版本、证据、来源关系、推导回执"]
+COPY --> CHECK{{"分类行数、模型与维度一致，<br/>逐条回读向量字节相同？"}}
+CHECK -->|否| ERR["回滚事务并报告失败"]
+CHECK -->|是| OK[("登记不可变证据版本并切换活动指针<br/>单次问答固定读取所选版本")]
+classDef default fill:#f0f5fb,stroke:#456780,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

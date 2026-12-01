@@ -19,6 +19,7 @@ import com.streamflex.backend.model.UserAccount;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,19 +34,23 @@ public class AdminService {
     private final MediaAnalyticsService mediaAnalyticsService;
     private final RagKnowledgeService ragKnowledgeService;
     private final PlaybackService playbackService;
+    private final VideoIndexService videoIndexService;
+    private final ApplicationEventPublisher events;
 
     public AdminService(
         ContentService contentService,
         UserService userService,
         MediaAnalyticsService mediaAnalyticsService,
         RagKnowledgeService ragKnowledgeService,
-        PlaybackService playbackService
+        PlaybackService playbackService, VideoIndexService videoIndexService, ApplicationEventPublisher events
     ) {
         this.contentService = contentService;
         this.userService = userService;
         this.mediaAnalyticsService = mediaAnalyticsService;
         this.ragKnowledgeService = ragKnowledgeService;
         this.playbackService = playbackService;
+        this.videoIndexService = videoIndexService;
+        this.events = events;
     }
 
     public AdminDashboardResponse getDashboard() {
@@ -150,6 +155,8 @@ public class AdminService {
         playbackService.validatePublication(media);
         if (isUploadedVideo(videoUrl)) {
             ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
+        } else {
+            events.publishEvent(videoIndexService.registerSavedSource(media));
         }
         return toAdminMediaView(media);
     }
@@ -168,6 +175,7 @@ public class AdminService {
             ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
         } else if (videoChanged) {
             ragKnowledgeService.deleteByMediaId(mediaId);
+            events.publishEvent(videoIndexService.registerSavedSource(media));
         }
         return toAdminMediaView(media);
     }

@@ -1,0 +1,19 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["Q3　提供待核事实、已见证据 ID<br/>以及需要的媒体类型"] --> C{{"尚有核验次数，且能定位原片？"}}
+C -->|否| G["返回 Q3，保留缺口或选择其他动作"]
+C -->|是| W["校正时码，截取约 12 秒窗口<br/>限制在原片边界内"]
+W --> B["按窗口与媒体类型去重<br/>每题 1 轮、至多 2 个目标并行"]
+B --> M{{"需要核对什么？"}}
+M -->|文字或静态画面| F["优先读取已存原帧<br/>必要时按采样点从原片补帧"]
+M -->|同期原话| A["截取同期音轨<br/>无音轨时记录可确认的限制"]
+M -->|连续动作| V["截取短片，保留可用原声<br/>核对先后、方向与施受关系"]
+F --> O["记录原话、动作、对象、否定及未知处<br/>保留原片时段、素材类型与回执"]
+A --> O
+V --> O
+O --> CACHE[("追加成功取得的独立观察<br/>保留关联时段及失败或未决的目标")]
+CACHE --> N["Q3　重新检查依据<br/>新人物或新事件可交 Q2 再查"]
+classDef default fill:#fbf5eb,stroke:#89683f,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

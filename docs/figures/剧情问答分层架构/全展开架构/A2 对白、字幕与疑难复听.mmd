@@ -1,0 +1,19 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+a2s["读取原片、时长与音轨信息"] --> a2a{"有音轨？"}
+a2a -->|有| a2pcm["16 kHz 单声道，120 秒分块<br/>左右各扩 2 秒"]
+a2pcm --> a2asr["转写原声，保留句级和词级时码<br/>按中心点去重，换算原片时间"]
+a2a -->|无| a2empty["登记空语音轨"]
+a2s --> a2f["每 0.2 秒采样字幕区域<br/>识别文字、位置与置信度"]
+a2f --> a2ocr["合并连续近似字幕<br/>保留代表帧、观测次数和时段"]
+a2asr --> a2align["每句转写匹配邻近 1–4 条字幕<br/>时间交并比 ≥ 0.52，文字相似度 ≥ 0.68"]
+a2ocr --> a2align
+a2align --> a2g{"多帧字幕一致，且人称、称谓、<br/>否定或施受词有冲突？"}
+a2g -->|是| a2hear["合并相邻冲突，截取原声复听<br/>另存原话、清晰度与未决之处"]
+a2g -->|否| a2out[("按时码保留各版原文和来源")]
+a2hear --> a2out
+a2asr --> a2out
+a2ocr --> a2out
+a2empty --> a2out
+a2out --> next["向 A3 提供同期对白，向 A4 提供原始证据"]
+classDef default fill:#eef4fa,stroke:#42627d,color:#182b39,stroke-width:1.2px

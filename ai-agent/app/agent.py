@@ -41,8 +41,6 @@ from .models import (
     IndexVideoResponse,
     RecommendationRequest,
     RecommendationResponse,
-    StoryChatRequest,
-    StoryChatResponse,
     VectorizeRequest,
     VectorizeResponse,
     VideoChapter,
@@ -257,13 +255,13 @@ class StreamFlexAgent:
         self.video_model = os.environ.get("ARK_VIDEO_MODEL", base_model).strip()
         self.audio_model = os.environ.get(
             "ARK_AUDIO_MODEL",
-            "doubao-seed-2-0-lite-260428",
+            "doubao-seed-2.1-lite",
         ).strip()
         self.client = Ark(
             api_key=api_key,
             base_url=os.environ.get(
                 "ARK_BASE_URL",
-                "https://ark.cn-beijing.volces.com/api/v3",
+                "https://ark.cn-beijing.volces.com/api/plan/v3",
             ).rstrip("/"),
         )
         project_root = Path(__file__).resolve().parents[2]
@@ -298,7 +296,7 @@ class StreamFlexAgent:
         self.max_inline_bytes = int(
             os.environ.get("VIDEO_MAX_INLINE_BYTES", "20971520")
         )
-        self.embedding_model = os.environ.get("ARK_EMBEDDING_MODEL", "").strip()
+        self.embedding_model = os.environ.get("ARK_EMBEDDING_MODEL", "doubao-embedding-vision-251215").strip()
         self.embedding_dimensions = max(128, int(os.environ.get("EMBEDDING_DIMENSIONS", "512")))
         # Vision embedding models use the multimodal endpoint: one request per
         # chunk, optionally fusing the chunk text with a key frame of its segment.
@@ -346,26 +344,6 @@ class StreamFlexAgent:
             reasoning_effort="minimal",
         )
         return ChatResponse(reply=reply, model=self.chat_model)
-
-    def story_chat(self, request: StoryChatRequest) -> StoryChatResponse:
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "system",
-                "content": (
-                    request.system_prompt
-                    + "\n你是独立的剧情与视频内容解析 AI，不承担影片推荐。"
-                    "只依据当前视频的 RAG 证据回答；证据不足时明确说明，不得补写或猜测。"
-                ),
-            }
-        ]
-        messages.extend(message.model_dump() for message in request.messages)
-        reply = self._complete(
-            messages,
-            model=self.story_model,
-            temperature=0.2,
-            reasoning_effort="minimal",
-        )
-        return StoryChatResponse(reply=reply, model=self.story_model)
 
     def analyze_video(self, request: VideoAnalysisRequest) -> VideoAnalysisResponse:
         audio_summaries, audio_track_present = self._summarize_audio(request)
@@ -469,6 +447,13 @@ class StreamFlexAgent:
         texts = [text.strip() for text in request.texts if text and text.strip()]
         if len(texts) != len(request.texts):
             raise ValueError("向量化文本不能为空")
+        if request.local_dimensions is not None:
+            dimensions = request.local_dimensions
+            return VectorizeResponse(
+                vectors=[self._local_vector(text, dimensions) for text in texts],
+                model=f"local-char-ngram-{dimensions}d-v1",
+                dimensions=dimensions,
+            )
         vectors, model, dimensions, _ = self._embed(texts)
         return VectorizeResponse(vectors=vectors, model=model, dimensions=dimensions)
 
@@ -488,6 +473,18 @@ class StreamFlexAgent:
         """
 
         report = progress or _no_progress
+        if request.evidence_version:
+            from .dialogue import catalog_material
+            source, segments, frames = catalog_material(request)
+            report("FUSION", 72, "从已发布的场景和原帧生成影片资料")
+            keyframes = {}
+            if self.embedding_keyframes and self.embedding_multimodal and frames:
+                for segment in segments:
+                    center = 500 * (segment["start_seconds"] + segment["end_seconds"])
+                    _, frame = min(frames, key=lambda item: abs(item[0] - center))
+                    keyframes[segment["index"]] = "data:image/jpeg;base64," + base64.b64encode(Path(frame).read_bytes()).decode()
+            return self._catalog_result(request, report, source.duration_ms / 1000, segments, [],
+                                        source.has_audio, None, keyframes, len(frames), "published-story-scenes")
         if request.video_url.startswith("http://"):
             raise ValueError("远程视频地址必须使用 HTTPS")
         if not request.local_path:
@@ -532,13 +529,13 @@ class StreamFlexAgent:
 
         report("FUSION", 72, "融合片段笔记，生成摘要、章节与看点")
         inline_video = path.stat().st_size <= self.max_inline_bytes
-        fused = self._fuse_segments(
-            request,
-            path if inline_video else None,
-            duration,
-            segments,
-            audio_summaries,
-        )
+        return self._catalog_result(request, report, duration, segments, audio_summaries, audio_present,
+                                    path if inline_video else None, self._window_keyframes(frame_buckets, sampled),
+                                    len(sampled), "segmented-frames+inline-video" if inline_video else "segmented-frames")
+
+    def _catalog_result(self, request, report, duration, segments, audio_summaries, audio_present,
+                        inline_path, keyframes, sampled_count, sampling_mode):
+        fused = self._fuse_segments(request, inline_path, duration, segments, audio_summaries)
         chapters = self._parse_chapters(fused.get("chapters"))
         highlights = self._parse_highlights(fused.get("highlights"), duration)
         summary = str(fused.get("summary", "")).strip()
@@ -568,7 +565,6 @@ class StreamFlexAgent:
         if not drafts:
             raise RuntimeError("未生成任何知识分块")
 
-        keyframes = self._window_keyframes(frame_buckets, sampled)
         images = [
             keyframes.get(draft.window_index)
             if draft.chunk_type == CHUNK_SEGMENT and draft.window_index is not None
@@ -603,10 +599,8 @@ class StreamFlexAgent:
             audio_track_present=audio_present,
             audio_summary_model=self.audio_model if audio_summaries else "",
             model=self.video_model,
-            sampling_mode=(
-                "segmented-frames+inline-video" if inline_video else "segmented-frames"
-            ),
-            sampled_frames=len(sampled),
+            sampling_mode=sampling_mode,
+            sampled_frames=sampled_count,
             embedding_model=embedding_model,
             embedding_dimensions=dimensions,
             multimodal_embedding=multimodal,
@@ -1304,7 +1298,8 @@ class StreamFlexAgent:
         highlights.sort(key=lambda highlight: highlight.start_seconds)
         return highlights[:5]
 
-    def _local_vector(self, text: str) -> list[float]:
+    def _local_vector(self, text: str, dimensions: int | None = None) -> list[float]:
+        dimensions = self.embedding_dimensions if dimensions is None else dimensions
         normalized = re.sub(r"\s+", " ", text.lower()).strip()
         compact = normalized.replace(" ", "")
         features: list[str] = []
@@ -1312,11 +1307,11 @@ class StreamFlexAgent:
         for width in (1, 2, 3):
             features.extend(compact[index : index + width] for index in range(max(0, len(compact) - width + 1)))
 
-        vector = [0.0] * self.embedding_dimensions
+        vector = [0.0] * dimensions
         for feature in features:
             digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
             raw = int.from_bytes(digest, "big", signed=False)
-            index = raw % self.embedding_dimensions
+            index = raw % dimensions
             sign = 1.0 if (raw >> 63) == 0 else -1.0
             vector[index] += sign
         norm = math.sqrt(sum(value * value for value in vector))

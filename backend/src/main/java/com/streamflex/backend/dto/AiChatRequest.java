@@ -11,6 +11,7 @@ public record AiChatRequest(
     List<@Valid AiChatMessageRequest> messages,
 
     @Size(max = 120, message = "媒体标识过长")
-    String mediaId
+    String mediaId,
+    @jakarta.validation.constraints.Pattern(regexp="[0-9a-f]{64}") String playbackDigest
 ) {
 }

@@ -81,6 +81,26 @@ class PlaybackAuthorizationTests {
     }
 
     @Test
+    void remotePlaybackBindsTheDownloadedVersionAndRejectsAReplacedSnapshot() throws Exception {
+        String url = "https://example.test/" + java.util.UUID.randomUUID() + ".mp4";
+        var hash = java.security.MessageDigest.getInstance("SHA-256");
+        String key = java.util.HexFormat.of().formatHex(hash.digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        Path cache = Files.createDirectories(Path.of("target/playback-test-storage/story-sources",key));
+        String digest = java.util.HexFormat.of().formatHex(hash.digest(VIDEO));
+        Files.write(cache.resolve(digest + ".mp4"), VIDEO);
+        Path marker = cache.resolve("source.json");
+        Files.writeString(marker, "{\"digest\":\"" + digest + "\"}");
+        String free = create(url,false,"PUBLISHED");
+        Grant grant = issue(free,"");
+        assertTrue(grant.url().endsWith("-" + digest));
+        mockMvc.perform(get(grant.url()).cookie(grant.cookie())).andExpect(content().bytes(VIDEO));
+        String next = "b".repeat(64);
+        Files.write(cache.resolve(next+".mp4"),new byte[]{9});
+        Files.writeString(marker, "{\"digest\":\"" + next + "\"}");
+        mockMvc.perform(get(grant.url()).cookie(grant.cookie())).andExpect(status().isNotFound());
+    }
+
+    @Test
     void visitorCanStreamFreeMediaAndSeekWithoutExposingTheUploadPath() throws Exception {
         String free = create(UPLOAD, false, "PUBLISHED");
         mockMvc.perform(get("/api/media/{id}", free))

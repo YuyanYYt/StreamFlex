@@ -61,7 +61,7 @@ import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/comp
 const props = defineProps({
   mediaType: {
     type: String,
-    required: true
+    default: ''
   }
 })
 
@@ -73,11 +73,12 @@ const semanticQuery = ref('')
 const semanticItems = ref([])
 let observer
 
-const heroTitle = computed(() => (props.mediaType === 'movie' ? '电影资料库' : '剧集资料库'))
+const heroTitle = computed(() => ({ movie: '电影资料库', series: '剧集资料库' })[props.mediaType] || '站内搜索')
 const heroDescription = computed(() =>
-  props.mediaType === 'movie'
-    ? '从院线热片到高分佳作，这里会分批加载更完整的电影片库。'
-    : '适合连续追更的剧集内容都会汇聚在这里，滚动到底会自动加载更多。'
+  ({
+    movie: '从院线热片到高分佳作，这里会分批加载更完整的电影片库。',
+    series: '适合连续追更的剧集内容都会汇聚在这里，滚动到底会自动加载更多。'
+  })[props.mediaType] || ''
 )
 
 const dataQueryKey = computed(() => JSON.stringify({
@@ -102,17 +103,19 @@ watch(
 
 // Content-level search runs beside the title/keyword catalog search and never blocks it.
 watch(
-  () => route.query.keyword?.toString().trim() || '',
-  async (keyword) => {
+  [() => route.query.keyword?.toString().trim() || '', () => props.mediaType],
+  async ([keyword, mediaType], _previous, onCleanup) => {
     semanticQuery.value = keyword
     semanticItems.value = []
     if (keyword.length < 2) {
       return
     }
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
     try {
-      const data = await searchByContent(keyword)
-      if (semanticQuery.value === keyword) {
-        semanticItems.value = data.items ?? []
+      const data = await searchByContent(keyword, 6, controller.signal)
+      if (!controller.signal.aborted) {
+        semanticItems.value = (data.items ?? []).filter(item => !mediaType || item.media.type === mediaType)
       }
     } catch (error) {
       // The catalog results still answer the search when AI retrieval is unavailable.
@@ -195,14 +198,14 @@ function updateQuery(patch) {
   })
 
   router.push({
-    path: props.mediaType === 'movie' ? '/Flex/movies' : '/Flex/series',
+    name: route.name,
     query: nextQuery
   })
 }
 
 function resetFilters() {
   router.push({
-    path: props.mediaType === 'movie' ? '/Flex/movies' : '/Flex/series',
+    name: route.name,
     query: {
       keyword: route.query.keyword?.toString() || undefined,
       view: route.query.view === 'list' ? 'list' : undefined

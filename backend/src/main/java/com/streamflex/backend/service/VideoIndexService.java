@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -27,11 +28,14 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
  * Orchestrates automatic indexing of a video: checksum, duplicate reuse, the agent's
- * understand/chunk/embed job with live progress, and the transactional write into
- * the RAG knowledge base. A failed upload never leaves a file or partial knowledge.
+ * causal evidence indexing, and transactional storage of the platform knowledge
+ * used for outlines and search. Each background stage reports progress.
  */
 @Service
 public class VideoIndexService {
@@ -116,7 +120,33 @@ public class VideoIndexService {
     }
 
     /** Rebuilds the knowledge of an existing media item from its current video. */
-    public VideoIndexJobView submitReindex(String mediaId, boolean force) {
+    public record SavedSourceJob(String jobId, MediaItem media) {}
+
+    /** Join the film-save transaction so leaving the editor cannot drop the job. */
+    public SavedSourceJob registerSavedSource(MediaItem media) {
+        String filename = media.videoUrl().substring(media.videoUrl().lastIndexOf('/') + 1);
+        var job = new VideoIndexJobEntity(newJobId(), "media:" + media.id(), media.id(), media.title(),
+            filename, null, 0, false);
+        if (!aiProperties.isConfigured()) job.markFailed("剧情服务未配置，请在配置完成后重建");
+        jobRepository.save(job);
+        return new SavedSourceJob(job.getId(), media);
+    }
+
+    @TransactionalEventListener
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void dispatchSavedSource(SavedSourceJob event) {
+        if (!aiProperties.isConfigured()) return;
+        MediaItem media = event.media();
+        try {
+            var source = mediaSourceResolver.resolve(media.videoUrl());
+            executor.execute(() -> run(event.jobId(), media.title(), media.description(), source.remoteUrl(),
+                source.localPath(), false, media.videoUrl()));
+        } catch (IllegalArgumentException | RejectedExecutionException exception) {
+            update(event.jobId(), job -> job.markFailed(describe(exception)));
+        }
+    }
+
+    public synchronized VideoIndexJobView submitReindex(String mediaId, boolean force) {
         requireAi();
         MediaItem media = contentService.requireMedia(mediaId);
         jobRepository.findFirstByMediaIdOrderByCreatedAtDesc(mediaId)
@@ -207,14 +237,21 @@ public class VideoIndexService {
     ) {
         VideoIndexJobEntity job = requireJob(jobId);
         try {
-            String checksum;
-            if (localPath.isEmpty()) {
-                checksum = sha256(remoteUrl.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            } else {
-                update(jobId, current -> current.markProgress("HASHING", 1, "计算文件校验和"));
-                checksum = sha256(Path.of(localPath));
+            Instant deadline = Instant.now().plus(Duration.ofMinutes(Math.max(1, aiProperties.getIndexTimeoutMinutes())));
+            requireCurrentSource(job, expectedVideoUrl);
+            update(jobId, current -> current.markProgress("STORY_SOURCE", 2, "建立多模态剧情证据库"));
+            var storyJob = aiAgentClient.submitStoryIndexJob(
+                new AiAgentClient.AgentStoryIndexRequest(title, localPath, remoteUrl, force)
+            );
+            var publication = awaitAgent(jobId, storyJob.jobId(), aiAgentClient::getStoryIndexJob, deadline, 2, 82);
+            String checksum = publication.sourceSha256();
+            if (checksum == null || !checksum.matches("[0-9a-f]{64}")
+                || publication.evidenceVersion() == null || !publication.evidenceVersion().matches("[0-9a-f]{64}")
+                || (!localPath.isEmpty() && !checksum.equals(sha256(Path.of(localPath))))) {
+                throw new IllegalStateException("剧情建库回执与当前片源不匹配");
             }
             update(jobId, current -> current.markChecksum(checksum));
+            update(jobId, current -> current.markProgress("FUSION", 82, "剧情证据库已就绪，正在准备影片简介与章节"));
 
             if (!force) {
                 // Only vectors from the embedding space used for queries are worth reusing.
@@ -230,7 +267,7 @@ public class VideoIndexService {
                         job.getMediaId()
                     );
                     if (reused.isPresent()) {
-                        finish(jobId, reused.get().knowledgeId(), true, "检测到相同视频，已复用知识库");
+                        finish(jobId, reused.get().knowledgeId(), true, "剧情证据库已就绪，已复用相同视频的影片资料");
                         return;
                     }
                 }
@@ -243,10 +280,14 @@ public class VideoIndexService {
                     description == null ? "" : description,
                     remoteUrl,
                     localPath,
-                    aiProperties.getVideoAnalysisFps()
+                    aiProperties.getVideoAnalysisFps(),
+                    publication.evidenceVersion()
                 )
             );
-            AiAgentClient.AgentIndexVideoResponse result = awaitAgent(jobId, agentJob.jobId());
+            var result = awaitAgent(jobId, agentJob.jobId(), aiAgentClient::getIndexJob, deadline, 82, 96).result();
+            if (result == null) {
+                throw new IllegalStateException("AI Agent 未返回影片解析结果");
+            }
 
             update(jobId, current -> current.markProgress("STORING", 97, "写入 RAG 知识库"));
             // Admin source changes use this same monitor. Check and commit together so
@@ -260,7 +301,7 @@ public class VideoIndexService {
                     result,
                     job.getMediaId()
                 );
-                finish(jobId, knowledge.knowledgeId(), false, "解析、切块与向量化完成，共 " + knowledge.chunkCount() + " 个分块");
+                finish(jobId, knowledge.knowledgeId(), false, "剧情证据库和影片资料均已就绪");
             }
         } catch (Exception exception) {
             String message = describe(exception);
@@ -294,17 +335,19 @@ public class VideoIndexService {
         publish(jobId);
     }
 
-    private AiAgentClient.AgentIndexVideoResponse awaitAgent(String jobId, String agentJobId) {
-        Instant deadline = Instant.now().plus(Duration.ofMinutes(Math.max(1, aiProperties.getIndexTimeoutMinutes())));
+    private AiAgentClient.AgentIndexJobResponse awaitAgent(
+        String jobId, String agentJobId, Function<String, AiAgentClient.AgentIndexJobResponse> getJob,
+        Instant deadline, int startProgress, int endProgress
+    ) {
         int failures = 0;
-        while (true) {
+        while (Instant.now().isBefore(deadline)) {
             sleep(Math.max(200, aiProperties.getIndexPollIntervalMillis()));
             AiAgentClient.AgentIndexJobResponse state;
             try {
-                state = aiAgentClient.getIndexJob(agentJobId);
+                state = getJob.apply(agentJobId);
                 failures = 0;
             } catch (AiAgentClient.AgentJobLostException exception) {
-                throw new IllegalStateException("AI Agent 已重启，解析任务丢失，请重新上传");
+                throw new IllegalStateException("AI Agent 已重启，请重新上传或在上传中心重建知识库");
             } catch (AiAgentClient.AgentUnavailableException exception) {
                 if (++failures >= MAX_POLL_FAILURES) {
                     throw exception;
@@ -312,23 +355,19 @@ public class VideoIndexService {
                 continue;
             }
             if (state.succeeded()) {
-                if (state.result() == null) {
-                    throw new IllegalStateException("AI Agent 未返回解析结果");
-                }
-                return state.result();
+                return state;
             }
             if (state.failed()) {
                 throw new IllegalStateException(
                     state.error() == null || state.error().isBlank() ? "AI Agent 解析失败" : state.error()
                 );
             }
-            // 2%..96% of the bar belongs to the agent; hashing and storing take the rest.
-            int progress = 2 + (int) Math.round(Math.max(0, Math.min(state.progress(), 100)) * 0.94);
+            int progress = startProgress + (int) Math.round(
+                (endProgress - startProgress) * Math.max(0, Math.min(state.progress(), 100)) / 100.0
+            );
             update(jobId, current -> current.markProgress(state.stage(), progress, state.message()));
-            if (Instant.now().isAfter(deadline)) {
-                throw new IllegalStateException("视频解析超过 " + aiProperties.getIndexTimeoutMinutes() + " 分钟，已中止");
-            }
         }
+        throw new IllegalStateException("视频解析超过 " + aiProperties.getIndexTimeoutMinutes() + " 分钟，请重试建库");
     }
 
     private VideoIndexJobView toView(VideoIndexJobEntity job) {

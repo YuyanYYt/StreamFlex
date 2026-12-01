@@ -11,7 +11,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
@@ -48,15 +47,14 @@ public class SearchService {
         String query = rawQuery == null ? "" : rawQuery.trim();
         List<SearchSuggestionResponse.Suggestion> suggestions = new ArrayList<>();
         if (!query.isEmpty()) {
-            String needle = query.toLowerCase(Locale.ROOT);
+            var catalogQuery = new CatalogQuery(query);
+            String needle = CatalogQuery.normalizeTitle(query);
             List<MediaItem> published = contentService.listMediaItems().stream()
                 .filter(item -> contentService.findPublicMedia(item.id()).isPresent())
                 .toList();
-            published.stream()
-                .filter(item -> item.title().toLowerCase(Locale.ROOT).contains(needle))
-                .sorted(Comparator
-                    .comparing((MediaItem item) -> !item.title().toLowerCase(Locale.ROOT).startsWith(needle))
-                    .thenComparing(Comparator.comparingDouble(MediaItem::rankScore).reversed()))
+            contentService.findCatalogMatches(catalogQuery).stream()
+                .filter(item -> catalogQuery.score(item) > 1)
+                .sorted(Comparator.comparing((MediaItem item) -> !CatalogQuery.normalizeTitle(item.title()).startsWith(needle)))
                 .limit(6)
                 .forEach(item -> suggestions.add(new SearchSuggestionResponse.Suggestion(
                     "media",
@@ -71,7 +69,7 @@ public class SearchService {
                 item.tags().forEach(facets::add);
             });
             facets.stream()
-                .filter(facet -> facet.toLowerCase(Locale.ROOT).contains(needle))
+                .filter(facet -> CatalogQuery.normalize(facet).contains(needle))
                 .filter(facet -> !facet.equalsIgnoreCase(query))
                 .limit(4)
                 .forEach(facet -> suggestions.add(new SearchSuggestionResponse.Suggestion(

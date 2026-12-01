@@ -1,0 +1,21 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+q1s["用户问题、影片标识与可选时码"] --> q1perm["校验播放权限，解析当前原片"]
+q1perm --> q1match{"原片与已发布索引匹配？"}
+q1match -->|否| q1err["返回索引未就绪状态"]
+q1match -->|是| q1pin["为本题固定证据版本"]
+q1pin --> q1vis{"本轮问题明确要求视觉辨认？"}
+q1vis -->|是| q1reset["从原问题启动逐轮取证<br/>建立独立单题缓存"]
+q1vis -->|否| q1read["读取全片字幕和全部疑难复听<br/>用语音转写补齐字幕空档"]
+q1read --> q1group["同源同文间隔小于 650 毫秒去重<br/>按 10 秒分组，保留对白编号与时码"]
+q1group --> q1fit{"有字幕，且对白 ≤ 22,000 字符？"}
+q1fit -->|否| q1reset
+q1fit -->|是| q1hint["向检索服务请求本题的场景或章节提示"]
+q1pack["组装原问题、全片对白及检索提示"] --> q1gen["一次生成可答状态、正文、引用或缺口"]
+q1gen --> q1valid{"可回答、正文非空、引用均有效<br/>且至少引用一组对白？"}
+q1valid -->|否| q1reset
+q1valid -->|是| q1done["交付已通过检查的原答"]
+q1hint --> retrieve["Q2 按原问题检索场景或章节"] --> q1pack
+q1reset --> deep["转 Q2 逐轮取证入口"]
+q1done --> next["Q5 交付"]
+classDef default fill:#eef6f2,stroke:#45715f,color:#192c24,stroke-width:1.2px

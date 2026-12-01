@@ -200,7 +200,7 @@
             <section class="admin-upload-card">
               <div>
                 <h3>视频上传</h3>
-                <p>支持 MP4 / WEBM，上传后自动解析入库，并按 AI 理解填写资料。</p>
+                <p>支持 MP4 / WEBM。上传后自动建立多模态剧情证据库，并生成影片资料。</p>
               </div>
               <video v-if="previewUrl" :key="previewUrl" class="admin-upload-card__video" controls
                 preload="metadata" :src="previewUrl" @error="reportPreviewError"></video>
@@ -217,7 +217,7 @@
               <div v-if="adminStore.videoUploadProgress > 0" class="admin-upload-progress">
                 <span :style="{ width: `${adminStore.videoUploadProgress}%` }"></span>
               </div>
-              <p v-if="uploadingVideo" class="admin-upload-note" data-testid="index-job-status">
+              <p v-if="uploadingVideo" class="admin-upload-note" role="status" data-testid="index-job-status">
                 {{ uploadStatusText }}
               </p>
               <p v-else-if="videoUploadInfo" class="admin-upload-note" data-testid="index-result">
@@ -226,8 +226,18 @@
                   · {{ videoUploadInfo.meta.resolution }} · {{ videoUploadInfo.meta.duration }}
                 </template>
                 <template v-if="videoUploadInfo.ready">
-                  · 已入库 {{ videoUploadInfo.ragChunkCount }} 个知识分块{{ videoUploadInfo.reused ? '（相同视频已复用）' : '' }}
+                  · 剧情证据库已就绪
                 </template>
+              </p>
+              <div v-if="canIndexSavedSource" class="admin-upload-card__actions">
+                <button class="ghost-button" type="button" data-testid="build-story-index"
+                  :disabled="editorBusy" @click="buildStoryIndex">
+                  {{ storyIndexPending ? '正在建立剧情证据库…' : '建立或更新剧情证据库' }}
+                </button>
+              </div>
+              <p v-if="canIndexSavedSource && (savedIndexJob || storyIndexMessage)" class="admin-upload-note"
+                role="status" data-testid="story-index-status">
+                {{ savedIndexJob ? formatIndexProgress(savedIndexJob) : storyIndexMessage }}
               </p>
             </section>
           </div>
@@ -287,6 +297,9 @@ const router = useRouter()
 const posterInput = ref(null)
 const videoInput = ref(null)
 const editingId = ref('')
+const savedVideoUrl = ref('')
+const storyIndexPending = ref(false)
+const storyIndexMessage = ref('')
 const loadingLists = ref(false)
 const draftItems = ref([])
 const posterUploadInfo = ref(null)
@@ -307,7 +320,11 @@ const savingStatus = ref('')
 const videoPending = ref(false)
 const posterPending = ref(false)
 let editorGeneration = 0
-const editorBusy = computed(() => Boolean(savingStatus.value) || adminStore.savingMedia || videoPending.value || posterPending.value || indexing.value || uploadingVideo.value)
+const editorBusy = computed(() => Boolean(savingStatus.value) || adminStore.savingMedia || videoPending.value
+  || posterPending.value || indexing.value || uploadingVideo.value || storyIndexPending.value)
+const canIndexSavedSource = computed(() => Boolean(editingId.value && savedVideoUrl.value
+  && form.videoUrl.trim() === savedVideoUrl.value))
+const savedIndexJob = computed(() => adminStore.reindexJobs[editingId.value])
 onBeforeUnmount(() => { editorGeneration += 1 })
 const saveButtonLabel = computed(() => {
   if (savingStatus.value === 'PUBLISHED' && form.status === 'PUBLISHED') return '发布中...'
@@ -324,15 +341,18 @@ const uploadStatusText = computed(() => {
   if (!indexing.value) {
     return '正在上传视频文件...'
   }
-  const stage = INDEX_STAGE_LABELS[indexJob.value.stage] || indexJob.value.stage
-  return indexJob.value.message && indexJob.value.message !== stage
-    ? `${stage} · ${indexJob.value.message}`
-    : `${stage}...`
+  return formatIndexProgress(indexJob.value)
 })
 const INDEX_STAGE_LABELS = {
   QUEUED: '等待解析',
   HASHING: '计算校验和',
   PROBE: '读取视频信息',
+  STORY_SOURCE: '读取剧情证据的原片',
+  STORY_ASR: '云端转写原声',
+  STORY_FRAME: '画面帧向量化',
+  STORY_CLIP: '短片向量化',
+  STORY_SCENE: '索引场景与事件',
+  STORY_CHAPTER: '整理证据章节',
   AUDIO: '音轨概要',
   VISUAL: '多模态片段理解',
   FUSION: '融合生成摘要与章节',
@@ -341,6 +361,11 @@ const INDEX_STAGE_LABELS = {
   STORING: '写入知识库',
   DONE: '入库完成',
   FAILED: '解析失败'
+}
+
+function formatIndexProgress(job) {
+  const stage = INDEX_STAGE_LABELS[job.stage] || job.stage
+  return `${job.message || stage} · ${job.progress}%`
 }
 
 onMounted(async () => {
@@ -422,6 +447,8 @@ function resetForm() {
 function clearForm() {
   editorGeneration += 1
   editingId.value = ''
+  savedVideoUrl.value = ''
+  storyIndexMessage.value = ''
   posterUploadInfo.value = null
   videoUploadInfo.value = null
   if (!indexing.value) {
@@ -461,6 +488,9 @@ async function syncSelectionFromRoute() {
 function applyUploadItemToForm(item) {
   editorGeneration += 1
   editingId.value = item.id
+  savedVideoUrl.value = item.videoUrl
+  storyIndexMessage.value = ''
+  void observeSavedJob(item.id, editorGeneration)
   Object.assign(form, {
     type: item.type,
     status: item.status,
@@ -528,6 +558,7 @@ async function saveMedia(event) {
   }
 
   const isEditing = Boolean(editingId.value)
+  const previousVideoUrl = savedVideoUrl.value
   savingStatus.value = targetStatus
 
   try {
@@ -537,6 +568,11 @@ async function saveMedia(event) {
 
     if (generation !== editorGeneration) return
     editingId.value = saved.id
+    savedVideoUrl.value = saved.videoUrl
+    if (previousVideoUrl !== saved.videoUrl) {
+      storyIndexMessage.value = ''
+      void observeSavedJob(saved.id, generation)
+    }
     form.status = saved.status
     toastStore.success(targetStatus === 'PUBLISHED' ? '视频已发布，可在前台查看' : targetStatus === 'DRAFT' ? '草稿已保存，尚未发布' : '内容已保存为隐藏')
     await Promise.allSettled([loadReferenceLists(), adminStore.fetchDashboard()])
@@ -547,6 +583,36 @@ async function saveMedia(event) {
     toastStore.error(error.message || (targetStatus === 'PUBLISHED' ? '发布失败，请重试' : '保存内容失败'))
   } finally {
     savingStatus.value = ''
+  }
+}
+
+async function observeSavedJob(mediaId, generation) {
+  try {
+    const { data } = await http.get('/admin/media/' + encodeURIComponent(mediaId) + '/knowledge/job')
+    if (generation !== editorGeneration) return
+    storyIndexMessage.value = formatIndexProgress(data)
+    if (!['READY', 'FAILED'].includes(data.status)) {
+      await adminStore.waitForIndexJob(data.jobId, job => {
+        if (generation === editorGeneration) storyIndexMessage.value = job.error || formatIndexProgress(job)
+      })
+    } else if (data.error) storyIndexMessage.value = data.error
+  } catch (error) {
+    if (generation === editorGeneration && error.response?.status !== 404) storyIndexMessage.value = '暂时无法读取建库状态'
+  }
+}
+
+async function buildStoryIndex() {
+  if (!canIndexSavedSource.value || storyIndexPending.value) return
+  const generation = editorGeneration
+  storyIndexPending.value = true
+  storyIndexMessage.value = '已提交后台建库任务'
+  try {
+    await adminStore.reindexKnowledge(editingId.value, { force: true })
+    if (generation === editorGeneration) storyIndexMessage.value = '剧情证据库已就绪'
+  } catch (error) {
+    if (generation === editorGeneration) storyIndexMessage.value = error.message || '剧情证据库构建失败，请重试'
+  } finally {
+    storyIndexPending.value = false
   }
 }
 

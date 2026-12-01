@@ -1,0 +1,20 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+a3s["读取原片与完整时间轴"] --> a3f["每 2 秒采一张原画帧"]
+a3s --> a3c["短片窗长 2 秒，步长 1 秒<br/>末窗覆盖片尾"]
+a3w["同期对白及可用词级时码"] --> a3join["把同窗词语和原行关联到短片"]
+a3c --> a3join
+a3s --> a3win["场景窗长 27 秒，步长 24 秒<br/>末窗贴齐片尾"]
+a3win --> a3scene["结合同期对白、原画和帧记录<br/>生成带出处的场景描述"]
+a3f --> a3scene
+a3w --> a3scene
+a3scene --> a3event["提取事件、行动人和对象"]
+a3scene --> a3chapter["按 120 秒归纳场景与事件"]
+a3event --> a3chapter
+a3f --> a3out[("帧、短片、场景、事件、章节及来源")]
+a3join --> a3out
+a3scene --> a3out
+a3event --> a3out
+a3chapter --> a3out
+a3out --> next["交 A4 编码并审计"]
+classDef default fill:#eef4fa,stroke:#42627d,color:#182b39,stroke-width:1.2px

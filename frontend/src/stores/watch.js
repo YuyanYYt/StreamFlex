@@ -7,6 +7,7 @@ let historyQueue = Promise.resolve()
 export const useWatchStore = defineStore('watch', {
   state: () => ({
     activeMediaId: null,
+    playbackUrl: '',
     mediaGeneration: 0,
     detailSequence: 0,
     commentsSequence: 0,
@@ -26,10 +27,19 @@ export const useWatchStore = defineStore('watch', {
     trackingCompletion: false,
     seekRequest: null
   }),
+  getters: {
+    playbackDigest: (state) => state.playbackUrl.match(/^\/api\/media\/[^/]+\/stream\/[a-f0-9]{64}-([a-f0-9]{64})$/)?.[1] ?? null,
+    storyPlaybackNotice: (state) => {
+      if (!state.playbackUrl) return '正在确认这部影片的播放版本，请稍后再问。'
+      if (/^https?:\/\//i.test(state.playbackUrl)) return '你正在播放外链原片。建库完成后刷新播放器，就可以对着同一版影片提问了。'
+      return ''
+    }
+  },
   actions: {
     async fetchMedia(mediaId) {
       const generation = ++this.mediaGeneration
       this.activeMediaId = mediaId
+      this.playbackUrl = ''
       this.detail = null
       this.comments = []
       this.loading = true
@@ -235,6 +245,7 @@ export const useWatchStore = defineStore('watch', {
       }
     },
     reset() {
+      this.playbackUrl = ''
       this.mediaGeneration += 1
       this.activeMediaId = null
       this.loading = false

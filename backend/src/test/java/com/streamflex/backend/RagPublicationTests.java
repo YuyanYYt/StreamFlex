@@ -2,6 +2,7 @@ package com.streamflex.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.dto.AiCitation;
 import com.streamflex.backend.model.KnowledgeChunkEntity;
 import com.streamflex.backend.model.KnowledgeDocumentEntity;
 import com.streamflex.backend.repository.KnowledgeChunkRepository;
@@ -86,9 +87,6 @@ class RagPublicationTests {
 
     @Test
     void explicitTimestampUsesOnlyCoveringEvidenceFromTheCurrentVideo() throws Exception {
-        when(agent.storyChat(anyString(), anyList())).thenAnswer(call ->
-            new AiAgentClient.AgentChatResponse(call.getArgument(0), "fixture-story")
-        );
         String token = loginAdmin();
         String mediaId = createMedia(token, "timed-fixture", "PUBLISHED");
         String otherMediaId = createMedia(token, "other-fixture", "PUBLISHED");
@@ -101,14 +99,26 @@ class RagPublicationTests {
         far.bindToMedia(mediaId);
         chunks.saveAndFlush(far);
 
+        when(agent.storyChat(any())).thenAnswer(call -> {
+            AiAgentClient.AgentStoryRequest request = call.getArgument(0);
+            assertEquals(mediaId, request.mediaId());
+            assertEquals("https://example.test/timed-fixture.mp4", request.videoUrl());
+            int anchor = request.anchorSeconds();
+            if (anchor > 240) {
+                return new AiAgentClient.AgentStoryResponse("超出本视频时长", "fixture-story", List.of());
+            }
+            return new AiAgentClient.AgentStoryResponse("回看 " + anchor, "fixture-story",
+                List.of(new AiCitation(118, 177, "原片证据 E1", 0)));
+        });
         for (String question : List.of("视频2分钟讲了什么", "02:00 附近讲了什么？", "2分半那段讲了什么？")) {
+            var context = ragKnowledge.buildStoryEvidence(mediaId, question, 8).context();
+            assertTrue(context.contains("COVERING-FIXTURE"));
+            assertTrue(!context.contains("LATER-FIXTURE") && !context.contains("OTHER-MEDIA-FIXTURE"));
             mockMvc.perform(post("/api/story-ai/chat")
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(chatBody(mediaId, question)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.reply", containsString("COVERING-FIXTURE")))
-                .andExpect(jsonPath("$.reply", not(containsString("LATER-FIXTURE"))))
-                .andExpect(jsonPath("$.reply", not(containsString("OTHER-MEDIA-FIXTURE"))))
+                .andExpect(jsonPath("$.reply").value(question.contains("半") ? "回看 150" : "回看 120"))
                 .andExpect(jsonPath("$.citations.length()").value(1))
                 .andExpect(jsonPath("$.citations[0].startSeconds").value(118.0));
         }
@@ -130,9 +140,12 @@ class RagPublicationTests {
         when(agent.chat(anyString(), anyList())).thenAnswer(call ->
             new AiAgentClient.AgentChatResponse(call.getArgument(0), "fixture-chat")
         );
-        when(agent.storyChat(anyString(), anyList())).thenAnswer(call ->
-            new AiAgentClient.AgentChatResponse(call.getArgument(0), "fixture-story")
-        );
+        when(agent.storyChat(any())).thenAnswer(call -> {
+            AiAgentClient.AgentStoryRequest request = call.getArgument(0);
+            assertEquals(null, request.anchorSeconds());
+            return new AiAgentClient.AgentStoryResponse(request.videoUrl(), "fixture-story",
+                List.of(new AiCitation(12, 24, "原片证据 E1", 0)));
+        });
         when(agent.recommend(any())).thenAnswer(call -> {
             AiAgentClient.AgentRecommendationRequest request = call.getArgument(0);
             return new AiAgentClient.AgentRecommendationResponse(
@@ -167,8 +180,7 @@ class RagPublicationTests {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(chatBody(target)))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.reply", containsString(TARGET_EVIDENCE)))
-            .andExpect(jsonPath("$.reply", not(containsString(PUBLIC_EVIDENCE))))
+            .andExpect(jsonPath("$.reply").value("https://example.test/target.mp4"))
             .andExpect(jsonPath("$.citations[0].startSeconds").value(12.0));
 
         updateStatus(token, target, "HIDDEN");
@@ -189,6 +201,26 @@ class RagPublicationTests {
         assertTrue(documents.findByMediaId(target).isEmpty());
         assertOnlyPublic(token, alwaysPublic);
         verify(redis, never()).get(startsWith("rag:"));
+    }
+
+    @Test
+    void storyChatChecksPlaybackRightsBeforePreparingAnyEvidence() throws Exception {
+        String id = createMedia(loginAdmin(), "locked", "PUBLISHED");
+        jdbc.update("update media_items set vip_only = true where id = ?", id);
+        mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(id)))
+            .andExpect(status().isForbidden());
+        verify(agent, never()).storyChat(any());
+    }
+
+    @Test
+    void unindexedFilmLeavesEvidencePreparationToTheAdminUploadWorkflow() throws Exception {
+        String id = createMedia(loginAdmin(), "new-film", "PUBLISHED");
+        verify(agent, org.mockito.Mockito.timeout(4000)).submitStoryIndexJob(any());
+        when(agent.storyChat(any())).thenThrow(new AiAgentClient.StoryIndexNotReadyException("请在上传中心建立剧情证据库"));
+        mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(id)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.message").value("请在上传中心建立剧情证据库"));
+        verify(agent, org.mockito.Mockito.times(1)).submitStoryIndexJob(any());
     }
 
     private void assertOnlyPublic(String token, String alwaysPublic) throws Exception {

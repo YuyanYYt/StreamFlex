@@ -116,6 +116,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  requestSequence++
   document.removeEventListener('pointerdown', handleOutsidePointer)
   clearTimeout(debounceTimer)
 })
@@ -126,8 +127,11 @@ function handleInput(event) {
     return
   }
   isOpen.value = true
+  requestSequence++
+  suggestions.value = []
   clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => loadSuggestions(event.target.value), 180)
+  const query = event.target.value
+  debounceTimer = setTimeout(() => loadSuggestions(query), 180)
 }
 
 function open() {

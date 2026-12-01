@@ -81,6 +81,7 @@ streamflex:
       支持剧情亮点、角色关系、风格介绍、同类推荐和平台使用指引。
       如果用户的问题和当前内容无关，也可以简洁回答，但不要编造不存在的影片设定。
     temperature: 0.7
+    story-read-timeout-seconds: ${STORY_AI_READ_TIMEOUT_SECONDS:1800}
     read-timeout-seconds: ${AI_READ_TIMEOUT_SECONDS:600}
     max-concurrent-requests: ${AI_MAX_CONCURRENT_REQUESTS:12}
     video-analysis-fps: ${AI_VIDEO_ANALYSIS_FPS:0.5}

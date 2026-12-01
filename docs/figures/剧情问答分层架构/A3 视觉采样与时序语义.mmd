@@ -1,0 +1,24 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["A1　原片与完整时间轴"] --> F["原画帧<br/>每 2 秒采一帧，保存媒体路径"]
+S --> V["短片窗<br/>窗长 2 秒，步长 1 秒，覆盖片尾"]
+W["A2　句级与词级转写"] --> V
+V --> VC["按区间附同期词语<br/>关联字幕与语音原行"]
+S --> L["场景窗<br/>窗长 27 秒，步长 24 秒，末窗贴齐片尾"]
+F --> X["场景原画、同窗帧与同期文字"]
+W --> X
+L --> X
+X --> SC["生成场景描述<br/>记录人物、动作、对象与不确定处"]
+SC --> EV["提取事件及其参与者<br/>关联场景、原帧和对白"]
+SC --> CH["按 120 秒聚合场景和事件<br/>生成可检索的章节概要"]
+EV --> CH
+F --> RAW["帧、短片及其时间范围"]
+VC --> RAW
+RAW --> ST["A4　写入七类证据暂存库"]
+CH --> ST
+SC --> ST
+EV --> ST
+classDef default fill:#f0f5fb,stroke:#456780,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

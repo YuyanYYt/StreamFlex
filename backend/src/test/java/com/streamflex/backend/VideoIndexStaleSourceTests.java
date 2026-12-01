@@ -86,6 +86,10 @@ class VideoIndexStaleSourceTests {
             when(properties.isConfigured()).thenReturn(true);
             when(properties.getIndexTimeoutMinutes()).thenReturn(1);
             when(properties.getIndexPollIntervalMillis()).thenReturn(200L);
+            when(agent.submitStoryIndexJob(any())).thenReturn(
+                new AiAgentClient.AgentIndexJobResponse("story-test", "QUEUED", "QUEUED", 0, "", "", null));
+            when(agent.getStoryIndexJob("story-test")).thenReturn(
+                new AiAgentClient.AgentIndexJobResponse("story-test", "SUCCEEDED", "DONE", 100, "", "", null, "a".repeat(64), "b".repeat(64)));
             when(content.requireMedia("movie-test")).thenAnswer(invocation -> current.get().orElseThrow());
             when(content.findMedia("movie-test")).thenAnswer(invocation -> current.get());
             when(resolver.resolve(anyString())).thenAnswer(invocation -> new MediaSourceResolver.Source(invocation.getArgument(0), ""));

@@ -159,6 +159,54 @@ class EngagementAndSearchTests {
     }
 
     @Test
+    void catalogSearchMatchesGenreWithTypeAndBookTitleMarks() throws Exception {
+        mockMvc.perform(get("/api/media").queryParam("keyword", "悬疑电影"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.total", greaterThan(0)))
+            .andExpect(jsonPath("$.items[0].type").value("movie"));
+        mockMvc.perform(get("/api/media").queryParam("keyword", "《星际漫游者》"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].id").value("movie-1"));
+        mockMvc.perform(get("/api/media").queryParam("keyword", "电视剧"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.total", greaterThan(0)))
+            .andExpect(jsonPath("$.items[0].type").value("series"));
+    }
+
+    @Test
+    void homepageAssistantReturnsOnlyCatalogTitlesWithMatchingCards() throws Exception {
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"messages\":[{\"role\":\"user\",\"content\":\"《星际漫游者》在片库里吗？给我播放入口。\"}]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reply", org.hamcrest.Matchers.containsString("《星际漫游者》")))
+            .andExpect(jsonPath("$.recommendations", hasSize(1)))
+            .andExpect(jsonPath("$.recommendations[0].id").value("movie-1"));
+        var response = mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"messages\":[{\"role\":\"user\",\"content\":\"推荐三部悬疑推理电影，优先免费，每部给一个可点击的播放入口。\"}]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.recommendations", hasSize(3)))
+            .andReturn().getResponse().getContentAsString();
+        JsonNode result = objectMapper.readTree(response);
+        boolean sawVip = false;
+        for (JsonNode card : result.get("recommendations")) {
+            org.junit.jupiter.api.Assertions.assertTrue(result.get("reply").asText().contains("《" + card.get("title").asText() + "》"));
+            if (!card.get("vipOnly").asBoolean()) {
+                org.junit.jupiter.api.Assertions.assertFalse(sawVip);
+            }
+            sawVip |= card.get("vipOnly").asBoolean();
+            org.junit.jupiter.api.Assertions.assertEquals("movie", card.get("type").asText());
+        }
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"messages\":[{\"role\":\"user\",\"content\":\"《这部虚构片名没有上架》在片库吗？\"}]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.recommendations", hasSize(0)));
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"messages\":[{\"role\":\"user\",\"content\":\"帮我推荐今晚适合看的内容\"}]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.recommendations", hasSize(3)));
+    }
+
+    @Test
     void detailExposesResumePositionAndAiFeaturesDegradeWithoutKnowledge() throws Exception {
         String token = login("explorer@streamflex.dev", "StreamFlex123!");
         mockMvc.perform(post("/api/users/me/history")

@@ -1,0 +1,24 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+q3cache[("更新单题缓存，保留证据 ID、时段与查证历史")] --> q3limit{"还可进行证据判断？"}
+q3limit -->|已满 8 轮| q3part["保留已确认部分及具体缺口"]
+q3limit -->|是| q3judge["逐项检查原句、带对白的短片或核验观察<br/>给出支持程度、引用和待查事实"]
+q3judge --> q3valid{"输出格式与动作有效？"}
+q3valid -->|否| q3retry["同轮修正一次"]
+q3retry -->|仍无效| q3part
+q3retry -->|有效| q3act
+q3valid -->|是| q3act{"现有依据能回答，还是需要补哪一项？"}
+q3act -->|要点已有依据| q3ok["交付已确认要点与对应证据"]
+q3act -->|缺另一场事件| q3gap["生成 1–2 个不同的补查问题<br/>通常至多 2 轮，有相关新线索才开放第 3 轮"]
+q3gap --> q3allow{"有未查过且符合轮次条件的问题？"}
+q3allow -->|是| q3search["并行补搜，再接收新候选"]
+q3allow -->|否| q3used["记录该动作已耗尽"] --> q3cache
+q3act -->|时段已知，话轮不全| q3local["按焦点与原词读前后 8 秒<br/>按半秒位置和焦点证据去重"]
+q3local --> q3cache
+q3act -->|须辨原话或动作| q3target["提交待核事实、锚点与媒体类型"]
+q3act -->|可行步骤已尽| q3part
+q3search --> search["Q2 返回补搜候选"] --> q3cache
+q3target --> verify["Q4 返回核验观察或缺口"] --> q3cache
+q3ok --> done["Q5 汇总"]
+q3part --> done
+classDef default fill:#faf3e8,stroke:#896a42,color:#33271c,stroke-width:1.2px

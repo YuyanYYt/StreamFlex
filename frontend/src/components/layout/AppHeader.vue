@@ -92,12 +92,9 @@ function isActive(item) {
 }
 
 function submitSearch(value) {
-  const query = value ? { keyword: value } : {}
-  const targetRoute = route.path.startsWith('/Flex/series') ? 'series' : 'movies'
-
   router.push({
-    name: targetRoute,
-    query
+    name: 'search',
+    query: value ? { keyword: value } : {}
   })
 }
 

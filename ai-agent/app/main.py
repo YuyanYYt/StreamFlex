@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hmac
 import logging
 import os
@@ -25,14 +26,30 @@ from .models import (
     RecommendationResponse,
     StoryChatRequest,
     StoryChatResponse,
+    StoryCitation,
+    StoryIndexRequest,
+    StoryIndexJobResponse,
     VideoAnalysisRequest,
     VideoAnalysisResponse,
     VectorizeRequest,
     VectorizeResponse,
 )
 
-app = FastAPI(title="StreamFlex AI Agent", version="1.1.0")
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        from .causal import restore_story_database
+
+        await asyncio.to_thread(restore_story_database)
+    except Exception:
+        logger.exception("Failed to restart the existing story evidence database")
+    yield
+
+
+app = FastAPI(title="StreamFlex AI Agent", version="1.1.0", lifespan=lifespan)
 ResponseT = TypeVar("ResponseT")
 request_slots = asyncio.Semaphore(
     max(1, int(os.environ.get("AI_MAX_CONCURRENT_REQUESTS", "8")))
@@ -67,6 +84,30 @@ def get_index_jobs() -> IndexJobManager:
         max_workers=int(os.environ.get("INDEX_MAX_CONCURRENT_JOBS", "2")),
         max_pending=int(os.environ.get("INDEX_MAX_PENDING_JOBS", "16")),
         describe_error=describe_agent_error,
+    )
+
+
+def build_story_index(request: StoryIndexRequest, progress) -> dict:
+    from .dialogue import index_film
+    from .story_media import story_source
+
+    progress("STORY_SOURCE", 1, "读取影片原片")
+    try:
+        source = story_source(request.local_path, request.video_url)
+    except (OSError, ValueError) as exception:
+        raise ValueError("无法读取剧情证据库的影片原片，请检查媒体源") from exception
+    return index_film(request.title, source, progress, force=request.force)
+
+
+@lru_cache(maxsize=1)
+def get_story_index_jobs() -> IndexJobManager:
+    return IndexJobManager(
+        build_story_index,
+        max_workers=int(os.environ.get("INDEX_MAX_CONCURRENT_JOBS", "2")),
+        max_pending=int(os.environ.get("INDEX_MAX_PENDING_JOBS", "16")),
+        describe_error=lambda exception: (
+            "剧情证据库未完成，请检查影片和模型服务后重试"
+        ),
     )
 
 
@@ -135,7 +176,75 @@ async def chat(request: ChatRequest) -> ChatResponse:
     dependencies=[Depends(verify_internal_token)],
 )
 async def story_chat(request: StoryChatRequest) -> StoryChatResponse:
-    return await run_agent_call(lambda: get_agent().story_chat(request))
+    # Story chat has its own provider. Its availability is independent of the Ark agent.
+    async with request_slots:
+        return await asyncio.to_thread(answer_current_film, request)
+
+
+def answer_current_film(request: StoryChatRequest) -> StoryChatResponse:
+    from .dialogue import IndexNotReady, InvalidTimecode, answer_film
+    from .story_media import story_source
+
+    if request.messages[-1].role != "user":
+        raise HTTPException(status_code=422, detail="最后一条消息必须是当前影片的问题")
+    question = request.messages[-1].content
+    if len(request.messages) > 1:
+        context = "\n".join(f"{msg.role}: {msg.content[:600]}" for msg in request.messages[-5:-1])
+        question = f"对话上文（仅用于理解指代，事实需要回看原片核对）\n{context}\n本轮观众问题：{question}"
+    try:
+        source = story_source(request.local_path, request.video_url, indexed_only=True,
+                              playback_digest=request.playback_digest, revalidate=not request.playback_digest)
+    except IndexNotReady as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="无法读取当前影片原片，请检查媒体源") from exc
+    try:
+        result = answer_film(request.media_id, request.title, source, question, anchor_seconds=request.anchor_seconds, latest_question=request.messages[-1].content)
+        if request.video_url and source != story_source("",request.video_url,indexed_only=True,
+                playback_digest=request.playback_digest,revalidate=not request.playback_digest):
+            raise IndexNotReady("回答期间片源发生变化，请刷新影片后再问。")
+        citations = [
+            StoryCitation(
+                id=item["id"], title=item["title"], thumbnail=item["thumbnail"],
+                start_seconds=item["start_ms"] / 1000, end_seconds=item["end_ms"] / 1000,
+            )
+            for item in result["citations"] if item["film"] == request.media_id
+        ]
+        return StoryChatResponse(reply=result["answer"], model=result["model"], citations=citations)
+    except IndexNotReady as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except InvalidTimecode as exc:
+        return StoryChatResponse(reply=str(exc), model="local", citations=[])
+    except Exception as exc:
+        logger.error("Causal story request failed for media=%s (%s)", request.media_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="剧情 AI 未能完成原片核对，请检查影片索引及模型服务") from exc
+
+
+@app.post(
+    "/v1/story-index-jobs",
+    response_model=StoryIndexJobResponse,
+    status_code=202,
+    dependencies=[Depends(verify_internal_token)],
+)
+def submit_story_index_job(request: StoryIndexRequest) -> IndexJobResponse:
+    try:
+        job = get_story_index_jobs().submit(request)
+        return StoryIndexJobResponse(job_id=job.job_id,status=job.status,stage=job.stage,progress=job.progress,message=job.message)
+    except JobQueueFullError as exception:
+        raise HTTPException(status_code=429, detail=str(exception)) from exception
+
+
+@app.get(
+    "/v1/story-index-jobs/{job_id}",
+    response_model=StoryIndexJobResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+def get_story_index_job(job_id: str) -> IndexJobResponse:
+    job = get_story_index_jobs().snapshot(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="剧情证据建库任务不存在或已过期")
+    return StoryIndexJobResponse(job_id=job.job_id, status=job.status, stage=job.stage,
+                                 progress=job.progress, message=job.message, error=job.error, **(job.result or {}))
 
 
 @app.post(

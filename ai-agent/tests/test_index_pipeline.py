@@ -17,7 +17,7 @@ import numpy as np
 
 from app.agent import StreamFlexAgent
 from app.chunking import CHUNK_CHAPTER, CHUNK_SEGMENT, CHUNK_SUMMARY, PIPELINE_VERSION
-from app.models import IndexVideoRequest
+from app.models import IndexVideoRequest, VectorizeRequest
 
 DURATION_SECONDS = 150
 FPS = 4
@@ -255,6 +255,16 @@ class IndexPipelineTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile(suffix=".mp4") as outside:
             with self.assertRaises(ValueError):
                 agent.index_video(self.request(Path(outside.name)))
+
+    def test_catalog_query_can_use_an_existing_local_index_dimension(self) -> None:
+        agent, fake = self.make_agent()
+        text = "考古队在风暴来临前寻找古城"
+        expected = agent._local_vector(text)
+        agent.embedding_dimensions = 2048
+        result = agent.vectorize(VectorizeRequest(texts=[text], local_dimensions=512))
+        self.assertEqual("local-char-ngram-512d-v1", result.model)
+        self.assertEqual([expected], result.vectors)
+        self.assertEqual([], fake.embedding_inputs)
 
 
 if __name__ == "__main__":

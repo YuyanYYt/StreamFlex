@@ -17,7 +17,7 @@
       <AnimatedRouterView scope="auth" />
     </div>
   </Transition>
-  <FloatingAiAssistant />
+  <FloatingAiAssistant :key="assistantSession" />
 </template>
 
 <script setup>
@@ -25,11 +25,14 @@ import { animate, remove } from 'animejs'
 import { computed, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import FloatingAiAssistant from '@/components/assistant/FloatingAiAssistant.vue'
+import { useAuthStore } from '@/stores/auth'
 import AdminShell from '@/components/layout/AdminShell.vue'
 import AppShell from '@/components/layout/AppShell.vue'
 import AnimatedRouterView from '@/components/shared/AnimatedRouterView.vue'
 
 const route = useRoute()
+const auth = useAuthStore()
+const assistantSession = computed(() => JSON.stringify([auth.token, auth.user?.id, auth.audience, auth.isVip]))
 
 const layout = computed(() => {
   if (route.meta.layout === 'admin') {

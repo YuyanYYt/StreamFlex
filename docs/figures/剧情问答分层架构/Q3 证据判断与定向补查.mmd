@@ -1,0 +1,23 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["接收 Q2 候选或 Q4 新观察<br/>建立或更新单题证据缓存"] --> G["逐项判断依据是否充足<br/>给出状态、引用、缺口及下一步动作"]
+G --> V{{"动作及输出格式有效？"}}
+V -->|无效| RE["同轮重试一次<br/>仍无效则携已有证据交 Q5 部分回答"]
+RE -->|有效| ACT
+RE -->|仍无效| END
+V -->|有效| ACT{{"可答要点有原句、同期短片或观察支撑？<br/>据缺口选择下一步"}}
+ACT -->|缺少另一场事件| R2["通常允许 2 轮补搜<br/>有相关新线索才开放第 3 轮"]
+ACT -->|已定位但话轮不全| L["按焦点证据与原词定位<br/>回读前后 8 秒和相邻原句、帧记录"]
+R2 --> R["生成 1–2 个不同补查问题<br/>去重后并行交 Q2 检索"]
+L --> L2["按半秒位置和焦点证据去重<br/>记录本轮新发现或已耗尽的动作"]
+R --> NEXT["更新候选、引用与剩余可用动作"]
+L2 --> NEXT
+ACT -->|须辨原话或动作| Q4["Q4　定位原始音画并记录核验结果"]
+Q4 --> NEXT
+NEXT -->|未达 8 轮| G
+ACT -->|可证实或只能部分确认| END["Q5　按已确认事实和明确缺口收束"]
+NEXT -->|达到 8 轮| END
+classDef default fill:#fbf5eb,stroke:#89683f,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

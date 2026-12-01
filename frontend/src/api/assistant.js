@@ -5,7 +5,7 @@ export async function chatWithAssistant(payload) {
   return data
 }
 
-export async function chatWithStoryAi(payload) {
-  const { data } = await http.post('/story-ai/chat', payload, { timeout: 600000 })
+export async function chatWithStoryAi(payload, signal) {
+  const { data } = await http.post('/story-ai/chat', payload, { signal, timeout: 1830000 })
   return data
 }

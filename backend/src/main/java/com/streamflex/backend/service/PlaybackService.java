@@ -58,12 +58,22 @@ public class PlaybackService {
         }
     }
 
-    public Access issuePlayback(String mediaId, String userId) {
+    public MediaItem requirePlayableMedia(String mediaId, String userId) {
         MediaItem media = contentService.requirePublicMedia(mediaId);
         requireVipIfNeeded(media, userId);
+        if (!isManagedSource(media.videoUrl()) && media.vipOnly()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前会员视频需要迁移到受控存储");
+        }
+        return media;
+    }
+
+    public Access issuePlayback(String mediaId, String userId) {
+        MediaItem media = requirePlayableMedia(mediaId, userId);
         if (!isManagedSource(media.videoUrl())) {
-            if (media.vipOnly()) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "当前会员视频需要迁移到受控存储");
+            var snapshot = sourceResolver.remoteSnapshot(media.videoUrl());
+            if (snapshot != null) {
+                String version = snapshotVersion(media, snapshot);
+                return signedAccess(streamPath(mediaId, version), userId, version);
             }
             return externalAccess(media.videoUrl());
         }
@@ -74,12 +84,14 @@ public class PlaybackService {
 
     public Resource openPlayback(String mediaId, String version, String credential) {
         MediaItem media = contentService.requirePublicMedia(mediaId);
-        if (!isManagedSource(media.videoUrl()) || !sourceVersion(media).equals(version)) {
+        var snapshot = sourceResolver.remoteSnapshot(media.videoUrl());
+        String expected = snapshot == null ? sourceVersion(media) : snapshotVersion(media, snapshot);
+        if ((!isManagedSource(media.videoUrl()) && snapshot == null) || !expected.equals(version)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "播放资源已变更");
         }
         PlaybackToken grant = requireGrant(credential, streamPath(mediaId, version));
         requireVipIfNeeded(media, grant.userId());
-        return localResource(media.videoUrl());
+        return snapshot == null ? localResource(media.videoUrl()) : new FileSystemResource(snapshot);
     }
 
     public Access issuePreview(String videoUrl, String userId) {
@@ -166,6 +178,10 @@ public class PlaybackService {
 
     private String sourceVersion(MediaItem media) {
         return fingerprint(media.videoUrl() + "\n" + media.updatedAt());
+    }
+
+    private String snapshotVersion(MediaItem media, java.nio.file.Path snapshot) {
+        return sourceVersion(media) + "-" + snapshot.getFileName().toString().substring(0, 64);
     }
 
     private String streamPath(String mediaId, String version) {

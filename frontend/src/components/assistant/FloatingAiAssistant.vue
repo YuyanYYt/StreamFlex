@@ -45,24 +45,37 @@
                   <AssistantMarkdown
                     v-if="message.role === 'assistant' && !message.localOnly"
                     :content="message.content"
+                    :citations="message.citations"
+                    @seek="jumpTo"
                   />
                   <p v-else>{{ message.content }}</p>
                   <div
                     v-if="message.citations?.length"
-                    class="floating-ai__prompts floating-ai__citations"
-                    aria-label="回答依据的视频片段"
+                    class="floating-ai__clips"
+                    role="group"
+                    aria-label="相关片段"
                   >
                     <button
-                      v-for="citation in message.citations"
-                      :key="`${citation.startSeconds}-${citation.endSeconds}`"
-                      class="floating-ai__prompt"
+                      v-for="citation in message.citations.slice(0, 4)"
+                      :key="citation.id ?? `${citation.startSeconds}-${citation.endSeconds}`"
+                      class="floating-ai__clip-card"
                       type="button"
                       data-testid="story-ai-citation"
-                      :title="`跳转到 ${formatTimestamp(citation.startSeconds)}`"
+                      :aria-label="`回看 ${citation.title} ${clipTime(citation)}`"
                       @click="jumpTo(citation.startSeconds)"
                     >
-                      <i class="fa-solid fa-circle-play"></i>
-                      {{ formatTimestamp(citation.startSeconds) }} {{ citation.title }}
+                      <span class="floating-ai__clip-preview" aria-hidden="true">
+                        <img v-if="citation.thumbnail?.startsWith('data:image/jpeg;base64,')" :src="citation.thumbnail" alt="">
+                        <i class="fa-solid fa-play"></i>
+                      </span>
+                      <span class="floating-ai__clip-details">
+                        <strong>{{ citation.title }}</strong>
+                        <small>{{ clipTime(citation) }}</small>
+                      </span>
+                    </button>
+                    <button v-for="citation in message.citations.slice(4)" :key="citation.id"
+                      type="button" @click="jumpTo(citation.startSeconds)">
+                      {{ clipTime(citation) }}
                     </button>
                   </div>
                   <div
@@ -92,6 +105,7 @@
                 </div>
               </article>
 
+              <p v-if="currentMediaId && isCurrentContextLoading" role="status">正在回看当前影片的相关片段…</p>
               <div v-if="isCurrentContextLoading" class="floating-ai__typing">
                 <span></span>
                 <span></span>
@@ -188,6 +202,7 @@ const scrollBodyRef = ref(null)
 const conversations = ref({})
 const loadingContextKeys = ref([])
 const errors = ref({})
+const storyRequests = new Map()
 const pointerState = {
   id: null,
   startX: 0,
@@ -210,8 +225,11 @@ const currentMediaTitle = computed(() => {
     : ''
 })
 
+const currentDetail = computed(() => watchStore.detail?.media?.id === currentMediaId.value ? watchStore.detail : null)
 const currentContextKey = computed(() => (
-  currentMediaId.value ? `watch:${currentMediaId.value}` : `route:${String(route.name ?? route.path)}`
+  currentMediaId.value
+    ? JSON.stringify(['watch', currentMediaId.value, currentDetail.value?.playbackRevision, currentDetail.value?.locked, watchStore.playbackDigest])
+    : 'route:' + String(route.name ?? route.path)
 ))
 
 const currentMessages = computed(() => conversations.value[currentContextKey.value] ?? [])
@@ -253,7 +271,7 @@ const quickPrompts = computed(() => {
     return [
       `按时间线概括${title}的内容`,
       `${title}的核心观点是什么`,
-      '这段视频讲了哪些关键产品或技术'
+      '有哪些前后的片段可以解释这个结果？'
     ]
   }
 
@@ -266,13 +284,13 @@ const quickPrompts = computed(() => {
 
 const inputPlaceholder = computed(() => (
   currentMediaId.value
-    ? '比如：这部内容最大的看点是什么？'
+    ? '比如：哪几个片段能解释这个结果？'
     : '比如：帮我推荐一部节奏快的电影'
 ))
 
 const footerHint = computed(() => (
   currentMediaId.value
-    ? '会结合当前影片内容回答'
+    ? '回看当前影片，核对画面和原声'
     : '可以问推荐、找片和平台内容'
 ))
 
@@ -347,11 +365,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   window.removeEventListener('keydown', handleKeydown)
   removePointerListeners()
+  for (const controller of storyRequests.values()) controller.abort()
 })
 
 async function submitMessage() {
   const content = draft.value.trim()
-  if (!content || isCurrentContextLoading.value) {
+  if (!content || isCurrentContextLoading.value || (currentMediaId.value && (!currentDetail.value || currentDetail.value.locked))) {
+    return
+  }
+  if (currentMediaId.value && watchStore.storyPlaybackNotice) {
+    setErrorForContext(currentContextKey.value, watchStore.storyPlaybackNotice)
     return
   }
 
@@ -372,11 +395,17 @@ async function submitMessage() {
 
   loadingContextKeys.value = [...loadingContextKeys.value, contextKey]
   try {
-    const chatApi = mediaId ? chatWithStoryAi : chatWithAssistant
-    const response = await chatApi({
-      mediaId: mediaId || undefined,
-      messages: buildPayloadMessages(nextMessages)
-    })
+    const payload = { mediaId: mediaId || undefined, playbackDigest: mediaId ? watchStore.playbackDigest : undefined,
+      messages: buildPayloadMessages(nextMessages) }
+    let response
+    if (mediaId) {
+      const controller = new AbortController()
+      storyRequests.set(contextKey, controller)
+      response = await chatWithStoryAi(payload, controller.signal)
+      if (controller.signal.aborted) return
+    } else {
+      response = await chatWithAssistant(payload)
+    }
 
     appendMessageForContext(contextKey, {
       id: createMessageId(),
@@ -392,12 +421,17 @@ async function submitMessage() {
     )))
     setErrorForContext(contextKey, error.response?.data?.message ?? 'AI 助手暂时不可用，请稍后再试。')
   } finally {
+    storyRequests.delete(contextKey)
     loadingContextKeys.value = loadingContextKeys.value.filter((key) => key !== contextKey)
   }
 }
 
 function jumpTo(seconds) {
   watchStore.requestSeek(seconds)
+}
+
+function clipTime({ startSeconds, endSeconds }) {
+  return `${formatTimestamp(Math.floor(startSeconds))}–${formatTimestamp(Math.ceil(endSeconds))}`
 }
 
 function usePrompt(prompt) {
@@ -546,7 +580,7 @@ function buildWelcomeMessage() {
     return {
       id: createMessageId(),
       role: 'assistant',
-      content: `我是这部视频的剧情 AI。可以依据${title}一次解析后保存在本地的摘要、梗概和章节，回答视频讲了什么；不会检索其他影片。`,
+      content: `想知道某件事为什么发生？我会回看${title}的相关片段，结合画面和原声核对前因后果。你也可以直接问某个时间点。`,
       localOnly: true
     }
   }
@@ -965,13 +999,79 @@ function createMessageId() {
   gap: 0.5rem;
 }
 
-.floating-ai__citations {
+.floating-ai__clips {
+  display: grid;
+  gap: 0.4rem;
   margin-top: 0.6rem;
 }
 
-.floating-ai__citations .floating-ai__prompt {
-  color: var(--primary-soft);
+.floating-ai__clip-card {
+  display: grid;
+  grid-template-columns: 3.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.3rem;
+  color: var(--text);
+  text-align: start;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 0.6rem;
+  background: #f8fafc;
+  cursor: pointer;
+}
+
+.floating-ai__clip-card:hover {
+  border-color: #93b5ef;
+  background: #eff6ff;
+}
+
+.floating-ai__clip-card:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.floating-ai__clip-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 2.35rem;
+  overflow: hidden;
+  border-radius: 0.35rem;
+  background: #1e3a60;
+}
+
+.floating-ai__clip-preview img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.floating-ai__clip-preview i {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 0.55rem;
+}
+
+.floating-ai__clip-details {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.floating-ai__clip-details strong {
+  font-size: 0.84rem;
   font-weight: 700;
+}
+
+.floating-ai__clip-details small {
+  color: var(--text-subtle);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .floating-ai__prompt {

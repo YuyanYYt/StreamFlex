@@ -1,0 +1,18 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+a4db[("暂存七类证据、时码、来源关系和媒体路径")] --> a4type{"采用哪种编码输入？"}
+a4type -->|字幕、转写、事件、章节| a4txt["文本"]
+a4type -->|原帧| a4img["图像"]
+a4type -->|短片、场景| a4vid["视频及可用文本"]
+a4txt --> a4vec["生成 2,048 维向量，按证据 ID 回写"]
+a4img --> a4vec
+a4vid --> a4vec
+a4vec --> a4audit["检查时间覆盖、素材路径、维度、有限值和非零向量"]
+a4audit --> a4hash{"提交前原片校验值仍匹配？"}
+a4hash -->|否| a4err["报告失败，保留原活动版本"]
+a4hash -->|是| a4tx["开启发布事务<br/>写入证据、关系、版本摘要和推导回执"]
+a4tx --> a4check{"各类数量与维度一致，<br/>逐条回读的向量字节一致？"}
+a4check -->|否| a4rollback["回滚事务"] --> a4err
+a4check -->|是| a4active[("提交不可变证据版本，切换活动指针")]
+a4active --> next["向 A1 返回回执；向 Q1、Q2 提供就绪版本"]
+classDef default fill:#eef4fa,stroke:#42627d,color:#182b39,stroke-width:1.2px

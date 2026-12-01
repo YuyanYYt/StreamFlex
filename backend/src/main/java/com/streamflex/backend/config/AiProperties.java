@@ -19,6 +19,7 @@ public class AiProperties {
     private String systemPrompt = "";
     private double temperature = 0.7;
     private int readTimeoutSeconds = 45;
+    private int storyReadTimeoutSeconds = 1800;
     private int maxConcurrentRequests = 12;
     private double videoAnalysisFps = 0.5;
     private long maxInlineVideoBytes = 20 * 1024 * 1024L;
@@ -95,6 +96,14 @@ public class AiProperties {
 
     public void setTemperature(double temperature) {
         this.temperature = temperature;
+    }
+
+    public int getStoryReadTimeoutSeconds() {
+        return storyReadTimeoutSeconds;
+    }
+
+    public void setStoryReadTimeoutSeconds(int seconds) {
+        this.storyReadTimeoutSeconds = seconds;
     }
 
     public int getReadTimeoutSeconds() {

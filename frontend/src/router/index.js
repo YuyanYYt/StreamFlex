@@ -27,6 +27,12 @@ const routes = [
     meta: { title: '剧集片库' }
   },
   {
+    path: '/Flex/search',
+    name: 'search',
+    component: () => import('@/views/CatalogView.vue'),
+    meta: { title: '站内搜索' }
+  },
+  {
     path: '/Flex/sections/:sectionId',
     name: 'section-feed',
     component: () => import('@/views/SectionFeedView.vue'),

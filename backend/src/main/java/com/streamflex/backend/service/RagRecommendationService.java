@@ -106,19 +106,6 @@ public class RagRecommendationService {
         return new RagRecommendationResponse(query, reason, model, evidence.size(), items);
     }
 
-    public List<MediaSummaryView> findCards(String rawQuery, int requestedLimit) {
-        String query = rawQuery == null ? "" : rawQuery.trim();
-        if (query.isEmpty()) {
-            return List.of();
-        }
-        int limit = Math.max(1, Math.min(requestedLimit, 6));
-        List<String> mediaIds = ragKnowledgeService.retrieve(query, Math.max(12, limit * 4)).stream()
-            .map(RagKnowledgeService.RagEvidence::mediaId)
-            .distinct()
-            .toList();
-        return contentService.getMediaSummaries(mediaIds).stream().limit(limit).toList();
-    }
-
     private UserSignals buildSignals(UserAccount user) {
         if (user == null) {
             return new UserSignals(Set.of(), Set.of(), List.of());

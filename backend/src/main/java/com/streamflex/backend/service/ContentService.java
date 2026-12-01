@@ -124,16 +124,8 @@ public class ContentService {
             .filter(item -> !StringUtils.hasText(type) || item.type().equalsIgnoreCase(type))
             .toList();
 
-        Stream<MediaItem> filteredStream = baseItems.stream();
-        if (StringUtils.hasText(keyword)) {
-            String normalizedKeyword = keyword.trim().toLowerCase();
-            filteredStream = filteredStream.filter(item ->
-                item.title().toLowerCase().contains(normalizedKeyword)
-                    || item.subtitle().toLowerCase().contains(normalizedKeyword)
-                    || item.description().toLowerCase().contains(normalizedKeyword)
-                    || item.tags().stream().anyMatch(tag -> tag.toLowerCase().contains(normalizedKeyword))
-            );
-        }
+        CatalogQuery query = new CatalogQuery(keyword);
+        Stream<MediaItem> filteredStream = baseItems.stream().filter(item -> query.score(item) > 0);
         if (StringUtils.hasText(genre)) {
             filteredStream = filteredStream.filter(item -> item.genres().contains(genre));
         }
@@ -144,7 +136,11 @@ public class ContentService {
             filteredStream = filteredStream.filter(item -> item.region().equals(region));
         }
 
-        List<MediaItem> filteredItems = filteredStream.sorted(resolveSort(sort)).toList();
+        Comparator<MediaItem> order = resolveSort(sort).thenComparing(MediaItem::id);
+        if (StringUtils.hasText(keyword) && "latest".equalsIgnoreCase(sort)) {
+            order = Comparator.comparingInt(query::score).reversed().thenComparing(order);
+        }
+        List<MediaItem> filteredItems = filteredStream.sorted(order).toList();
         int total = filteredItems.size();
         List<MediaSummaryView> items = paginate(filteredItems, normalizedPage, normalizedPageSize).stream()
             .map(this::toMediaSummary)
@@ -164,6 +160,15 @@ public class ContentService {
             years,
             regions
         );
+    }
+
+    List<MediaItem> findCatalogMatches(CatalogQuery query) {
+        return streamPublicMedia()
+            .filter(item -> query.score(item) > 0)
+            .sorted(Comparator.comparing((MediaItem item) -> query.preferFree() && item.vipOnly())
+                .thenComparing(Comparator.comparingInt(query::score).reversed())
+                .thenComparing(resolveSort("latest")).thenComparing(MediaItem::id))
+            .toList();
     }
 
     public SectionFeedResponse getSection(String sectionId, int page, int pageSize) {

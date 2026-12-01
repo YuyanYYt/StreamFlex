@@ -1,0 +1,17 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+q2s["接收查询及用途，限定同一原片版本"] --> q2v["问题向量化"]
+q2s --> q2k["提取相邻汉字二元词和拉丁词项"]
+q2v --> q2dense["每类取余弦相似度 ≥ 0.70 的前 5 条"]
+q2k --> q2lex["按词项权重排序<br/>每类取命中至少 2 个词项的前 4 条"]
+q2dense --> q2merge["按证据 ID 去重，保留通道与得分"]
+q2lex --> q2merge
+q2merge --> q2mode{"此次检索用于什么？"}
+q2mode -->|直答提示| q2hint["仅保留场景或章节，最多 8 条"]
+q2mode -->|首搜或补搜| q2pool["七类候选加入单题缓存"]
+q2pool --> q2anchor["首搜优先题面时码，每次最多 3 个中心<br/>自动中心与已选中心相距至少 12 秒"]
+q2anchor --> q2near["各读前后 6 秒的原行与帧记录<br/>兼取紧邻的前后对白"]
+q2near --> q2out["返回候选证据、来源、时段及新增线索"]
+q2hint --> fast["回到 Q1 组装直答输入"]
+q2out --> judge["进入 Q3 判断或重新判断"]
+classDef default fill:#faf3e8,stroke:#896a42,color:#33271c,stroke-width:1.2px

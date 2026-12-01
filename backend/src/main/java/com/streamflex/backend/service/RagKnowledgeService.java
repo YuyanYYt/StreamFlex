@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -51,6 +52,7 @@ public class RagKnowledgeService {
     private static final double VECTOR_WEIGHT = 0.72;
     private static final double LEXICAL_WEIGHT = 0.28;
     private static final double MIN_SCORE = 0.05;
+    private static final Pattern LOCAL_EMBEDDING = Pattern.compile("local-char-ngram-(\\d{3,4})d-v1");
     private static final double REDUNDANCY_FLOOR = 0.55;
 
     private final KnowledgeDocumentRepository documentRepository;
@@ -426,17 +428,7 @@ public class RagKnowledgeService {
         }
 
         // Without the embedding service retrieval degrades to keyword matching instead of failing.
-        String queryModel = "";
-        double[] queryVector = null;
-        try {
-            AiAgentClient.AgentVectorizeResponse queryEmbedding = aiAgentClient.vectorize(List.of(normalizedQuery));
-            if (queryEmbedding.vectors() != null && !queryEmbedding.vectors().isEmpty()) {
-                queryVector = toArray(queryEmbedding.vectors().get(0));
-                queryModel = queryEmbedding.model() == null ? "" : queryEmbedding.model();
-            }
-        } catch (AiAgentClient.AgentUnavailableException exception) {
-            queryVector = null;
-        }
+        Map<String, double[]> queryVectors = queryVectors(normalizedQuery, candidates, mediaId == null);
 
         Set<String> queryTerms = LexicalScorer.terms(normalizedQuery);
         Map<String, Double> termWeights = LexicalScorer.inverseDocumentFrequency(
@@ -447,10 +439,10 @@ public class RagKnowledgeService {
         List<ScoredChunk> ranked = new ArrayList<>();
         for (IndexedChunk candidate : candidates) {
             VectorChunk chunk = candidate.chunk();
+            double[] queryVector = queryVectors.get(chunk.embeddingModel());
             boolean comparable = queryVector != null
                 && chunk.vector() != null
-                && chunk.vector().length == queryVector.length
-                && chunk.embeddingModel().equals(queryModel);
+                && chunk.vector().length == queryVector.length;
             double vectorScore = comparable ? Math.max(0, cosine(queryVector, chunk.vector())) : 0;
             double lexicalScore = Math.min(1.0, LexicalScorer.score(queryTerms, termWeights, candidate.terms())
                 + LexicalScorer.keywordBonus(normalizedQuery, chunk.keywords()));
@@ -458,7 +450,10 @@ public class RagKnowledgeService {
             double score = comparable
                 ? VECTOR_WEIGHT * vectorScore + LEXICAL_WEIGHT * lexicalScore
                 : 2 * LEXICAL_WEIGHT * lexicalScore;
-            if (score > MIN_SCORE) {
+            // Very low n-gram cosine alone commonly matches unrelated Chinese queries.
+            boolean weakLocalMatch = mediaId == null && LOCAL_EMBEDDING.matcher(chunk.embeddingModel()).matches()
+                && lexicalScore == 0 && vectorScore < 0.20;
+            if (score > MIN_SCORE && !weakLocalMatch) {
                 ranked.add(new ScoredChunk(candidate, score));
             }
         }
@@ -480,6 +475,42 @@ public class RagKnowledgeService {
                 );
             })
             .toList();
+    }
+
+    private Map<String, double[]> queryVectors(String query, List<IndexedChunk> candidates, boolean catalogSearch) {
+        Map<String, double[]> vectors = new LinkedHashMap<>();
+        Set<String> models = new HashSet<>();
+        candidates.forEach(item -> models.add(item.chunk().embeddingModel()));
+        if (!catalogSearch || models.stream().anyMatch(model -> !LOCAL_EMBEDDING.matcher(model).matches())) {
+            try {
+                addQueryVector(vectors, aiAgentClient.vectorize(List.of(query)));
+            } catch (AiAgentClient.AgentUnavailableException ignored) {
+                // Keyword matching remains available.
+            }
+        }
+        if (catalogSearch) {
+            for (String model : models) {
+                var local = LOCAL_EMBEDDING.matcher(model);
+                if (vectors.containsKey(model) || !local.matches()) {
+                    continue;
+                }
+                int dimensions = Integer.parseInt(local.group(1));
+                if (dimensions >= 128 && dimensions <= 4096) {
+                    try {
+                        addQueryVector(vectors, aiAgentClient.vectorizeLocal(List.of(query), dimensions));
+                    } catch (AiAgentClient.AgentUnavailableException ignored) {
+                        // Other vector spaces and keyword matches remain available.
+                    }
+                }
+            }
+        }
+        return vectors;
+    }
+
+    private void addQueryVector(Map<String, double[]> vectors, AiAgentClient.AgentVectorizeResponse response) {
+        if (response != null && response.model() != null && response.vectors() != null && !response.vectors().isEmpty()) {
+            vectors.put(response.model(), toArray(response.vectors().get(0)));
+        }
     }
 
     /**
@@ -521,7 +552,10 @@ public class RagKnowledgeService {
     }
 
     public String buildEvidenceContext(String query, int limit) {
-        List<RagEvidence> evidence = retrieve(query, limit);
+        return formatEvidenceContext(retrieve(query, limit));
+    }
+
+    String formatEvidenceContext(List<RagEvidence> evidence) {
         if (evidence.isEmpty()) {
             return "知识库未检索到与当前问题高度相关的视频片段。";
         }
@@ -537,6 +571,12 @@ public class RagKnowledgeService {
                 .append("] ").append(item.content()).append("\n");
         }
         return context.toString();
+    }
+
+    public List<String> storySuggestions(String mediaId) {
+        return documentRepository.findByMediaId(mediaId)
+            .map(document -> stringListMetadata(readMetadata(document), "suggestedQuestions"))
+            .orElse(List.of());
     }
 
     public String buildStoryEvidenceContext(String mediaId, String query, int limit) {

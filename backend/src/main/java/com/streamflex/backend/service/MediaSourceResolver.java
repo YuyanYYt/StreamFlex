@@ -5,6 +5,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
 /** Maps a media {@code videoUrl} to either a remote URL or a readable local file. */
@@ -14,6 +19,7 @@ public class MediaSourceResolver {
     static final String UPLOADED_VIDEO_PREFIX = "/uploads/videos/";
 
     private final StorageProperties storageProperties;
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     public MediaSourceResolver(StorageProperties storageProperties) {
         this.storageProperties = storageProperties;
@@ -55,6 +61,28 @@ public class MediaSourceResolver {
             return new Source("", realPath.toString());
         } catch (IOException exception) {
             throw new IllegalArgumentException("无法读取本地视频文件：" + videoUrl, exception);
+        }
+    }
+
+    /** The agent atomically updates this manifest after storing the complete original. */
+    public Path remoteSnapshot(String url) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return null;
+        Path root = Path.of(System.getenv().getOrDefault("STREAMFLEX_STORY_SOURCE_CACHE",
+            Path.of(storageProperties.rootPath(), "story-sources").toString()));
+        try {
+            String key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(url.getBytes(StandardCharsets.UTF_8)));
+            Path directory = root.resolve(key);
+            Path metadata = directory.resolve("source.json");
+            if (!Files.isRegularFile(metadata)) return null;
+            String digest = JSON.readTree(metadata.toFile()).path("digest").asText();
+            if (!digest.matches("[0-9a-f]{64}")) return null;
+            Path file = directory.resolve(digest + ".mp4");
+            return Files.isRegularFile(file) ? file : null;
+        } catch (IOException exception) {
+            return null;
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
         }
     }
 

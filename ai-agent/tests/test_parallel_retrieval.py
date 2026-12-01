@@ -1,0 +1,143 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from app import dialogue
+from app.dialogue import fast, route
+
+
+class ParallelRetrievalTests(unittest.TestCase):
+    def test_index_hash_check_and_retrieval_match_serial_reference(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = root / "original.mp4"
+            video.write_bytes(b"story")
+            sha = route.file_sha(video, video.stat().st_size, video.stat().st_mtime_ns, video.stat().st_ctime_ns)
+            loading = Barrier(2)
+            scores = {"a": 0.7555555, "b": 0.68, "c": 0.8}
+
+            class Store:
+                def load(self):
+                    loading.wait(timeout=5)
+                    meta = {"ready": "1", "embedding_model": "doubao-embedding-vision-251215",
+                            "duration_ms": "12000", "source_sha256": sha}
+                    rows = [dict(id=label, kind="asr", start_ms=index * 1000, end_ms=index * 1000 + 100,
+                                 body=body, asset_path="", source="原声")
+                            for index, (label, body) in enumerate([
+                                ("a", "孩子上学"), ("b", "孩子上学去"), ("c", "黄昏的村庄"),
+                            ])]
+                    return meta, rows
+
+                def similarities(self, vector, source):
+                    self.vector_count = len(vector)
+                    return scores
+
+            def checksum(*_args):
+                loading.wait(timeout=5)
+                return sha
+
+            store = Store()
+            with patch.object(route, "file_sha", side_effect=checksum):
+                index = route.Index(root / "unused.sqlite", video, pg_store=store)
+            vector = [1.0] + [0.0] * 2047
+            serial = index.search("孩子上学", vector)
+            simultaneous = Barrier(2)
+            get_keywords = index.keyword_scores
+
+            def keywords(query):
+                simultaneous.wait(timeout=5)
+                return get_keywords(query)
+
+            def embed(_query):
+                simultaneous.wait(timeout=5)
+                return vector
+
+            with patch.object(index, "keyword_scores", side_effect=keywords):
+                concurrent, _, _ = route.retrieve(index, "孩子上学", embed)
+            self.assertEqual(concurrent, serial)
+            self.assertEqual([row.id for row, _ in concurrent], ["c", "a", "b"])
+
+    def test_missing_frame_exports_remain_in_planned_time_order(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "source.mp4"
+            earlier = root / "known.jpg"
+            earlier.touch()
+            both_exports = Barrier(2)
+
+            def export(cmd, **_kwargs):
+                both_exports.wait(timeout=5)
+                Path(cmd[-1]).write_bytes(b"frame")
+
+            known = SimpleNamespace(start_ms=2000, asset_path=str(earlier))
+            with patch.object(route, "ffmpeg", return_value="ffmpeg"), patch.object(route.subprocess, "run", side_effect=export):
+                media, times = route.extract_media(original, root / "output", 0, 6000, "frames", [known])
+            self.assertEqual(times, [0, 2000, 4000])
+            self.assertEqual([path.name for path in media["images"]], ["000000000.jpg", "known.jpg", "000004000.jpg"])
+
+
+    def test_retrieval_preserves_the_final_model_input(self):
+        reference_map = {"D001": [{"id": "line-0", "start_ms": 0, "end_ms": 800, "source": "字幕"}]}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = Mock()
+            provider.embed_query.return_value = [1.0] + [0.0] * 2047
+            provider.chat.return_value = {"text": '{"status":"answer","basis":"dialogue","answer":"看见了。","refs":["D001"]}',
+                                          "request_id": "fixed", "model": "fixture"}
+            row = route.Row("scene:0", "scene", 0, 1000, "固定的场景内容", "", "", set())
+            scores = {"vector": True, "keyword": False, "weighted_terms": 0, "cosine": 0.86}
+            index = Mock(sha="fixed")
+            index.search.return_value = [(row, scores)]
+
+            def run(name):
+                return fast.run(root / "unused.db", root / "unused.mp4", "刚才发生什么？", "model", root / name,
+                                provider, gate_model="gate", pg_store=None)
+
+            def serial(index, question, embedder):
+                return index.search(question, embedder(question)), 0, 0
+
+            with patch.object(fast, "Index", return_value=index), patch.object(
+                    fast, "collect_dialogue",
+                    return_value=("D001 固定对白", reference_map.copy(), {"subtitle_rows": 1})):
+                with patch.object(fast, "retrieve", side_effect=serial):
+                    baseline = run("serial")
+                after = run("parallel")
+            self.assertEqual((root / "serial/model-input.txt").read_bytes(),
+                             (root / "parallel/model-input.txt").read_bytes())
+            self.assertEqual(baseline["citation_ranges"], after["citation_ranges"])
+            self.assertEqual(baseline["answer"], after["answer"])
+            self.assertEqual(provider.chat.call_count, 2)
+
+    def test_parallel_thumbnails_keep_citation_order_and_duplicate_refs(self):
+        independent = Barrier(2)
+
+        def thumbnail(path):
+            independent.wait(timeout=5)
+            return f"thumbnail:{path}"
+
+        connection = Mock()
+
+        def query(sql, args):
+            if "kind='frame'" in sql:
+                return Mock(fetchone=lambda: (f"{args[-1]}.jpg",))
+            return Mock(fetchone=lambda: ("台词标题",))
+
+        connection.execute.side_effect = query
+        client = Mock()
+        client.__enter__ = Mock(return_value=connection)
+        client.__exit__ = Mock(return_value=False)
+        items = [
+            {"start_ms": 0, "end_ms": 100, "title": "剧情对白 D001", "ref": "D001"},
+            {"start_ms": 200, "end_ms": 500, "title": "查看其他线索", "ref": "E1"},
+            {"start_ms": 0, "end_ms": 100, "title": "同一片段", "ref": "E2"},
+        ]
+        with patch.object(dialogue.psycopg, "connect", return_value=client), \
+                patch.object(dialogue, "_thumbnail", side_effect=thumbnail):
+            cards = dialogue.cards("dsn", "version", "film", items)
+        self.assertEqual([card["id"] for card in cards], ["C1", "C2"])
+        self.assertEqual([card["title"] for card in cards], ["台词标题", "查看其他线索"])
+        self.assertEqual([card["refs"] for card in cards], [["D001", "E2"], ["E1"]])
+        self.assertEqual([card["thumbnail"] for card in cards], ["thumbnail:50.jpg", "thumbnail:350.jpg"])

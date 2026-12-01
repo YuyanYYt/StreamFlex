@@ -1,0 +1,29 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart LR
+subgraph IN["入口与上下文准备"]
+direction TB
+S["播放权限与当前片源<br/>接收本轮问题及可选时码"] --> K{{"原片与就绪索引匹配？"}}
+K -->|否| ERR["返回索引未就绪"]
+K -->|是| V{{"本轮要求视觉辨认？"}}
+V -->|是| R["转 Q2，重新检索原题"]
+V -->|否| D["读取全部字幕和疑难复听<br/>以转写补充字幕空档"]
+D --> G["同源同文间隔小于 650 毫秒去重<br/>按 10 秒分配对白编号"]
+G --> FIT{{"有字幕且对白不超过<br/>22,000 字符？"}}
+FIT -->|否| R
+FIT -->|是| READY["输出已编号对白与时码映射 ①"]
+end
+subgraph ANS["直答与依据检查"]
+direction TB
+H["接收合格对白 ①<br/>并从 Q2 取至多 8 条场景提示"] --> P["组装原问题、全片对白、提示与编号"]
+P --> GEN["一次生成作答状态、正文、<br/>引用编号或待查疑点"]
+GEN --> VALID{{"可作答且正文非空？"}}
+VALID -->|否| RESET["记录缺口，重建单题缓存<br/>由 Q2 重新检索原问题"]
+VALID -->|是| REF{{"所引编号均可回查<br/>且至少一组为对白？"}}
+REF -->|否| RESET
+REF -->|是| DONE["Q5　交付原答及可点击片段"]
+end
+IN -->|① 合格对白| ANS
+classDef default fill:#eef6f2,stroke:#427260,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

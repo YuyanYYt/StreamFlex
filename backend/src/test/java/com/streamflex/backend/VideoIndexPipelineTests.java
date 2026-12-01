@@ -2,6 +2,7 @@ package com.streamflex.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.dto.AiCitation;
 import com.streamflex.backend.service.AiAgentClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -69,6 +69,17 @@ class VideoIndexPipelineTests {
 
     @BeforeEach
     void stubEmbeddings() {
+        var digest = new java.util.concurrent.atomic.AtomicReference<String>();
+        when(aiAgentClient.submitStoryIndexJob(any())).thenAnswer(invocation -> {
+            AiAgentClient.AgentStoryIndexRequest request = invocation.getArgument(0);
+            byte[] bytes = request.localPath().isEmpty() ? new byte[]{1} : Files.readAllBytes(Path.of(request.localPath()));
+            digest.set(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+            return storyJob("QUEUED", "");
+        });
+        when(aiAgentClient.getStoryIndexJob("story-index-test")).thenAnswer(invocation ->
+            new AiAgentClient.AgentIndexJobResponse("story-index-test", "SUCCEEDED", "DONE", 100, "", "",
+                null, digest.get(), "c".repeat(64)));
+
         when(aiAgentClient.vectorize(anyList())).thenAnswer(invocation -> {
             List<String> texts = invocation.getArgument(0);
             return new AiAgentClient.AgentVectorizeResponse(
@@ -99,6 +110,10 @@ class VideoIndexPipelineTests {
         assertEquals("READY", ready.get("status").asText(), ready.toString());
         assertEquals(100, ready.get("progress").asInt());
         assertFalse(ready.get("reused").asBoolean());
+        var storyIndex = ArgumentCaptor.forClass(AiAgentClient.AgentStoryIndexRequest.class);
+        verify(aiAgentClient).submitStoryIndexJob(storyIndex.capture());
+        assertEquals("polar-station.mp4", storyIndex.getValue().title());
+        assertTrue(Files.isRegularFile(Path.of(storyIndex.getValue().localPath())));
         JsonNode uploadResult = ready.get("upload");
         assertTrue(uploadResult.get("ready").asBoolean());
         assertEquals(6, uploadResult.get("ragChunkCount").asInt());
@@ -142,20 +157,25 @@ class VideoIndexPipelineTests {
             .andExpect(jsonPath("$.items[0].startSeconds").value(60.0))
             .andExpect(jsonPath("$.items[0].score", greaterThan(0.2)));
 
-        when(aiAgentClient.storyChat(anyString(), anyList()))
-            .thenReturn(new AiAgentClient.AgentChatResponse("极光出现在 [01:00] 之后。", "story-model"));
+        when(aiAgentClient.storyChat(any()))
+            .thenReturn(new AiAgentClient.AgentStoryResponse("[夜晚观测到极光](#clip-C1)。", "story-model",
+                List.of(new AiCitation(60, 120, "夜晚观测极光", 0, "C1", null))));
         mockMvc.perform(post("/api/story-ai/chat")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"mediaId\":\"" + mediaId + "\",\"messages\":[{\"role\":\"user\",\"content\":\"极光是什么时候出现的？\"}]}"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.reply", containsString("[01:00]")))
+            .andExpect(jsonPath("$.reply", containsString("[夜晚观测到极光](#clip-C1)")))
+            .andExpect(jsonPath("$.citations[0].id").value("C1"))
+            .andExpect(jsonPath("$.citations[0].title").value("夜晚观测极光"))
             .andExpect(jsonPath("$.citations[0].startSeconds").value(60.0))
             .andExpect(jsonPath("$.citations[0].endSeconds").value(120.0))
             .andExpect(jsonPath("$.suggestions", hasSize(2)));
-        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
-        verify(aiAgentClient).storyChat(prompt.capture(), anyList());
-        assertTrue(prompt.getValue().contains("夜空出现绿色极光"), prompt.getValue());
-        assertTrue(prompt.getValue().contains("01:00-02:00"), prompt.getValue());
+        var request = ArgumentCaptor.forClass(AiAgentClient.AgentStoryRequest.class);
+        verify(aiAgentClient).storyChat(request.capture());
+        assertEquals(mediaId, request.getValue().mediaId());
+        assertTrue(Files.isRegularFile(Path.of(request.getValue().localPath())));
+        assertEquals("", request.getValue().videoUrl());
+        assertEquals("极光是什么时候出现的？", request.getValue().messages().get(0).content());
 
         // Editing metadata keeps the knowledge; it does not demand a re-index.
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
@@ -201,6 +221,21 @@ class VideoIndexPipelineTests {
             .andExpect(status().isOk());
         mockMvc.perform(get("/api/search/semantic").queryParam("q", "队员在夜晚观测极光"))
             .andExpect(jsonPath("$.items", hasSize(0)));
+    }
+
+    @Test
+    void uploadRemainsUnreadyWhenTheStoryEvidenceJobFails() throws Exception {
+        String adminToken = loginAdmin();
+        when(aiAgentClient.getStoryIndexJob("story-index-test"))
+            .thenReturn(storyJob("FAILED", "剧情证据库未完成"));
+
+        JsonNode submitted = upload(adminToken, "uncatalogued.mp4", "unindexed-story".getBytes());
+        JsonNode failed = awaitJob(adminToken, submitted.get("jobId").asText());
+
+        assertEquals("FAILED", failed.get("status").asText());
+        assertEquals("剧情证据库未完成", failed.get("error").asText());
+        assertTrue(failed.get("upload").isNull());
+        verify(aiAgentClient, times(0)).submitIndexJob(any());
     }
 
     @Test
@@ -267,6 +302,10 @@ class VideoIndexPipelineTests {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.chunkCount").value(6));
+    }
+
+    private static AiAgentClient.AgentIndexJobResponse storyJob(String status, String error) {
+        return new AiAgentClient.AgentIndexJobResponse("story-index-test", status, status, 0, "", error, null);
     }
 
     private void stubAgentJob(String agentJobId, boolean fail) {

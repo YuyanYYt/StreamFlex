@@ -1,0 +1,23 @@
+%%{init: {"theme": "base", "look": "classic", "themeCSS": ".nodeLabel p,.edgeLabel p{line-height:1.20 !important}.node rect,.cluster rect{filter:none !important}", "securityLevel": "strict", "flowchart": {"look": "classic", "theme": "base", "htmlLabels": true, "wrappingWidth": 430, "useMaxWidth": false, "nodeSpacing": 14, "rankSpacing": 10, "padding": 5, "curve": "linear"}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "19px", "primaryTextColor": "#172832", "lineColor": "#536575", "edgeLabelBackground": "#ffffff", "clusterBkg": "#ffffff", "clusterBorder": "#83919b"}}}%%
+flowchart TB
+S["上传中心提交建库任务<br/>携带片源、标题与重建选项"] --> T{{"本地文件或远程片源？"}}
+T -->|本地| L["解析真实文件路径<br/>校验允许目录与视频类型"]
+T -->|远程| R["下载或复用条件请求缓存<br/>检查地址、大小与可解码视频流"]
+L --> P["探测时长、视频流及音轨<br/>计算原片 SHA-256"]
+R --> P
+P --> K["按原片摘要取得建库互斥锁<br/>查询当前已发布记录"]
+K --> V{{"已就绪且无需强制重建？"}}
+V -->|是| OK["返回原片摘要与索引版本回执"]
+V -->|否| C["建立候选版本工作目录<br/>保留阶段结果以供重试"]
+C --> E1["A2　提取语音和字幕证据"]
+C --> E2["A3　生成帧、短片和场景证据"]
+E1 --> CH{{"提交前复核原片摘要<br/>与登记值相符？"}}
+E2 --> CH
+CH -->|是| AU["A4　审计、提交并切换就绪版本"]
+AU -->|成功| OK
+CH -->|否| F["报告失败阶段<br/>已有活动版本保持可读"]
+AU -->|校验或事务失败| F
+classDef default fill:#f0f5fb,stroke:#456780,color:#172832,stroke-width:1.2px
+classDef offline fill:#f0f5fb,stroke:#456780,color:#172832
+classDef online fill:#eef6f2,stroke:#427260,color:#172832
+classDef review fill:#fbf5eb,stroke:#89683f,color:#322719

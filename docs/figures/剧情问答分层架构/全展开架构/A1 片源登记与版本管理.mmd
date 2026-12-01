@@ -1,0 +1,15 @@
+%%{init: {"theme":"base","look":"classic","flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28,"padding":7,"curve":"linear"},"themeVariables":{"fontFamily":"PingFang SC, Microsoft YaHei, sans-serif","fontSize":"16px","lineColor":"#536575","edgeLabelBackground":"#ffffff","clusterBkg":"#ffffff","clusterBorder":"#8d9ca4"}}}%%
+flowchart TB
+a1s["上传或重建任务"] --> a1t{"片源来自哪里？"}
+a1t -->|本地上传| a1l["校验文件路径、允许目录和视频类型"]
+a1t -->|远程片源| a1r["下载或复用缓存，检查地址、大小与视频流"]
+a1l --> a1p["探测时长及音轨，计算原片 SHA-256"]
+a1r --> a1p
+a1p --> a1k["按原片摘要加建库锁，查询活动版本"]
+a1k --> a1v{"已有就绪版本且无需重建？"}
+a1v -->|是| a1ok["返回原片摘要与版本回执"]
+a1v -->|否| a1new["建立候选版本，保留阶段结果"]
+a1new --> a1media[("原始媒体及带版本的工作目录")]
+a1media --> next["交 A2 提取对白，交 A3 生成视觉证据"]
+pub["A4 已提交版本"] -. 发布回执 .-> a1ok
+classDef default fill:#eef4fa,stroke:#42627d,color:#182b39,stroke-width:1.2px
