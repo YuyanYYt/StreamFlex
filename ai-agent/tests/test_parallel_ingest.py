@@ -136,7 +136,12 @@ class ParallelIngestTests(unittest.TestCase):
                         patch.object(ingest, "Media", return_value=media), \
                         patch.object(ingest, "speech", side_effect=transcribe), \
                         patch.object(ingest, "subtitles", side_effect=read_captions):
-                    path, seal = ingest.build(root, root / f"build-{workers}", source, provider, lambda *_: None)
+                    messages = []
+                    path, seal = ingest.build(root, root / f"build-{workers}", source, provider,
+                                              lambda stage, pct, detail: messages.append((stage, pct, detail)))
+                    self.assertEqual([pct for _, pct, _ in messages], sorted(pct for _, pct, _ in messages))
+                    total = sum(seal["groups"].values())
+                    self.assertEqual(messages[-1], ("STORY_EMBED", 94, f"写入多模态证据向量 {total}/{total}"))
                 with closing(sqlite3.connect(path)) as db:
                     links = list(db.execute("SELECT parent_id,child_id FROM constituents ORDER BY 1,2"))
                     self.assertIn(("scene:0", "asr:000000"), links)

@@ -308,7 +308,7 @@ def embed_pending(database, provider, pool, workers, *, raw_only=False, progress
                 db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id=? AND vector IS NULL",
                            (vector, EMBED_MODEL, ident))
             if progress and (completed % workers == 0 or completed == len(rows)):
-                progress("STORY_EMBED", 55 + int(39 * completed / len(rows)), "写入多模态证据向量")
+                progress(completed)
 
 
 def seal(db, source, *, imported=False):
@@ -371,6 +371,13 @@ def build(root, folder, source, provider, progress):
         progress("STORY_FRAME", 20, "关联原画帧、连续短片与同期对白")
         assets = prepare_assets(source, media, 1) if generation_workers == 1 else assets_task.result()
         register_assets(db, words, assets)
+        def vector_counts():
+            return db.execute("SELECT count(embedding_model),count(*) FROM evidence").fetchone()
+
+        def report_vectors(finished, total):
+            progress("STORY_EMBED", 55 + int(39 * finished / max(1, total)),
+                     f"写入多模态证据向量 {finished}/{total}")
+
         if generation_workers == 1:
             generate_windows(path, source, media, provider, progress, pool, 1, None)
         else:
@@ -382,11 +389,20 @@ def build(root, folder, source, provider, progress):
                                           raw_only=True, stop=stop)
                 try:
                     generate_windows(path, source, media, provider, progress, pool, generation_workers, raw_vectors)
+                    previous = None
+                    while not raw_vectors.done():
+                        counts = vector_counts()
+                        if counts != previous:
+                            report_vectors(*counts)
+                            previous = counts
+                        wait((raw_vectors,), timeout=5)
                     raw_vectors.result()
                 finally:
                     stop.set()
-        progress("STORY_EMBED", 55, "写入剩余的多模态证据向量")
-        embed_pending(path, provider, pool, embedding_workers, progress=progress)
+        finished, total = vector_counts()
+        report_vectors(finished, total)
+        embed_pending(path, provider, pool, embedding_workers,
+                      progress=lambda added: report_vectors(finished + added, total))
         checked=seal(db,source)
         with db:
             values={"ready":"1","source_sha256":source.sha256,"duration_ms":str(source.duration_ms),"embedding_model":EMBED_MODEL,
