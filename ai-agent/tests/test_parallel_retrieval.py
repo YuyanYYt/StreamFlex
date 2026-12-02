@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from app import dialogue
 from app.dialogue import fast, route
+from app.dialogue.intent import QuestionIntent
 
 
 class ParallelRetrievalTests(unittest.TestCase):
@@ -114,7 +115,8 @@ class ParallelRetrievalTests(unittest.TestCase):
             def serial(index, question, embedder):
                 return index.search(question, embedder(question)), 0, 0
 
-            with patch.object(fast, "Index", return_value=index), patch.object(
+            intent = QuestionIntent(evidence="dialogue", scope="whole", attitude_change=False)
+            with patch.object(fast, "classify", return_value=(intent, "unit")), patch.object(fast, "Index", return_value=index), patch.object(
                     fast, "collect_dialogue",
                     return_value=("D001 固定对白", reference_map.copy(), {"subtitle_rows": 1})):
                 with patch.object(fast, "retrieve", side_effect=serial):

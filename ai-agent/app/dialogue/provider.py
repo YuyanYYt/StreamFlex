@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import asyncio
 import base64
 import hashlib
 import json
@@ -21,8 +22,13 @@ from dotenv import dotenv_values
 PROFILE = Path(__file__).resolve().parents[2] / ".env.local"
 BASE = "https://ark.cn-beijing.volces.com/api/plan/v3"
 EMBED_MODEL = "doubao-embedding-vision-251215"
-CHAT_ALLOWED = {"doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "doubao-seed-evolving"}
+TEXT_COMPARISONS = {"kimi-k3.1-pro", "glm-5.4"}
+CHAT_ALLOWED = {"doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "doubao-seed-evolving"} | TEXT_COMPARISONS
 DIMENSIONS = 2048
+FINAL_EFFORT = "high"
+PLAYBACK_FINAL_MODEL = "glm-5.4"
+PLAYBACK_GATE_MODEL = "doubao-seed-2.1-lite"
+INTENT_TIMEOUT_SECONDS = 1.8
 # All film builds in this process share the provider capacity. Online QA and
 # the embedding Retry-After waits do not hold these offline HTTP slots.
 _offline_requests = threading.BoundedSemaphore(6)
@@ -48,6 +54,12 @@ def _defer_index_embedding(seconds):
     with _index_embedding_lock:
         _index_embedding_gap = min(2.0, 1.5 * _index_embedding_gap)
         _next_index_embedding = max(_next_index_embedding, time.monotonic() + seconds)
+
+
+def final_effort(model, gate_model=None):
+    if (model, gate_model) == (PLAYBACK_FINAL_MODEL, PLAYBACK_GATE_MODEL):
+        return FINAL_EFFORT
+    return "provider_default" if model in TEXT_COMPARISONS else FINAL_EFFORT
 
 
 def matches_returned_model(requested, actual):
@@ -80,6 +92,25 @@ class ArkError(RuntimeError):
         super().__init__(f"{status} {code} {message} ({request_id})")
 
 
+def answer_format(stage):
+    part = {"type":"object","properties":{"text":{"type":"string"},
+            "ref":{"type":"string","description":"材料中的一个编号，无引用填空字符串"}},
+            "required":["text","ref"],"additionalProperties":False}
+    fields = {"answer_parts":{"type":"array","items":part}}
+    if stage == "fast_final":
+        finding = {"type":"object","properties":{
+            "kind":{"type":"string","enum":["cause","choice","background","outcome"]},
+            "point":{"type":"string","description":"有原始线索支持、可直接写进中文正文的事实或推断"},
+            "ref":{"type":"string","description":"支撑该要点的一个对白编号"}},
+            "required":["kind","point","ref"],"additionalProperties":False}
+        fields = {"key_findings":{"type":"array","items":finding}, **fields}
+        fields.update(status={"type":"string","enum":["answer","review"]},
+                      basis={"type":"string","enum":["dialogue","visual","insufficient"]},
+                      gap={"type":"string","description":"需查证的疑点，可直接回答时留空"})
+    schema = {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
+    return {"type":"json_schema","json_schema":{"name":stage,"strict":True,"schema":schema}}
+
+
 class Provider:
     def __init__(self, log_path):
         values = {**dotenv_values(PROFILE), **os.environ}
@@ -99,6 +130,13 @@ class Provider:
         with self.lock, self.log_path.open("a", encoding="utf-8") as out:
             out.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
 
+    async def _intent_request(self, url, payload):
+        # A wall-clock deadline covers DNS, TLS, upload and the entire reply.
+        # Cancellation closes this request before the evidence graph takes over.
+        async with asyncio.timeout(INTENT_TIMEOUT_SECONDS):
+            async with httpx.AsyncClient(headers=self.http.headers, follow_redirects=False) as client:
+                return await client.post(url, json=payload)
+
     def _send(self, route, payload, stage):
         model = payload["model"]
         if not ((route == "chat/completions" and model in CHAT_ALLOWED)
@@ -106,7 +144,7 @@ class Provider:
             raise ValueError("This Ark model is not enabled for the requested stage")
         all_started = time.monotonic()
         index_embedding = route == "embeddings/multimodal" and stage.startswith("index_embed_")
-        max_attempts = 7 if index_embedding else 3
+        max_attempts = 1 if stage == "intent" else 7 if index_embedding else 3
         for attempt in range(1, max_attempts + 1):
             if index_embedding:
                 _await_index_embedding_slot()
@@ -114,13 +152,22 @@ class Provider:
             entry = {"stamp": time.time(), "stage": stage, "route": route, "endpoint": BASE,
                      "requested_model": model, "effort": payload.get("reasoning_effort", "provider_default"),
                      "attempt": attempt}
+            if "thinking" in payload:
+                entry["thinking"] = payload["thinking"]["type"]
             if route == "chat/completions":
                 entry["request_fields"] = sorted(payload)
             retry_after = 0
             try:
                 offline = stage.startswith("index_") or stage == "offline_conflict_audio"
                 with _offline_requests if offline else nullcontext():
-                    response = self.http.post(BASE + "/" + route, json=payload)
+                    url = BASE + "/" + route
+                    if stage == "intent":
+                        try:
+                            response = asyncio.run(self._intent_request(url, payload))
+                        except TimeoutError as exc:
+                            raise ArkError(0, "IntentTimeout", "Intent classification deadline exceeded") from exc
+                    else:
+                        response = self.http.post(url, json=payload)
                 entry["status"] = response.status_code
                 entry["request_id"] = response.headers.get("x-request-id") or response.headers.get("x-tt-logid", "")
                 try:
@@ -185,7 +232,7 @@ class Provider:
         (store / (query_id + ".f32")).write_bytes(struct.pack(f"<{DIMENSIONS}f", *vector))
         return vector
 
-    def chat(self, model, prompt, *, stage, images=(), video=None, audio=None, low=False):
+    def chat(self, model, prompt, *, stage, images=(), video=None, audio=None, low=False, synthesis_effort=None):
         if model not in CHAT_ALLOWED:
             raise ValueError(f"Disallowed model: {model}")
         parts = [{"type": "text", "text": prompt}]
@@ -198,9 +245,30 @@ class Provider:
             parts.append({"type": "input_audio", "input_audio": {
                 "data": base64.b64encode(audio.read_bytes()).decode("ascii"), "format": audio.suffix.lstrip(".").lower()}})
         payload = {"model": model, "messages": [{"role": "user", "content": parts}]}
-        if low:
+        if stage == "intent":
+            from .intent import QuestionIntent
+            payload["thinking"] = {"type": "disabled"}
+            payload["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "question_intent", "strict": True, "schema": QuestionIntent.model_json_schema()}}
+        elif stage in ("fast_final", "final"):
+            effort = synthesis_effort or final_effort(model)
+            if effort != "provider_default":
+                payload["reasoning_effort"] = effort
+            payload["response_format"] = answer_format(stage)
+        elif low:
             payload["reasoning_effort"] = "low"
-        reply, req_id, seconds = self._send("chat/completions", payload, stage)
+        try:
+            reply, req_id, seconds = self._send("chat/completions", payload, stage)
+        except ArkError as exc:
+            message = exc.message.lower()
+            if not (exc.status == 400 and "response_format" in payload and
+                    ("response_format" in message or "json_schema" in message) and
+                    ("unsupported" in message or "not support" in message)):
+                raise
+            if stage == "intent":
+                raise ArkError(400, "IntentFormatUnsupported", "Intent schema unsupported", exc.request_id) from exc
+            del payload["response_format"]
+            reply, req_id, seconds = self._send("chat/completions", payload, stage)
         choice = reply["choices"][0]
         text = choice["message"].get("content") or ""
         if isinstance(text, list):

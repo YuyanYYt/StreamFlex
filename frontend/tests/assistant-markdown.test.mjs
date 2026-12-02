@@ -1,6 +1,35 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { renderAssistantMarkdown } from '../src/utils/assistantMarkdown.js'
+import { citationCards } from '../src/utils/citationCards.js'
+
+test('adjacent lines share one timeline card while all inline links keep their precise targets', () => {
+  const citations = [
+    { id: 'C14', startSeconds: 453, endSeconds: 453.6, title: '我们离开这里' },
+    { id: 'C10', startSeconds: 444, endSeconds: 445.6, title: '你身上怎么这么多伤' },
+    { id: 'C12', startSeconds: 451, endSeconds: 451.8, title: '我没事', thumbnail: 'preview' },
+    { id: 'C11', startSeconds: 450, endSeconds: 450.6, title: '一点皮外伤' },
+    { id: 'C13', startSeconds: 452, endSeconds: 452.8, title: '快跟我走吧' }
+  ]
+  const original = structuredClone(citations)
+  const cards = citationCards(citations)
+  assert.deepEqual(cards.map(c => [c.startSeconds, c.endSeconds]), [[444, 445.6], [450, 453.6]])
+  assert.equal(cards[1].title, '一点皮外伤 · 我没事 · 快跟我走吧 · 我们离开这里')
+  assert.equal(cards[1].thumbnail, 'preview')
+  assert.deepEqual(citations, original)
+  const html = renderAssistantMarkdown(citations.map(c => `[${c.title}](#clip-${c.id})`).join(''), citations)
+  for (const c of citations) assert.ok(html.includes(`data-story-clip="${c.id}"`))
+})
+
+test('nested and touching intervals extend a group only up to the actual one-second gap', () => {
+  const spans = [[0, 4], [1, 2], [4, 5], [6, 7], [8.001, 9]]
+  const citations = spans.map(([startSeconds, endSeconds], i) => ({
+    id: `C${i + 1}`, startSeconds, endSeconds, title: '等一下'
+  }))
+  assert.deepEqual(citationCards(citations).map(c => [c.startSeconds, c.endSeconds, c.title]),
+    [[0, 7, '等一下'], [8.001, 9, '等一下']])
+  assert.deepEqual(citationCards([]), [])
+})
 
 test('formats a Chinese answer and preserves its timestamp reference', () => {
   const html = renderAssistantMarkdown([

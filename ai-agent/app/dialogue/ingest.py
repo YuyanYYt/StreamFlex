@@ -6,6 +6,9 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from itertools import chain, islice, takewhile
 from threading import Event
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
 import hashlib
 import json
 import os
@@ -240,8 +243,8 @@ def register_assets(db, words, assets):
             save_row(db, ident, kind, start, end, dialogue, path, "原片短片及同期词级转写", ident)
             link(db, ident, [row[0] for row in overlap(db, ("subtitle", "asr"), start, end)])
 
-def generate_windows(database, source, media, provider, progress, pool, workers, raw_vectors):
-    film, duration = source.film, source.duration_ms
+def generate_windows(database, source, media, provider, progress, pool, workers, stop):
+    film = source.film
 
     def describe_window(window):
         # A SQLite connection belongs to one thread. generated() holds a transaction only for its writes.
@@ -260,9 +263,14 @@ def generate_windows(database, source, media, provider, progress, pool, workers,
     plans = source.picture_windows(27000, 24000)
     progress("STORY_SCENE", 30, "提取场景与事件")
     for completed, _ in enumerate(parallel_results(pool, describe_window, plans, workers), 1):
-        if raw_vectors is not None and raw_vectors.done():
-            raw_vectors.result()
+        if stop.is_set():
+            return
         progress("STORY_SCENE", 30 + int(22 * completed / len(plans)), f"提取场景与事件 {completed}/{len(plans)}")
+
+
+
+def generate_chapters(database, source, provider, progress, pool, workers):
+    duration = source.duration_ms
 
     def describe_chapter(start):
         end = min(duration, start + 120000)
@@ -346,68 +354,154 @@ def seal(db, source, *, imported=False):
     return {"source_sha256":source.sha256,"index_sha256":digest.hexdigest(),"groups":dict(groups)}
 
 
+class BuildState(TypedDict, total=False):
+    segments: list
+    captions: list
+    words: list
+    assets: list
+    checked: dict
+
+
 def build(root, folder, source, provider, progress):
-    media=Media(root,{source.film:source})
-    folder.mkdir(parents=True,exist_ok=True)
-    path=folder/"evidence.sqlite3"
-    generation_workers = max(1, min(16, int(os.getenv("STORY_GENERATION_WORKERS", "6"))))
-    embedding_workers = max(1, min(16, int(os.getenv("STORY_INDEX_WORKERS", "3"))))
-    with ThreadPoolExecutor(max_workers=max(generation_workers, embedding_workers, 3)) as pool, \
-            closing(sqlite3.connect(path)) as db:
+    media = Media(root, {source.film: source})
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "evidence.sqlite3"
+    workers = max(1, min(16, int(os.getenv("STORY_GENERATION_WORKERS", "6"))))
+    encoders = max(1, min(16, int(os.getenv("STORY_INDEX_WORKERS", "3"))))
+    stop = Event()
+    chapters_ready = Event()
+    with closing(sqlite3.connect(path)) as db:
         db.executescript(SCHEMA)
-        if generation_workers == 1:
-            progress("STORY_ASR", 5, "提取同期语音与词级时码")
-            segments = speech(folder, media, source, root)
-            progress("STORY_SUBTITLE", 12, "按时间轴识别原画字幕")
-            captions = subtitles(folder, media, source)
-        else:
-            progress("STORY_ASR", 5, "并行处理原声、字幕、原画帧与短片")
-            asr_task = pool.submit(speech, folder, media, source, root)
-            ocr_task = pool.submit(subtitles, folder, media, source)
-            assets_task = pool.submit(prepare_assets, source, media, min(4, generation_workers))
-            segments, captions = asr_task.result(), ocr_task.result()
+    progress("STORY_ASR", 5, "提取同期原声、字幕与原画素材")
+
+    def transcribe(_state):
+        return {"segments": speech(folder, media, source, root)}
+
+    def read_captions(_state):
+        return {"captions": subtitles(folder, media, source)}
+
+    def align(state):
         progress("STORY_SUBTITLE", 12, "按时码对齐转写与字幕，复听疑难对白")
-        words = dialogue_rows(db, source, media, provider, captions, segments, pool, generation_workers)
+        with closing(sqlite3.connect(path)) as db, ThreadPoolExecutor(max_workers=workers) as pool:
+            words = dialogue_rows(db, source, media, provider, state["captions"], state["segments"], pool, workers)
+        return {"words": words}
+
+    def sample(_state):
+        return {"assets": prepare_assets(source, media, min(4, workers))}
+
+    def register(state):
         progress("STORY_FRAME", 20, "关联原画帧、连续短片与同期对白")
-        assets = prepare_assets(source, media, 1) if generation_workers == 1 else assets_task.result()
-        register_assets(db, words, assets)
-        def vector_counts():
-            return db.execute("SELECT count(embedding_model),count(*) FROM evidence").fetchone()
+        with closing(sqlite3.connect(path)) as db:
+            register_assets(db, state["words"], state["assets"])
+        return {}
 
-        def report_vectors(finished, total):
-            progress("STORY_EMBED", 55 + int(39 * finished / max(1, total)),
-                     f"写入多模态证据向量 {finished}/{total}")
+    def report_vectors(finished, total):
+        progress("STORY_EMBED", 55 + int(39 * finished / max(1, total)),
+                 f"写入多模态证据向量 {finished}/{total}")
 
-        if generation_workers == 1:
-            generate_windows(path, source, media, provider, progress, pool, 1, None)
-        else:
-            # Raw evidence is immutable here. Keep its encoder separate from the
-            # scene workers so neither executor can wait on its own queued tasks.
-            with ThreadPoolExecutor(max_workers=embedding_workers) as encoders, ThreadPoolExecutor(max_workers=1) as stage:
-                stop = Event()
-                raw_vectors = stage.submit(embed_pending, path, provider, encoders, embedding_workers,
-                                          raw_only=True, stop=stop)
-                try:
-                    generate_windows(path, source, media, provider, progress, pool, generation_workers, raw_vectors)
-                    previous = None
-                    while not raw_vectors.done():
-                        counts = vector_counts()
-                        if counts != previous:
-                            report_vectors(*counts)
-                            previous = counts
-                        wait((raw_vectors,), timeout=5)
-                    raw_vectors.result()
-                finally:
-                    stop.set()
-        finished, total = vector_counts()
+    def report_raw(_completed):
+        if chapters_ready.is_set():
+            with closing(sqlite3.connect(path)) as db:
+                report_vectors(*db.execute("SELECT count(embedding_model),count(*) FROM evidence").fetchone())
+
+    def raw_vectors(_state):
+        try:
+            with ThreadPoolExecutor(max_workers=encoders) as pool:
+                embed_pending(path, provider, pool, encoders, raw_only=True, stop=stop, progress=report_raw)
+        except Exception:
+            stop.set()
+            raise
+        return {}
+
+    def scenes(_state):
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                generate_windows(path, source, media, provider, progress, pool, workers, stop)
+        except Exception:
+            stop.set()
+            raise
+        return {}
+
+    def chapters(_state):
+        if not stop.is_set():
+            try:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    generate_chapters(path, source, provider, progress, pool, workers)
+                chapters_ready.set()
+            except Exception:
+                stop.set()
+                raise
+        return {}
+
+    def remaining_vectors(_state):
+        with closing(sqlite3.connect(path)) as db:
+            finished, total = db.execute("SELECT count(embedding_model),count(*) FROM evidence").fetchone()
         report_vectors(finished, total)
-        embed_pending(path, provider, pool, embedding_workers,
-                      progress=lambda added: report_vectors(finished + added, total))
-        checked=seal(db,source)
-        with db:
+        with ThreadPoolExecutor(max_workers=encoders) as pool:
+            embed_pending(path, provider, pool, encoders, progress=lambda n: report_vectors(finished + n, total))
+        return {}
+
+    def audit(_state):
+        with closing(sqlite3.connect(path)) as db, db:
+            checked = seal(db, source)
             values={"ready":"1","source_sha256":source.sha256,"duration_ms":str(source.duration_ms),"embedding_model":EMBED_MODEL,
                     "asr_engine":os.environ.get("STORY_ASR_ENGINE","seed").strip().lower() if source.has_audio else "none",
                     "source_path":str(source.path),"has_audio":str(int(source.has_audio)),"film_title":source.title,
                     "timeline_version":"2","video_start_ms":str(source.video_start_ms),"video_end_ms":str(source.picture_end)}
             db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)",values.items())
-    return path,checked
+        return {"checked": checked}
+
+    # Nest alignment so it can start while the independent visual sampler is still running.
+    dialogue = StateGraph(BuildState)
+    dialogue.add_node("transcribe", transcribe)
+    dialogue.add_node("read_captions", read_captions)
+    dialogue.add_node("align", align)
+    dialogue.add_edge(START, "transcribe")
+    if workers == 1:
+        dialogue.add_edge("transcribe", "read_captions")
+        dialogue.add_edge("read_captions", "align")
+    else:
+        dialogue.add_edge(START, "read_captions")
+        dialogue.add_edge(["transcribe", "read_captions"], "align")
+    dialogue.add_edge("align", END)
+
+    semantics = StateGraph(BuildState)
+    semantics.add_node("scene_events", scenes)
+    semantics.add_node("chapters", chapters)
+    semantics.add_edge(START, "scene_events")
+    semantics.add_edge("scene_events", "chapters")
+    semantics.add_edge("chapters", END)
+
+    graph = StateGraph(BuildState)
+    # Only return the new outputs from nested graphs: parallel siblings own disjoint fields.
+    dialogue_graph = dialogue.compile(name="align_dialogue")
+    semantics_graph = semantics.compile(name="derive_scenes")
+    def prepare_dialogue(_state):
+        return {"words": dialogue_graph.invoke({})["words"]}
+
+    def derive_scenes(_state):
+        semantics_graph.invoke({})
+        return {}
+
+    graph.add_node("dialogue", prepare_dialogue)
+    graph.add_node("sample", sample)
+    graph.add_node("register", register)
+    graph.add_node("derive_scenes", derive_scenes)
+    graph.add_node("remaining_vectors", remaining_vectors)
+    graph.add_node("audit", audit)
+    graph.add_edge(START, "dialogue")
+    if workers == 1:
+        graph.add_edge("dialogue", "sample")
+        graph.add_edge("sample", "register")
+        graph.add_edge("derive_scenes", "remaining_vectors")
+    else:
+        graph.add_edge(START, "sample")
+        graph.add_edge(["dialogue", "sample"], "register")
+        graph.add_node("raw_vectors", raw_vectors)
+        graph.add_edge("register", "raw_vectors")
+        graph.add_edge(["raw_vectors", "derive_scenes"], "remaining_vectors")
+    graph.add_edge("register", "derive_scenes")
+    graph.add_edge("remaining_vectors", "audit")
+    graph.add_edge("audit", END)
+    result = graph.compile(name="build_evidence").invoke({})
+    return path, result["checked"]

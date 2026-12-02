@@ -153,8 +153,9 @@ npm run dev:frontend
 - `GET /api/search/suggestions?q=`：搜索联想与热搜词。
 
 播放页剧情问答调用 `POST /api/story-ai/chat`，响应中的 `citations` 是回答所依据片段的时间范围，
-`suggestions` 是追问建议。它只接受当前已发布影片的 `mediaId`，并仅从该影片
-一次解析后保存在本地的摘要、梗概和章节向量中召回证据；推荐对话仍使用 `/api/assistant/chat`。
+`suggestions` 是追问建议。播放器按已发布影片的 `mediaId` 和原片校验值读取对应的剧情索引。
+意图识别后，由豆包 Seed 2.1 Lite 低思考档逐项判断依据，按需补搜、补读话轮或核验原始音画。
+最后由 GLM 5.4 高思考档汇总并绑定原片时码。首页推荐对话使用 `/api/assistant/chat`。
 
 ## 观看互动 API
 

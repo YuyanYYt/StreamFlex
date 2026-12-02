@@ -14,7 +14,7 @@ import numpy as np
 from app.causal import _source, IndexNotReady
 from app.causal.media import Media
 from app.dialogue import ingest
-from app.dialogue.presentation import read_answer, bind_phrases
+from app.dialogue.presentation import read_answer, bind_phrases, dialogue_phrase_span, matches_viewer_language, phrase_ranges
 from app.dialogue.seed_asr import segments_from
 from app.story_media import story_source
 
@@ -69,6 +69,52 @@ class StoryRegressionTests(unittest.TestCase):
         answer=bind_phrases(body,links,[{"id":"C1","refs":["E1"]},{"id":"C5","refs":["E2"]}])
         self.assertEqual(refs,["E1","E2"])
         self.assertEqual(answer,"[站起来](#clip-C1)，后来再[站起来](#clip-C5)。")
+
+    def test_empty_and_single_reference_lists_preserve_text_and_offsets(self):
+        parts = [{"text":"他回答，","ref":[]}, {"text":"我来。","ref":["E84"]}]
+        text, refs, links = read_answer({"answer_parts":parts})
+        self.assertEqual(text, "他回答，我来。")
+        self.assertEqual(refs, ["E84"])
+        self.assertEqual(links, [{"phrase":"我来。","ref":"E84","offset":4}])
+        for invalid in (["E1","E2"],[None],[1],[["E2"]],[""]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                read_answer({"answer_parts":[{"text":"我来。","ref":invalid}]})
+
+    def test_two_lines_in_one_group_get_their_own_cards_in_prose_order(self):
+        parts = [{"text":"等我一下","ref":"D1"},{"text":"，"},{"text":"后来呢","ref":"D7"},
+                 {"text":"，"},{"text":"我们一起走","ref":"D1"}]
+        answer, _, links = read_answer({"answer_parts":parts})
+        ranges = [{"ref":"D1","start_ms":0,"end_ms":10000},{"ref":"D7","start_ms":12000,"end_ms":21000}]
+        items = phrase_ranges(answer,links,ranges)
+        self.assertEqual([i["title"] for i in items],["等我一下","后来呢","我们一起走"])
+        cards = [{"id":f"C{n}","offset":item["offset"],"refs":[item["ref"]]} for n,item in enumerate(items,1)]
+        self.assertEqual(bind_phrases(answer,links,cards),"[等我一下](#clip-C1)，[后来呢](#clip-C2)，[我们一起走](#clip-C3)")
+        rows = [("字幕",500,1000,"等我"),("字幕",1000,1600,"一下"),("字幕",5000,7000,"我们一起走"),
+                ("转写",5200,7400,"我们一起走")]
+        self.assertEqual(dialogue_phrase_span("我们一起走",rows,(0,10000)),(5000,7400))
+        self.assertEqual(dialogue_phrase_span("等我一下",rows,(0,10000)),(500,1600))
+        self.assertEqual(dialogue_phrase_span("去看电影",rows,(0,10000)),(0,10000))
+        rows.append(("字幕",8100,9000,"我们一起走"))
+        self.assertEqual(dialogue_phrase_span("我们一起走",rows,(0,10000)),(0,10000))
+
+    def test_explicit_evidence_prefix_recovers_only_a_known_direct_source(self):
+        result = {"answer_parts":[{"text":"从E239的核验记录来看，全班喊他入列。"},
+                                  {"text":"结合之前的E116等片段，可能与告别有关。"}]}
+        text, refs, links = read_answer(result,direct_refs={"E239"})
+        self.assertEqual(refs,["E239"])
+        self.assertTrue(text.startswith("全班喊他入列。"))
+        self.assertEqual(links,[{"ref":"E239","phrase":"全班喊他入列。","offset":0}])
+        self.assertFalse(read_answer({"answer_parts":[{"text":"从E239的核验记录来看，E15也提到此事。"}]},
+                                     direct_refs={"E239","E15"})[1])
+
+    def test_long_quote_only_links_the_original_phrase_and_omits_the_gap(self):
+        text = "同学们在拍摄集体照前已经站好队，这时发现还有人没来，于是有人问“还有个人呢”。目前没有直接证据解释完整动机。"
+        body, refs, links = read_answer({"answer_parts":[{"text":text,"ref":"E1"}]})
+        self.assertEqual(refs,["E1"])
+        self.assertIn("发现还有人没来",body)
+        self.assertNotIn("目前没有直接证据",body)
+        self.assertEqual(links[0]["phrase"],"还有个人呢")
+        self.assertFalse(matches_viewer_language("飞哥为什么过来？","They call '飞哥' so that he can join them."))
 
     def test_streaming_word_offsets_at_block_boundary(self):
         utterances=[{"text":"你好吗","words":[{"text":"你","start_time":1780,"end_time":1820},

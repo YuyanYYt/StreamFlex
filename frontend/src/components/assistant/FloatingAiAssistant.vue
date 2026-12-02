@@ -56,7 +56,7 @@
                     aria-label="相关片段"
                   >
                     <button
-                      v-for="citation in message.citations.slice(0, 4)"
+                      v-for="citation in citationCards(message.citations)"
                       :key="citation.id ?? `${citation.startSeconds}-${citation.endSeconds}`"
                       class="floating-ai__clip-card"
                       type="button"
@@ -72,10 +72,6 @@
                         <strong>{{ citation.title }}</strong>
                         <small>{{ clipTime(citation) }}</small>
                       </span>
-                    </button>
-                    <button v-for="citation in message.citations.slice(4)" :key="citation.id"
-                      type="button" @click="jumpTo(citation.startSeconds)">
-                      {{ clipTime(citation) }}
                     </button>
                   </div>
                   <div
@@ -105,7 +101,7 @@
                 </div>
               </article>
 
-              <p v-if="currentMediaId && isCurrentContextLoading" role="status">正在回看当前影片的相关片段…</p>
+              <p v-if="currentMediaId && isCurrentContextLoading" role="status">正在结合影片内容整理回答…</p>
               <div v-if="isCurrentContextLoading" class="floating-ai__typing">
                 <span></span>
                 <span></span>
@@ -182,6 +178,7 @@ import { chatWithAssistant, chatWithStoryAi } from '@/api/assistant'
 import AssistantMarkdown from '@/components/assistant/AssistantMarkdown.vue'
 import { useWatchStore } from '@/stores/watch'
 import { buildPayloadMessages } from '@/utils/chat'
+import { citationCards } from '@/utils/citationCards'
 import { formatTimestamp } from '@/utils/formatters'
 
 const BUBBLE_SIZE = 60
@@ -576,7 +573,8 @@ function ensureConversation() {
 
 function buildWelcomeMessage() {
   if (currentMediaId.value) {
-    const title = currentMediaTitle.value ? `《${currentMediaTitle.value}》` : '当前这部内容'
+    const name = currentMediaTitle.value?.trim()
+    const title = name && !/^《.*》$/u.test(name) ? `《${name}》` : name || '这部影片'
     return {
       id: createMessageId(),
       role: 'assistant',
@@ -1064,6 +1062,10 @@ function createMessageId() {
 }
 
 .floating-ai__clip-details strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: 0.84rem;
   font-weight: 700;
 }

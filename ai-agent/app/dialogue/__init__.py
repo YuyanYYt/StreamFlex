@@ -3,17 +3,21 @@ from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import io
+from pathlib import Path
 import os
 from uuid import uuid4
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
 
 from PIL import Image
 import psycopg
 
 from ..causal import INDEX_NOT_READY, IndexNotReady, _database_settings, _source, _story_root
 from .fast import run
-from .ingest import build, FINAL_MODEL, LITE
-from .provider import EMBED_MODEL, Provider
-from .presentation import bind_phrases, clean_prose
+from .ingest import build, LITE
+from .provider import EMBED_MODEL, PLAYBACK_FINAL_MODEL, PLAYBACK_GATE_MODEL, TEXT_COMPARISONS, Provider
+from .presentation import bind_phrases, clean_prose, dialogue_phrase_span, phrase_ranges
 from .route import explicit_time, save
 from .store import PgStore, publish
 
@@ -37,33 +41,59 @@ def manifest(dsn, sha):
     return None
 
 
+class PublicationState(TypedDict, total=False):
+    current: dict | None
+    folder: str
+    database: str
+    checked: dict
+    receipt: dict
+
+
 def index_film(title, local_path, progress, *, force=False):
     root = _story_root()
     source = _source(local_path, title)
-    dsn,_ = _database_settings(root, start_local=True)
+    dsn, _ = _database_settings(root, start_local=True)
     sha = source.sha256
-    with film_lock(dsn,"build:"+sha):
-        current = manifest(dsn,sha)
-        if current and not force:
-            return {key:current[key] for key in ("source_sha256","evidence_version")}
-        engine = os.environ.get("STORY_ASR_ENGINE","seed").strip().lower()
+
+    def inspect_version(_state):
+        current = manifest(dsn, sha)
+        return {"current": current, "receipt": {"source_sha256": sha, "evidence_version": current["evidence_version"]}
+                if current else {}}
+
+    def build_candidate(state):
+        engine = os.environ.get("STORY_ASR_ENGINE", "seed").strip().lower()
         if engine not in {"seed","whisper"}:
             raise ValueError("无效的语音识别引擎")
         folder = root/"dialogue-v2"/sha/engine
-        if current:
-            folder = folder/"rebuild"/current["evidence_version"]
+        if state["current"]:
+            folder = folder/"rebuild"/state["current"]["evidence_version"]
         provider = Provider(folder/"build-requests.jsonl")
         try:
-            path,checked = build(root,folder,source,provider,progress)
-            if _source(local_path,title).sha256 != sha:
-                raise ValueError("建库期间原片发生变化")
-            progress("STORY_PUBLISH",97,"逐条校验向量并发布证据版本")
-            with film_lock(dsn,"publish:"+sha):
-                receipt=publish(path,checked,dsn)
-            save(folder/"publication.json",receipt)
-            return {"source_sha256":sha,"evidence_version":checked["index_sha256"]}
+            path, checked = build(root, folder, source, provider, progress)
+            return {"folder": str(folder), "database": str(path), "checked": checked}
         finally:
             provider.close()
+
+    def publish_version(state):
+        if _source(local_path, title).sha256 != sha:
+            raise ValueError("建库期间原片发生变化")
+        progress("STORY_PUBLISH", 97, "逐条校验向量并发布证据版本")
+        with film_lock(dsn, "publish:"+sha):
+            receipt = publish(Path(state["database"]), state["checked"], dsn)
+        save(Path(state["folder"])/"publication.json", receipt)
+        return {"receipt": {"source_sha256": sha, "evidence_version": state["checked"]["index_sha256"]}}
+
+    graph = StateGraph(PublicationState)
+    graph.add_node("inspect_version", inspect_version)
+    graph.add_node("build_candidate", build_candidate)
+    graph.add_node("publish_version", publish_version)
+    graph.add_edge(START, "inspect_version")
+    graph.add_conditional_edges("inspect_version", lambda state: bool(state["current"]) and not force,
+                                {True: END, False: "build_candidate"})
+    graph.add_edge("build_candidate", "publish_version")
+    graph.add_edge("publish_version", END)
+    with film_lock(dsn, "build:"+sha):
+        return graph.compile(name="publish_film").invoke({})["receipt"]
 
 
 def _thumbnail(path):
@@ -80,13 +110,22 @@ def _thumbnail(path):
 def cards(dsn, key, media_id, ranges):
     cards = []
     spans = {}
+    dialogue_rows = {}
     thumbnails = []
     with psycopg.connect(dsn) as conn, ThreadPoolExecutor(max_workers=4) as pool:
         for item in ranges:
             start,end=item["start_ms"],item["end_ms"]
             if start>=end:
                 continue
-            if (start,end) in spans:
+            positioned = "offset" in item
+            if positioned and item["ref"].startswith("D"):
+                group = (start, end)
+                if group not in dialogue_rows:
+                    dialogue_rows[group] = conn.execute("""SELECT source,start_ms,end_ms,body
+                        FROM story_dialogue.film_evidence WHERE version_key=%s AND kind IN ('subtitle','asr')
+                        AND start_ms>=%s AND end_ms<=%s ORDER BY start_ms,end_ms,id""", (key,start,end)).fetchall()
+                start,end = dialogue_phrase_span(item["title"], dialogue_rows[group], group)
+            if not positioned and (start,end) in spans:
                 spans[start,end]["refs"].append(item.get("ref",""))
                 continue
             record=None
@@ -97,50 +136,82 @@ def cards(dsn, key, media_id, ranges):
             if record:
                 thumbnails.append((len(cards), pool.submit(_thumbnail, record[0])))
             title=item["title"]
-            if title.startswith("剧情对白 "):
+            if not positioned and title.startswith("剧情对白 "):
                 line=conn.execute("""SELECT body FROM story_dialogue.film_evidence WHERE version_key=%s
                           AND kind='subtitle' AND start_ms>=%s AND start_ms<%s ORDER BY length(body) DESC LIMIT 1""",
                           (key,start,end)).fetchone()
                 title=line[0][:22] if line else "查看原片对白"
+            title = (clean_prose(title).strip() or "查看片段").replace("[","［").replace("]","］")
             cards.append(dict(id=f"C{len(cards)+1}",film=media_id,start_ms=start,end_ms=end,
-                              title=(clean_prose(title) or "查看片段")[:64].replace("[","［").replace("]","］"),
+                              title=title if positioned else title[:64],
                               thumbnail=None,refs=[item.get("ref","")]))
-            spans[start,end]=cards[-1]
+            if positioned:
+                cards[-1]["offset"] = item["offset"]
+            else:
+                spans[start,end]=cards[-1]
         for card_index, thumbnail in thumbnails:
             cards[card_index]["thumbnail"] = thumbnail.result()
-    return cards
+    return sorted(cards, key=lambda card: (card["start_ms"], card["end_ms"]))
 
 
 class InvalidTimecode(ValueError):
     pass
 
 
-def answer_film(media_id, title, local_path, question, *, anchor_seconds=None, latest_question=None):
-    root=_story_root()
-    source=_source(local_path,title)
-    dsn,_=_database_settings(root,start_local=False)
-    current=manifest(dsn,source.sha256)
-    if not current:
-        raise IndexNotReady(INDEX_NOT_READY)
-    if anchor_seconds is not None and anchor_seconds*1000>=source.duration_ms:
-        raise InvalidTimecode("这个时间已经超出本视频时长了。换个靠前一点的时间，我再帮你看。")
-    anchor_question=latest_question or question
-    folder=root/"dialogue-answers"/source.sha256/uuid4().hex
-    provider=Provider(folder/"requests.jsonl")
-    try:
-        if anchor_seconds is not None and anchor_seconds*1000 not in explicit_time(anchor_question):
-            mins,secs=divmod(anchor_seconds,60)
-            anchor_question=f"{mins:02d}:{secs:02d} {anchor_question}"
-            question=f"{mins:02d}:{secs:02d} {question}"
-        result=run(folder/"local.sqlite3",local_path,question,FINAL_MODEL,folder,provider,
-                   gate_model=LITE,pg_store=PgStore(source.sha256,dsn,current["version_key"]),latest_question=latest_question, anchor_question=anchor_question)
-        result["citations"]=cards(dsn,current["version_key"],media_id,result.get("citation_ranges",[]))
-        answer=bind_phrases(result["answer"],result.get("links",[]),result["citations"])
-        result.update(answer=answer, evidence_version=current["evidence_version"])
-        save(folder/"viewer-result.json",result)
-        return result
-    finally:
-        provider.close()
+class PlaybackState(TypedDict, total=False):
+    folder: Path
+    version: dict
+    result: dict
+
+
+def answer_film(media_id, title, local_path, question, *, anchor_seconds=None, latest_question=None, comparison_model=None):
+    root = _story_root()
+    source = _source(local_path, title)
+    dsn, _ = _database_settings(root, start_local=False)
+    if comparison_model is not None and comparison_model not in TEXT_COMPARISONS:
+        raise ValueError("未知的对照模型")
+
+    def pin_version(_state):
+        current = manifest(dsn, source.sha256)
+        if not current:
+            raise IndexNotReady(INDEX_NOT_READY)
+        if anchor_seconds is not None and anchor_seconds*1000 >= source.duration_ms:
+            raise InvalidTimecode("这个时间已经超出本视频时长了。换个靠前一点的时间，我再帮你看。")
+        return {"version": current, "folder": root/"dialogue-answers"/source.sha256/uuid4().hex}
+
+    def ask(state):
+        folder = state["folder"]
+        anchor = latest_question or question
+        full_question = question
+        if anchor_seconds is not None and anchor_seconds*1000 not in explicit_time(anchor):
+            mins, secs = divmod(anchor_seconds, 60)
+            anchor = f"{mins:02d}:{secs:02d} {anchor}"
+            full_question = f"{mins:02d}:{secs:02d} {question}"
+        provider = Provider(folder/"requests.jsonl")
+        try:
+            result = run(folder/"local.sqlite3", local_path, full_question, comparison_model or PLAYBACK_FINAL_MODEL, folder, provider,
+                         gate_model=comparison_model or PLAYBACK_GATE_MODEL, intent_model=LITE, review_model=LITE,
+                         separate_judgment=comparison_model is None,
+                         pg_store=PgStore(source.sha256, dsn, state["version"]["version_key"]),
+                         latest_question=latest_question, anchor_question=anchor)
+            return {"result": result}
+        finally:
+            provider.close()
+
+    def link_to_player(state):
+        result, version = state["result"], state["version"]
+        ranges = phrase_ranges(result["answer"], result.get("links", []), result.get("citation_ranges", []))
+        citations = cards(dsn, version["version_key"], media_id, ranges)
+        answer = bind_phrases(result["answer"], result.get("links", []), citations)
+        result = {**result, "answer": answer, "citations": citations, "evidence_version": version["evidence_version"]}
+        save(state["folder"]/"viewer-result.json", result)
+        return {"result": result}
+
+    graph = StateGraph(PlaybackState)
+    graph.add_sequence([("pin_version", pin_version), ("ask", ask), ("link_to_player", link_to_player)])
+    graph.add_edge(START, "pin_version")
+    graph.add_edge("link_to_player", END)
+    return graph.compile(name="playback_chat").invoke({})["result"]
 
 
 def catalog_material(request):

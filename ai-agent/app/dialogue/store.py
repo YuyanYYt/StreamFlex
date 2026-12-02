@@ -142,3 +142,14 @@ class PgStore:
             rows = pg.execute("SELECT id,1-(embedding <=> %s::vector) FROM film_evidence WHERE version_key=%s",
                               (vector_text(vector), self.key)).fetchall()
         return dict(rows)
+
+    def dialogue_links(self, parents):
+        with psycopg.connect(self.dsn) as pg:
+            rows = pg.execute("""SELECT l.parent_id, l.child_id
+                FROM story_dialogue.evidence_link l
+                JOIN story_dialogue.film_evidence e
+                  ON e.version_key=l.version_key AND e.id=l.child_id
+                WHERE l.version_key=%s AND l.parent_id=ANY(%s)
+                  AND e.kind IN ('subtitle','asr','turn','ocr')
+                ORDER BY l.parent_id,e.start_ms,e.end_ms,e.id""", (self.key, parents)).fetchall()
+        return rows
