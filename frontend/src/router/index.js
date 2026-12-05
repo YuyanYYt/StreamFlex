@@ -39,10 +39,22 @@ const routes = [
     meta: { title: '精选专区' }
   },
   {
+    path: '/Flex/about',
+    name: 'guide',
+    component: () => import('@/views/GuideView.vue'),
+    meta: { title: '观影指南' }
+  },
+  {
+    path: '/Flex/lab',
+    name: 'optical-lab',
+    component: () => import('@/views/OpticalLabView.vue'),
+    meta: { title: '影像实验室' }
+  },
+  {
     path: '/Flex/hotlist',
     name: 'hotlist',
     component: () => import('@/views/HotlistView.vue'),
-    meta: { title: '热榜' }
+    meta: { title: '热榜', inPlaceQuery: true }
   },
   {
     path: '/Flex/vip',
@@ -60,7 +72,7 @@ const routes = [
     path: '/Flex/profile',
     name: 'profile',
     component: () => import('@/views/ProfileView.vue'),
-    meta: { title: '个人中心', requiresAuth: true }
+    meta: { title: '个人中心', requiresAuth: true, inPlaceQuery: true }
   },
   {
     path: '/Flex/history',
@@ -169,6 +181,10 @@ const routes = [
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to, from, saved) {
+    if (saved) return { ...saved, behavior: 'instant' }
+    if (to.path !== from.path) return { top: 0, behavior: 'instant' }
+  },
   routes
 })
 
@@ -182,7 +198,7 @@ const legacyAdminRouteMap = {
 }
 
 router.beforeEach((to) => {
-  if (to.path.startsWith('/Flex/admin') && to.name !== 'admin-login' && to.query.tab) {
+  if (to.meta.requiresAdmin && to.query.tab) {
     const tab = Array.isArray(to.query.tab) ? to.query.tab[0]?.toString() : to.query.tab.toString()
     const routeName = legacyAdminRouteMap[tab] || 'admin-dashboard'
     const mediaId = Array.isArray(to.query.mediaId) ? to.query.mediaId[0]?.toString() : to.query.mediaId?.toString()

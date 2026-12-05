@@ -9,7 +9,7 @@
       :to="actionTo"
       class="section-header__action"
     >
-      {{ actionLabel }}
+      {{ actionLabel }} <span aria-hidden="true">↗</span>
     </RouterLink>
     <div v-else-if="$slots.action" class="section-header__action-slot">
       <slot name="action" />

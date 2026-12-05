@@ -1,11 +1,11 @@
 <template>
-  <div v-if="vipData" class="page-stack">
+  <div v-if="vipData" class="vip-index">
     <VipHero :response="vipData" :loading="profileStore.activatingVip" @action="handleAction" />
 
     <section
       v-for="section in vipData.sections"
       :key="section.id"
-      class="content-card"
+      class="vip-collection"
     >
       <SectionHeader :title="section.title" :description="section.description" />
       <MediaGrid :items="section.items" />
@@ -79,3 +79,8 @@ async function handleAction() {
   router.push('/Flex/movies')
 }
 </script>
+
+<style scoped>
+.vip-index { padding-bottom: clamp(64px, 8vw, 130px); }
+.vip-collection { max-width: 1500px; margin: clamp(42px, 5vw, 80px) auto 0; padding: 0 var(--folio-gutter); }
+</style>

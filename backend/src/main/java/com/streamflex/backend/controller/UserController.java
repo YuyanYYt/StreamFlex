@@ -105,26 +105,26 @@ public class UserController {
 
     @PostMapping("/history")
     public ActionResponse updateHistory(@Valid @RequestBody HistoryUpdateRequest request, Authentication authentication) {
-        UserAccount user = currentUser(authentication);
+        String userId = currentUserId(authentication);
         contentService.requirePublicMedia(request.mediaId());
-        userService.updateHistory(user.getId(), request.mediaId(), request.progressSeconds(), request.durationSeconds());
-        realtimeEventService.publishHistoryChanged("saved", user.getId(), request.mediaId());
+        userService.updateHistory(userId, request.mediaId(), request.progressSeconds(), request.durationSeconds());
+        realtimeEventService.publishHistoryChanged("saved", userId, request.mediaId());
         return new ActionResponse("观看进度已保存");
     }
 
     @DeleteMapping("/history/{mediaId}")
     public ActionResponse removeHistory(@PathVariable String mediaId, Authentication authentication) {
-        UserAccount user = currentUser(authentication);
-        userService.removeHistory(user.getId(), mediaId);
-        realtimeEventService.publishHistoryChanged("removed", user.getId(), mediaId);
+        String userId = currentUserId(authentication);
+        userService.removeHistory(userId, mediaId);
+        realtimeEventService.publishHistoryChanged("removed", userId, mediaId);
         return new ActionResponse("观看记录已删除");
     }
 
     @DeleteMapping("/history")
     public ActionResponse clearHistory(Authentication authentication) {
-        UserAccount user = currentUser(authentication);
-        userService.clearHistory(user.getId());
-        realtimeEventService.publishHistoryChanged("cleared", user.getId(), null);
+        String userId = currentUserId(authentication);
+        userService.clearHistory(userId);
+        realtimeEventService.publishHistoryChanged("cleared", userId, null);
         return new ActionResponse("观看记录已清空");
     }
 
@@ -136,8 +136,11 @@ public class UserController {
     }
 
     private UserAccount currentUser(Authentication authentication) {
-        AuthenticatedUser authenticatedUser = (AuthenticatedUser) authentication.getPrincipal();
-        return userService.requireUser(authenticatedUser.userId());
+        return userService.requireUser(currentUserId(authentication));
+    }
+
+    private String currentUserId(Authentication authentication) {
+        return ((AuthenticatedUser) authentication.getPrincipal()).userId();
     }
 
     private List<HistoryView> buildHistory(UserAccount user) {

@@ -1,7 +1,7 @@
 <template>
   <div class="profile-overview">
     <section class="content-card profile-overview__summary-card">
-      <SectionHeader title="基础信息" description="查看账号资料、会员状态和近期互动数据。" />
+      <SectionHeader title="基础信息" />
       <div class="info-grid">
         <div class="info-tile">
           <span>邮箱</span>
@@ -25,11 +25,10 @@
     <section class="content-card">
       <SectionHeader
         title="继续观看"
-        description="这里会显示最近保存过进度的内容。"
         action-label="查看更多"
         action-to="/Flex/history"
       />
-      <MediaGrid :items="historyItems" :progress-map="progressMap" />
+      <MediaGrid :items="historyItems" :progress-map="progressMap" empty-title="还没有观看记录" empty-description="开始播放影片后，可以在这里继续上次的进度。" />
     </section>
   </div>
 </template>
@@ -59,3 +58,11 @@ const progressMap = computed(() =>
   }, {})
 )
 </script>
+
+<style scoped>
+.info-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 20px; }
+.info-tile { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 18px 0; border: 0; border-top: 1px solid #c8c7bf; border-radius: 0; background: transparent; }
+.info-tile span { color: #62605a; font-size: 12px; }
+.info-tile strong { color: #18191a; font: 600 15px/1.6 var(--font-mono,ui-monospace,monospace); overflow-wrap: anywhere; }
+@media (max-width: 620px) { .info-grid { grid-template-columns: minmax(0,1fr); } }
+</style>

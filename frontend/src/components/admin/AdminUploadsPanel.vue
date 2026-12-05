@@ -288,7 +288,6 @@ import { useToastStore } from '@/stores/toast'
 const POSTER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']
 const VIDEO_TYPES = ['video/mp4', 'video/webm']
 const POSTER_MAX_SIZE = 2 * 1024 * 1024
-const VIDEO_MAX_SIZE = 500 * 1024 * 1024
 
 const adminStore = useAdminStore()
 const toastStore = useToastStore()
@@ -713,9 +712,6 @@ function validateVideoFile(file) {
   if (!VIDEO_TYPES.includes(file.type)) {
     throw new Error('视频仅支持 MP4 或 WEBM')
   }
-  if (file.size > VIDEO_MAX_SIZE) {
-    throw new Error('视频大小不能超过 500MB')
-  }
 }
 
 function readVideoMetadata(file) {
@@ -846,10 +842,9 @@ function formatSize(size) {
   justify-content: space-between;
   gap: 0.75rem;
   padding: 1rem;
-  border: 1px solid rgba(37, 99, 235, 0.18);
-  border-radius: 16px;
-  background: #f8fafc;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+  border: 1px solid var(--studio-line);
+  border-radius: 2px;
+  background: var(--studio-paper);
 }
 
 .admin-upload-publish-bar p {
@@ -879,9 +874,9 @@ function formatSize(size) {
   gap: 0.35rem;
   width: 100%;
   padding: 1rem;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.84);
+  border: 0;
+  border-bottom: 1px solid var(--studio-line);
+  background: transparent;
   text-align: left;
   cursor: pointer;
 }
@@ -896,8 +891,8 @@ function formatSize(size) {
 }
 
 .admin-upload-sidebar__item--active {
-  border-color: rgba(37, 99, 235, 0.28);
-  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.12);
+  background: #e5ede1;
+  box-shadow: inset 3px 0 #227345;
 }
 
 .admin-upload-progress {
@@ -905,14 +900,14 @@ function formatSize(size) {
   height: 0.45rem;
   border-radius: 999px;
   overflow: hidden;
-  background: rgba(226, 232, 240, 0.92);
+  background: var(--studio-line);
 }
 
 .admin-upload-progress span {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #0ea5e9, #14b8a6);
+  background: #197743;
 }
 
 .admin-upload-note {

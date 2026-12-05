@@ -410,29 +410,25 @@ function formatDateTime(value) {
 
 .admin-comment-media-grid {
   display: grid;
-  gap: 0.85rem;
+  gap: 0;
 }
 
 .admin-comment-media-card {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr) auto;
+  grid-template-columns: clamp(96px, 13vw, 180px) minmax(0, 1fr) auto;
   gap: 1rem;
   align-items: center;
-  padding: 1rem;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  border-radius: 24px;
-  background: rgba(255, 255, 255, 0.72);
-  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.06);
+  padding: 1rem .5rem;
+  border: 0;
+  border-bottom: 1px solid var(--studio-line);
+  background: transparent;
   cursor: pointer;
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  transition: background .18s ease;
 }
 
 .admin-comment-media-card:hover,
 .admin-comment-media-card:focus-visible {
-  border-color: rgba(37, 99, 235, 0.22);
-  transform: translateY(-2px);
-  box-shadow: 0 22px 48px rgba(15, 23, 42, 0.1);
-  outline: none;
+  background: #e9e7e0;
 }
 
 .admin-comment-media-card--detail {
@@ -441,9 +437,7 @@ function formatDateTime(value) {
 }
 
 .admin-comment-media-card--detail:hover {
-  border-color: rgba(148, 163, 184, 0.14);
-  transform: none;
-  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.06);
+  background: transparent;
 }
 
 .admin-comment-media-card__poster {
@@ -452,10 +446,8 @@ function formatDateTime(value) {
   display: grid;
   place-items: center;
   overflow: hidden;
-  border-radius: 18px;
-  background:
-    radial-gradient(circle at 30% 20%, rgba(255, 255, 255, 0.24), transparent 28%),
-    linear-gradient(135deg, #0f172a, #1d4ed8);
+  border-radius: 2px;
+  background: var(--studio-dark);
   color: white;
   font-size: 1.5rem;
 }
@@ -501,9 +493,10 @@ function formatDateTime(value) {
   align-items: center;
   min-height: 2rem;
   padding: 0.35rem 0.65rem;
-  border-radius: 999px;
-  color: var(--primary-soft);
-  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid var(--studio-line);
+  border-radius: 2px;
+  color: var(--studio-muted);
+  background: var(--studio-surface);
   font-size: 0.88rem;
   font-weight: 800;
 }
@@ -525,12 +518,12 @@ function formatDateTime(value) {
 }
 
 .admin-table--comments .admin-table__row {
-  background: rgba(255, 255, 255, 0.78);
+  background: transparent;
 }
 
 @media (max-width: 760px) {
   .admin-comment-media-card {
-    grid-template-columns: 1fr;
+    grid-template-columns: 66px minmax(0, 1fr);
   }
 
   .admin-comment-media-card__poster {
@@ -538,6 +531,7 @@ function formatDateTime(value) {
   }
 
   .admin-comment-media-card__actions {
+    grid-column: 1 / -1;
     justify-content: flex-start;
   }
 }

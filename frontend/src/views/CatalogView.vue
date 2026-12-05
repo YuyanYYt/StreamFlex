@@ -1,49 +1,24 @@
 <template>
-  <div class="page-stack">
-    <PageHero :title="heroTitle" :description="heroDescription" />
-
-    <div class="catalog-layout">
-      <CatalogFilters
-        :filters="catalogStore.filters"
-        :genres="catalogStore.availableGenres"
-        :years="catalogStore.availableYears"
-        :regions="catalogStore.availableRegions"
-        @change="updateQuery"
-        @reset="resetFilters"
-      />
-
-      <section class="catalog-layout__content">
-        <CatalogToolbar
-          :total="catalogStore.total"
-          :sort="catalogStore.filters.sort"
-          :view="catalogStore.filters.view"
-          @change-sort="(sort) => updateQuery({ sort })"
-          @change-view="(view) => updateQuery({ view })"
-        />
-
-        <SemanticMatches :query="semanticQuery" :items="semanticItems" />
-
-        <div v-if="catalogStore.loading" class="page-status">内容加载中...</div>
-
-        <template v-else>
-          <MediaGrid
-            :items="catalogStore.items"
-            :layout="catalogStore.filters.view"
-          />
-
-          <div
-            v-if="catalogStore.items.length"
-            ref="sentinel"
-            class="load-more-status"
-          >
-            <span v-if="catalogStore.loadingMore">正在加载更多内容...</span>
-            <span v-else-if="catalogStore.hasMore">向下滚动以加载更多</span>
-            <span v-else>已经展示全部内容</span>
-          </div>
-        </template>
-      </section>
-    </div>
-  </div>
+  <WorksArchive
+    :title="heroTitle" :heading="heading" :description="heroDescription" :total="catalogStore.total"
+    :items="catalogStore.loading ? [] : catalogStore.items" :layout="displayView" :loading="catalogStore.loading"
+  >
+    <template #header-controls>
+      <CatalogFilters :filters="catalogStore.filters" :genres="catalogStore.availableGenres" :years="catalogStore.availableYears" :regions="catalogStore.availableRegions" @change="updateQuery" @reset="resetFilters" />
+    </template>
+    <template #search><SemanticMatches :query="semanticQuery" :items="semanticItems" /></template>
+    <template #toolbar>
+      <CatalogToolbar :total="catalogStore.total" :sort="catalogStore.filters.sort" :view="displayView" @change-sort="(sort) => updateQuery({sort})" @change-view="(view) => updateQuery({view})" />
+    </template>
+    <template #grid><MediaGrid v-if="catalogStore.items.length && !catalogStore.loading" :items="catalogStore.items" layout="grid" /></template>
+    <template #status>
+      <div v-if="catalogStore.loading" class="page-status">正在加载片目…</div>
+      <div v-else-if="catalogStore.items.length" ref="sentinel" class="load-more-status">
+        <span v-if="catalogStore.loadingMore">正在加载更多内容…</span>
+        <span v-else-if="catalogStore.hasMore">向下滚动以加载更多</span><span v-else>已展示全部片目</span>
+      </div>
+    </template>
+  </WorksArchive>
 </template>
 
 <script setup>
@@ -54,7 +29,7 @@ import CatalogToolbar from '@/components/catalog/CatalogToolbar.vue'
 import SemanticMatches from '@/components/catalog/SemanticMatches.vue'
 import { searchByContent } from '@/api/search'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
-import PageHero from '@/components/shared/PageHero.vue'
+import WorksArchive from '@/components/catalog/WorksArchive.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 
@@ -73,13 +48,13 @@ const semanticQuery = ref('')
 const semanticItems = ref([])
 let observer
 
-const heroTitle = computed(() => ({ movie: '电影资料库', series: '剧集资料库' })[props.mediaType] || '站内搜索')
-const heroDescription = computed(() =>
-  ({
-    movie: '从院线热片到高分佳作，这里会分批加载更完整的电影片库。',
-    series: '适合连续追更的剧集内容都会汇聚在这里，滚动到底会自动加载更多。'
-  })[props.mediaType] || ''
-)
+const heroTitle = computed(() => ({ movie: '电影片库', series: '剧集片库' })[props.mediaType] || '站内搜索')
+const heading = computed(() => ({ movie: 'Cinema & Moving Images.', series: 'Series & Serial Worlds.' })[props.mediaType] || 'Search the Archive.')
+const displayView = computed(() => route.query.view === 'grid' ? 'grid' : 'list')
+const heroDescription = computed(() => {
+  const keyword = route.query.keyword?.toString().trim()
+  return keyword ? `“${keyword}” 的搜索结果` : heroTitle.value
+})
 
 const dataQueryKey = computed(() => JSON.stringify({
   mediaType: props.mediaType,
@@ -183,14 +158,14 @@ function updateQuery(patch) {
     year: route.query.year?.toString() || '',
     region: route.query.region?.toString() || '',
     sort: route.query.sort?.toString() || 'latest',
-    view: route.query.view?.toString() || 'grid',
+    view: displayView.value,
     ...patch
   }
 
   Object.keys(nextQuery).forEach((key) => {
     if (
       !nextQuery[key] ||
-      (nextQuery[key] === 'grid' && key === 'view') ||
+      (nextQuery[key] === 'list' && key === 'view') ||
       (nextQuery[key] === 'latest' && key === 'sort')
     ) {
       delete nextQuery[key]
@@ -199,7 +174,8 @@ function updateQuery(patch) {
 
   router.push({
     name: route.name,
-    query: nextQuery
+    query: nextQuery,
+    hash: patch.view || patch.sort ? '#film-archive-index' : ''
   })
 }
 
@@ -208,7 +184,7 @@ function resetFilters() {
     name: route.name,
     query: {
       keyword: route.query.keyword?.toString() || undefined,
-      view: route.query.view === 'list' ? 'list' : undefined
+      view: displayView.value === 'grid' ? 'grid' : undefined
     }
   })
 }

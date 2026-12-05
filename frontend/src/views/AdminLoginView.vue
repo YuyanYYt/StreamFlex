@@ -1,45 +1,16 @@
 <template>
-  <section class="admin-access">
-    <div class="admin-access__orb admin-access__orb--one"></div>
-    <div class="admin-access__orb admin-access__orb--two"></div>
+  <main class="studio-access">
+    <section class="studio-access__print" aria-label="StreamFlex Studio">
+      <RouterLink to="/Flex" class="studio-brand" aria-label="返回 StreamFlex 首页">
+        <span aria-hidden="true">&gt;</span> StreamFlex<i aria-hidden="true"></i>
+      </RouterLink>
+      <SplitLens />
+    </section>
 
-    <div class="admin-access__panel">
-      <div class="admin-access__aside">
-        <RouterLink to="/Flex" class="brand-link brand-link--light">
-          <span class="brand-link__icon">
-            <i class="fa-solid fa-play"></i>
-          </span>
-          <span class="brand-link__name">StreamFlex Studio</span>
-        </RouterLink>
-
-        <span class="admin-access__badge">后台独立入口</span>
-        <h1>管理员工作台</h1>
-        <p>
-          这里汇集内容发布、数据分析和评论审核，让运营工作更集中。
-        </p>
-
-        <div class="admin-access__highlights">
-          <div class="admin-access__highlight">
-            <strong>上传与发布</strong>
-            <span>管理视频、封面、状态以及发布时间节奏。</span>
-          </div>
-          <div class="admin-access__highlight">
-            <strong>数据分析</strong>
-            <span>查看播放趋势、完播率、收藏和评论表现。</span>
-          </div>
-          <div class="admin-access__highlight">
-            <strong>审核处置</strong>
-            <span>管理评论可见性、用户状态和后台运营动作。</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="admin-access__card">
-        <p class="admin-access__eyebrow">管理员身份验证</p>
-        <h2>登录 StreamFlex 后台</h2>
-        <p class="admin-access__description">
-          请输入管理员邮箱和密码。普通用户请从前台登录页进入。
-        </p>
+    <section class="studio-access__desk">
+      <div class="studio-access__card">
+        <h1>管理员登录</h1>
+        <p class="studio-access__hint">使用管理员邮箱进入 StreamFlex 运营后台。</p>
 
         <div v-if="authStore.isAuthenticated && !authStore.isAdmin" class="admin-access__session-tip">
           当前已登录普通账号 {{ authStore.user?.email }}，管理员登录后会覆盖当前会话。
@@ -77,22 +48,20 @@
           </button>
         </form>
 
-        <div class="admin-access__footer">
-          <p>请使用管理员账号进入运营工作台。</p>
-          <div class="admin-access__links">
-            <RouterLink to="/Flex/login">普通用户登录</RouterLink>
-            <RouterLink to="/Flex">返回前台</RouterLink>
-          </div>
-        </div>
+        <nav class="studio-access__links" aria-label="其他入口">
+          <RouterLink to="/Flex/login">普通用户登录</RouterLink>
+          <RouterLink to="/Flex">返回前台 ↗</RouterLink>
+        </nav>
       </div>
-    </div>
-  </section>
+    </section>
+  </main>
 </template>
 
 <script setup>
 import { onMounted, reactive } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import SplitLens from '@/components/gallery/SplitLens.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -119,13 +88,8 @@ async function submit() {
     const data = await authStore.login({
       email: form.email.trim(),
       password: form.password
-    })
-
-    if (!data.user?.admin) {
-      authStore.logout()
-      authStore.setError('这个入口仅支持管理员账号登录')
-      return
-    }
+    }, { requireAdmin: true })
+    if (!data) return
 
     router.replace(route.query.redirect?.toString() || '/Flex/admin')
   } catch (error) {

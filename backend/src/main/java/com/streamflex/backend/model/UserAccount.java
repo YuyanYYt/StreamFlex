@@ -10,7 +10,6 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -215,28 +214,6 @@ public class UserAccount {
             watchHistory.removeIf(existing -> existing.mediaId().equals(item.mediaId()));
             watchHistory.add(item);
         });
-    }
-
-    public void updateHistory(String mediaId, double progressSeconds, double durationSeconds) {
-        double normalizedDuration = durationSeconds > 0 ? durationSeconds : progressSeconds;
-        double percent = normalizedDuration > 0
-            ? Math.min(100.0, Math.max(0.0, progressSeconds / normalizedDuration * 100.0))
-            : 0.0;
-        watchHistory.removeIf(item -> item.mediaId().equals(mediaId));
-        watchHistory.add(new WatchHistoryItem(mediaId, progressSeconds, normalizedDuration, percent, Instant.now()));
-    }
-
-    public void removeHistory(String mediaId) {
-        watchHistory.removeIf(item -> item.mediaId().equals(mediaId));
-    }
-
-    public void clearHistory() {
-        watchHistory.clear();
-    }
-
-    public void purgeMediaReferences(String mediaId) {
-        favorites.remove(mediaId);
-        removeHistory(mediaId);
     }
 
     public List<WatchHistoryItem> getHistorySnapshot() {

@@ -1,6 +1,6 @@
 <template>
-  <div class="page-stack">
-    <div v-if="watchStore.loading" class="page-status">正在加载视频详情...</div>
+  <div class="page-stack screening-page">
+    <div v-if="watchStore.loading" class="page-status" role="status">正在加载影片…</div>
     <template v-else-if="watchStore.detail">
       <VideoPlayerPanel
         :detail="watchStore.detail"
@@ -18,10 +18,10 @@
         @login="goLogin"
       />
 
-      <section class="content-card">
+      <section id="film-discussion" class="screening-section">
         <SectionHeader
           title="评论区"
-          :description="`当前共有 ${watchStore.detail.commentsCount} 条评论`"
+          :description="`${watchStore.detail.commentsCount} 条评论`"
         >
           <template #action>
             <div class="tag-row">
@@ -40,6 +40,7 @@
           </template>
         </SectionHeader>
         <CommentComposer
+          v-model="watchStore.commentDrafts[commentDraftKey]"
           :is-authenticated="authStore.isAuthenticated"
           :loading="watchStore.submittingComment"
           @submit="submitComment"
@@ -58,11 +59,18 @@
         />
       </section>
 
-      <section class="content-card">
-        <SectionHeader title="相关推荐" description="继续留在这个世界观里看看。" />
+      <section v-if="watchStore.detail.recommendations?.length" class="screening-section">
+        <SectionHeader title="相关推荐" />
         <MediaGrid :items="watchStore.detail.recommendations" />
       </section>
     </template>
+    <section v-else-if="loadError" class="screening-section screening-error" role="alert">
+      <h1>{{ loadError }}</h1>
+      <div class="tag-row">
+        <button class="primary-button" type="button" @click="loadMedia(route.params.id)">重新加载</button>
+        <RouterLink class="ghost-button" to="/Flex/movies">返回片库</RouterLink>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -91,6 +99,8 @@ const authStore = useAuthStore()
 const watchStore = useWatchStore()
 const profileStore = useProfileStore()
 const toastStore = useToastStore()
+const loadError = ref('')
+const commentDraftKey = computed(() => JSON.stringify([authStore.user?.id, route.params.id]))
 const outline = computed(() => {
   const current = watchStore.outline
   return current?.ready && current.mediaId === watchStore.detail?.media?.id ? current : null
@@ -172,7 +182,7 @@ watch(
       progressSeconds: 0,
       durationSeconds: 0
     }
-    await watchStore.fetchMedia(mediaId)
+    await loadMedia(mediaId)
   },
   { immediate: true }
 )
@@ -184,11 +194,28 @@ onBeforeUnmount(() => {
   watchStore.reset()
 })
 
-async function submitComment(content) {
+async function loadMedia(mediaId) {
+  loadError.value = ''
   try {
-    await watchStore.submitComment(route.params.id, content)
+    await watchStore.fetchMedia(mediaId)
   } catch (error) {
-    goLogin()
+    if (mounted && route.params.id === mediaId) {
+      loadError.value = error.response?.status === 404 ? '找不到这部影片' : '暂时无法读取影片'
+    }
+  }
+}
+
+async function submitComment(content) {
+  const key = commentDraftKey.value
+  const draft = watchStore.commentDrafts[key]
+  const mediaId = route.params.id
+  try {
+    await watchStore.submitComment(mediaId, content)
+    if (watchStore.commentDrafts[key] === draft) delete watchStore.commentDrafts[key]
+  } catch (error) {
+    if (!mounted || route.params.id !== mediaId) return
+    if (error.response?.status === 401) goLogin()
+    else toastStore.error(error.response?.data?.message || '评论发布失败，请重试')
   }
 }
 
@@ -366,3 +393,5 @@ async function flushHistory() {
 }
 
 </script>
+
+<style scoped src="../components/watch/screening-page.css"></style>

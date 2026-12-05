@@ -14,6 +14,7 @@ export const useWatchStore = defineStore('watch', {
     historyWrites: 0,
     detail: null,
     comments: [],
+    commentDrafts: {},
     commentSort: 'latest',
     outline: null,
     loading: false,

@@ -1,0 +1,40 @@
+.screening-page { --film-gutter: clamp(18px,5vw,68px); min-width: 0; background: var(--paper); gap: clamp(27px, 4.5vw, 62px); }
+.screening-section {
+  width: min(calc(100% - 2 * var(--film-gutter)), 1380px);
+  margin-inline:auto;
+  scroll-margin-top:85px;
+  min-width: 0;
+  padding-top: clamp(15px, 2.4vw, 30px);
+  border-top: 1px solid #98978e;
+}
+.screening-section :deep(.section-header) { margin-bottom: 16px; }
+.screening-section :deep(.section-header__description) { color: #62605a; }
+.screening-section :deep(.empty-state--compact) {
+  padding: 16px;
+  border: 1px solid #d3cfc5;
+  border-radius: 3px;
+  background: #eae8e1;
+  color: #31332e;
+}
+.screening-section :deep(.comment-composer .empty-state) { display: flex; align-items: center; justify-content: space-between; gap: 16px; text-align: left; }
+.screening-section :deep(.empty-state h3) { margin: 0; font-size: 1rem; }
+.screening-section :deep(.comment-composer__input) { border: 1px solid #bbb9b0; border-radius: 3px; background: #faf9f6; color: #16171a; }
+.screening-section :deep(.comment-composer__input:focus) { outline: 2px solid #278747; outline-offset: 1px; box-shadow: none; }
+.screening-section :deep(.comment-composer__footer) { justify-content: flex-end; }
+.screening-section :deep(.comment-item) { padding: 16px 0; border: 0; border-top: 1px solid #d0cdc4; border-radius: 0; color: #1d1f1b; background: transparent; }
+.screening-section :deep(.comment-item__avatar) { background: #282c27; color: #f3f1ec; border-radius: 3px; }
+.screening-section :deep(.comment-item__body) { min-width: 0; overflow-wrap: anywhere; }
+.screening-section :deep(.comment-item__header) { flex-wrap: wrap; }
+.screening-section :deep(.comment-replies) { border-radius: 0; border-left: 1px solid #b1afa5; background: #eae8e1; }
+.screening-section :deep(.comment-action) { color: #4f514a; background: transparent; border-color: #c1bfb5; border-radius: 3px; }
+.screening-section :deep(.comment-action--active) { color: #f3f1ec; background: #304337; }
+.screening-section :deep(.comment-action--danger) { color: #864934; }
+.screening-error { padding-block: 3rem; }
+.screening-error h1 { margin: 0 0 1.5rem; }
+@media (max-width: 550px) {
+  .screening-section :deep(.comment-item) { grid-template-columns: 2rem minmax(0, 1fr); gap: 10px; }
+  .screening-section :deep(.comment-item__avatar) { width: 2rem; height: 2rem; }
+}
+
+.screening-page > .page-status, .screening-error { padding-top: max(90px, 12vh); }
+.screening-section:last-child { margin-bottom: clamp(30px,6vw,80px); }

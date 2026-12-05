@@ -1,12 +1,12 @@
 import { defineStore } from 'pinia'
-import http from '@/api/http'
+import http from '../api/http.js'
 import {
   clearLegacyToken,
   clearToken,
   readToken,
   resolveAuthAudience,
   writeToken
-} from '@/utils/auth-session'
+} from '../utils/auth-session.js'
 
 function resolveErrorMessage(error, fallbackMessage) {
   const data = error.response?.data
@@ -89,29 +89,37 @@ export const useAuthStore = defineStore('auth', {
         return
       }
 
+      const token = this.token
+      const isCurrent = () => this.audience === nextAudience && this.token === token && readToken(nextAudience) === token
       try {
-        const { data } = await http.get('/auth/me')
+        const { data } = await http.get('/auth/me', { authAudience: nextAudience })
+        if (!isCurrent()) return
         if ((nextAudience === 'admin' && !data.admin) || (nextAudience === 'user' && data.admin)) {
           this.clearSession(nextAudience)
           return
         }
         this.user = data
       } catch (error) {
-        this.clearSession(nextAudience)
+        if (isCurrent() && [401, 403].includes(error.response?.status)) this.clearSession(nextAudience)
       } finally {
-        this.initialized = true
+        if (this.audience === nextAudience) this.initialized = true
       }
     },
     async fetchMe() {
-      const { data } = await http.get('/auth/me')
-      this.user = data
+      const { audience, token } = this
+      const { data } = await http.get('/auth/me', { authAudience: audience })
+      if (this.audience === audience && this.token === token && readToken(audience) === token) this.user = data
       return data
     },
-    async login(payload) {
+    async login(payload, { requireAdmin = false } = {}) {
       this.loading = true
       this.clearError()
       try {
         const { data } = await http.post('/auth/login', payload)
+        if (requireAdmin && !data.user?.admin) {
+          this.setError('这个入口仅支持管理员账号登录')
+          return null
+        }
         this.setSession(data.token, data.user)
         return data
       } catch (error) {

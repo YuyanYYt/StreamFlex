@@ -29,6 +29,11 @@
             :style="{ height: `${point.completionsHeight}%` }"
             :title="`${point.date} 完播 ${point.completions}`"
           ></span>
+          <span
+            class="admin-trend-chart__bar admin-trend-chart__bar--unique"
+            :style="{ height: `${point.uniqueHeight}%` }"
+            :title="`${point.date} 独立观众 ${point.uniqueViewers}`"
+          ></span>
         </div>
         <strong>{{ point.views }}</strong>
         <small>{{ point.uniqueViewers }} UV</small>
@@ -62,13 +67,16 @@ const props = defineProps({
 })
 
 const normalizedPoints = computed(() => {
-  const maxViews = Math.max(1, ...props.points.map((point) => point.views || 0))
-  const maxCompletions = Math.max(1, ...props.points.map((point) => point.completions || 0))
+  const maximum = Math.max(1, ...props.points.map((point) =>
+    Math.max(point.views || 0, point.completions || 0, point.uniqueViewers || 0)
+  ))
+  const height = (count) => (Math.max(0, count || 0) / maximum) * 100
 
   return props.points.map((point) => ({
     ...point,
-    viewsHeight: Math.max(10, Math.round(((point.views || 0) / maxViews) * 100)),
-    completionsHeight: Math.max(8, Math.round(((point.completions || 0) / maxCompletions) * 100))
+    viewsHeight: height(point.views),
+    completionsHeight: height(point.completions),
+    uniqueHeight: height(point.uniqueViewers)
   }))
 })
 
@@ -121,66 +129,47 @@ function formatDate(value) {
 }
 
 .admin-trend-chart__dot {
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 999px;
   display: inline-block;
+  width: .6rem;
+  height: .6rem;
 }
-
 .admin-trend-chart__dot--views,
-.admin-trend-chart__bar--views {
-  background: linear-gradient(180deg, #0ea5e9, #2563eb);
-}
-
+.admin-trend-chart__bar--views { background: var(--trend-green, #196e41); }
 .admin-trend-chart__dot--completions,
-.admin-trend-chart__bar--completions {
-  background: linear-gradient(180deg, #22c55e, #0f766e);
+.admin-trend-chart__bar--completions { background: var(--trend-neutral, #555751); }
+.admin-trend-chart__dot--unique,
+.admin-trend-chart__bar--unique {
+  background: repeating-linear-gradient(-45deg, var(--trend-neutral, #555751) 0 1px, transparent 1px 3px);
 }
-
-.admin-trend-chart__dot--unique {
-  background: #64748b;
-}
-
 .admin-trend-chart__body {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(54px, 1fr));
-  gap: 0.85rem;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(3.1rem, 1fr);
   align-items: end;
+  overflow-x: auto;
+  padding-bottom: .45rem;
+  font: .73rem/1.25 var(--studio-mono);
+  font-variant-numeric: tabular-nums;
+  scrollbar-color: var(--trend-neutral, #b7b5ac) transparent;
 }
-
 .admin-trend-chart__column {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.35rem;
+  display: grid;
+  gap: .28rem;
   min-width: 0;
+  text-align: center;
 }
-
 .admin-trend-chart__bars {
-  width: 100%;
-  min-height: 148px;
   display: flex;
-  align-items: end;
   justify-content: center;
-  gap: 0.35rem;
-  padding: 0.6rem 0.25rem 0.35rem;
-  border-radius: 18px;
-  background: rgba(248, 250, 252, 0.92);
+  align-items: end;
+  gap: 2px;
+  height: 136px;
+  margin-bottom: .4rem;
+  border-bottom: 1px solid var(--trend-line, #cbc9c2);
+  background: repeating-linear-gradient(to top, transparent 0 31px, var(--trend-line, #dedbd3) 31px 32px);
 }
-
-.admin-trend-chart__bar {
-  width: 0.85rem;
-  border-radius: 999px 999px 0 0;
-  min-height: 8px;
-}
-
-.admin-trend-chart__column strong {
-  font-size: 0.92rem;
-}
-
+.admin-trend-chart__bar { display: block; width: min(20%, 15px); }
+.admin-trend-chart__column strong { font-size: .92rem; }
 .admin-trend-chart__column small,
-.admin-trend-chart__column span {
-  color: var(--text-soft);
-  font-size: 0.8rem;
-}
+.admin-trend-chart__column > span { color: var(--text-soft); font-size: .7rem; }
 </style>

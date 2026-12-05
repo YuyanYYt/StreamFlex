@@ -2,6 +2,7 @@ package com.streamflex.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.config.AiProperties;
 import com.streamflex.backend.dto.AiCitation;
 import com.streamflex.backend.model.KnowledgeChunkEntity;
 import com.streamflex.backend.model.KnowledgeDocumentEntity;
@@ -10,6 +11,9 @@ import com.streamflex.backend.repository.KnowledgeDocumentRepository;
 import com.streamflex.backend.service.AiAgentClient;
 import com.streamflex.backend.service.RagKnowledgeService;
 import com.streamflex.backend.service.RedisSupportService;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -31,6 +35,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -44,6 +49,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -221,6 +227,43 @@ class RagPublicationTests {
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.message").value("请在上传中心建立剧情证据库"));
         verify(agent, org.mockito.Mockito.times(1)).submitStoryIndexJob(any());
+    }
+
+    @Test
+    void chatPreservesUpstream429WhileVectorizationKeepsItsFallbackException() throws Exception {
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                var body = "{\"detail\":\"Agent is busy\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.getResponseHeaders().set("Retry-After", "3");
+                exchange.sendResponseHeaders(429, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        try {
+            var config = new AiProperties();
+            config.setAgentUrl("http://127.0.0.1:" + upstream.getAddress().getPort());
+            var actualClient = new AiAgentClient(config, objectMapper);
+            when(agent.chat(anyString(), anyList()))
+                .thenAnswer(call -> actualClient.chat(call.getArgument(0), call.getArgument(1)));
+            when(agent.storyChat(any()))
+                .thenAnswer(call -> actualClient.storyChat(call.getArgument(0)));
+
+            String mediaId = createMedia(loginAdmin(), "chat-fixture", "PUBLISHED");
+            for (String path : List.of("/api/assistant/chat", "/api/story-ai/chat")) {
+                mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(chatBody(mediaId)))
+                    .andExpect(status().isTooManyRequests())
+                    .andExpect(header().string(HttpHeaders.RETRY_AFTER, "3"))
+                    .andExpect(jsonPath("$.message").value("Agent is busy"));
+            }
+            assertThrows(AiAgentClient.AgentUnavailableException.class,
+                () -> actualClient.vectorize(List.of("fixture")));
+        } finally {
+            upstream.stop(0);
+        }
     }
 
     private void assertOnlyPublic(String token, String alwaysPublic) throws Exception {

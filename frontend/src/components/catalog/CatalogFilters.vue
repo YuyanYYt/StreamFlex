@@ -1,84 +1,33 @@
 <template>
-  <aside class="catalog-filters">
-    <div class="catalog-filters__group">
-      <span class="catalog-filters__label">类型</span>
-      <div class="chip-row">
-        <button
-          v-for="item in genreOptions"
-          :key="item"
-          type="button"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': filters.genre === item }"
-          @click="$emit('change', { genre: filters.genre === item ? '' : item })"
-        >
-          {{ item }}
-        </button>
-      </div>
-    </div>
-
-    <div class="catalog-filters__group">
-      <span class="catalog-filters__label">年份</span>
-      <div class="chip-row">
-        <button
-          v-for="item in yearOptions"
-          :key="item"
-          type="button"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': String(filters.year) === String(item) }"
-          @click="$emit('change', { year: String(filters.year) === String(item) ? '' : item })"
-        >
-          {{ item }}
-        </button>
-      </div>
-    </div>
-
-    <div class="catalog-filters__group">
-      <span class="catalog-filters__label">地区</span>
-      <div class="chip-row">
-        <button
-          v-for="item in regionOptions"
-          :key="item"
-          type="button"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': filters.region === item }"
-          @click="$emit('change', { region: filters.region === item ? '' : item })"
-        >
-          {{ item }}
-        </button>
-      </div>
-    </div>
-
-    <button class="primary-button primary-button--wide" type="button" @click="$emit('reset')">
-      清空筛选
-    </button>
-  </aside>
+  <div class="filter-pills index-filters" aria-label="影片筛选">
+    <button type="button" class="filter-pill" :class="{ 'is-active': !active }" @click="$emit('reset')">全部</button>
+    <label v-for="group in groups" :key="group.key" class="filter-select" :class="{ 'is-active': filters[group.key] }">
+      <span>{{ filters[group.key] || group.label }} <i aria-hidden="true">⌄</i></span>
+      <select :aria-label="group.label" :value="filters[group.key] || ''" @change="$emit('change', { [group.key]: $event.target.value })">
+        <option value="">全部{{ group.label }}</option>
+        <option v-for="option in group.options" :key="option" :value="option">{{ option }}</option>
+      </select>
+    </label>
+  </div>
 </template>
-
 <script setup>
 import { computed } from 'vue'
-
 const props = defineProps({
-  filters: {
-    type: Object,
-    required: true
-  },
-  genres: {
-    type: Array,
-    default: () => []
-  },
-  years: {
-    type: Array,
-    default: () => []
-  },
-  regions: {
-    type: Array,
-    default: () => []
-  }
+  filters: {type:Object, required:true},
+  genres: {type:Array,default:()=>[]}, years:{type:Array,default:()=>[]}, regions:{type:Array,default:()=>[]}
 })
-
-defineEmits(['change', 'reset'])
-
-const genreOptions = computed(() => props.genres)
-const yearOptions = computed(() => props.years)
-const regionOptions = computed(() => props.regions)
+defineEmits(['change','reset'])
+const groups = computed(() => [
+  {key:'genre',label:'类型',options:props.genres},
+  {key:'year',label:'年份',options:props.years},
+  {key:'region',label:'地区',options:props.regions}
+])
+const active = computed(() => groups.value.some(group => props.filters[group.key]))
 </script>
+<style scoped>
+.filter-select { display:flex; align-items:center; position:relative; height:34px; padding:0 16px; color:#d4d3ce; border:1px solid #ffffff30; border-radius:999px; font:11px var(--font-mono); background:#ffffff08; }
+.filter-select i { font-style:normal; padding-left:3px; }
+.filter-select.is-active { color:#111214; background:#f3f1ec; }
+.filter-select select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
+.filter-select:focus-within { outline:2px solid #22c55e; outline-offset:2px; }
+</style>

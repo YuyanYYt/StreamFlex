@@ -33,5 +33,5 @@ markdown.renderer.rules.table_open = () =>
 markdown.renderer.rules.table_close = () => '</table></div>\n'
 
 export function renderAssistantMarkdown(content, citations = []) {
-  return markdown.render(content, { clipIds: new Set(citations.map(clip => clip.id)) })
+  return markdown.render(String(content ?? ''), { clipIds: new Set((citations ?? []).map(clip => clip.id)) })
 }

@@ -12,6 +12,8 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
@@ -40,12 +42,23 @@ public class ApiExceptionHandler {
         return ResponseEntity.badRequest().body(new ApiErrorResponse("请求体格式不正确"));
     }
 
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiErrorResponse> handleUploadTooLarge() {
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(new ApiErrorResponse("上传内容超出配置的大小限制"));
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ApiErrorResponse> handleMalformedMultipart() {
+        return ResponseEntity.badRequest().body(new ApiErrorResponse("上传请求的格式不正确"));
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ApiErrorResponse> handleResponseStatus(ResponseStatusException exception) {
         String message = exception.getReason() == null || exception.getReason().isBlank()
             ? "请求处理失败"
             : exception.getReason();
-        return ResponseEntity.status(exception.getStatusCode()).body(new ApiErrorResponse(message));
+        return ResponseEntity.status(exception.getStatusCode()).headers(exception.getHeaders())
+            .body(new ApiErrorResponse(message));
     }
 
     @ExceptionHandler(Exception.class)

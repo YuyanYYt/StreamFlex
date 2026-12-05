@@ -1,6 +1,6 @@
 <template>
   <section class="content-card admin-panel">
-    <SectionHeader title="运营概览" description="集中查看内容规模、近 7 天播放趋势和站内活跃情况。">
+    <SectionHeader title="运营概览" description="全站内容、观众与近七日播放表现。">
       <template #action>
         <button class="ghost-button" type="button" :disabled="adminStore.dashboardLoading" @click="loadDashboard">
           {{ adminStore.dashboardLoading ? '刷新中...' : '刷新数据' }}
@@ -11,8 +11,12 @@
     <div v-if="adminStore.dashboardLoading && !adminStore.dashboard" class="page-status">正在加载后台数据...</div>
 
     <template v-else-if="adminStore.dashboard">
-      <div class="admin-stats-grid">
-        <article v-for="stat in overviewCards" :key="stat.label" class="admin-stat-card">
+      <div class="admin-stats-grid studio-stats">
+        <article v-for="(stat,i) in overviewCards" :key="stat.label" class="admin-stat-card studio-stat"
+          @pointerenter="activeMetric = i" @pointerleave="activeMetric = -1">
+          <div class="studio-stat__plate" aria-hidden="true">
+            <ExperimentCanvas :id="plates[i].id" :params="plates[i].params" :paused="activeMetric !== i" />
+          </div>
           <span>{{ stat.label }}</span>
           <strong>{{ stat.value }}</strong>
           <small>{{ stat.note }}</small>
@@ -29,7 +33,7 @@
 
       <div class="admin-dashboard-grid">
         <section class="admin-subpanel">
-          <SectionHeader title="播放量 Top 内容" description="当前最能带动观看的内容，适合优先跟进运营动作。" />
+          <SectionHeader title="播放量排行" description="当前最能带动观看的内容，适合优先跟进运营动作。" />
           <div class="admin-media-list admin-media-list--compact">
             <article
               v-for="item in adminStore.dashboard.topViewedMedia"
@@ -113,13 +117,20 @@
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import ExperimentCanvas from '@/components/lab/ExperimentCanvas.vue'
+import { experimentDefaults } from '@/components/lab/experimentRenderers'
 import AdminTrendChart from '@/components/admin/AdminTrendChart.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
 
 const adminStore = useAdminStore()
+const activeMetric = ref(-1)
+const plates = Array.from({ length: 6 }, (_, i) => {
+  const id = 'exp-0' + (i + 1)
+  return { id, params: experimentDefaults(id) }
+})
 
 const overviewCards = computed(() => {
   const overview = adminStore.dashboard?.overview
@@ -180,6 +191,17 @@ function formatDateTime(value) {
 </script>
 
 <style scoped>
+.studio-shell .studio-stats { gap: 10px; }
+.studio-shell .studio-stat { position: relative; overflow: hidden; isolation: isolate; background: #16171a; border: 1px solid #393b3f; border-radius: 10px; color: #f3f1ec; min-height: 152px; }
+.studio-stat__plate { position: absolute; inset: 0 0 0 auto; width: 62%; z-index: -1; opacity: .65; mask-image: linear-gradient(90deg, transparent, #000 80%); }
+.studio-stat__plate canvas { display: block; width: 100%; height: 100%; }
+.studio-shell .studio-stat > span, .studio-shell .studio-stat > small { z-index: 1; position: relative; color: #e2dfd8; }
+.studio-shell .studio-stat > strong { color: #fff; width: fit-content; }
+@media(max-width: 650px) {
+  .studio-shell .studio-stat { min-height: 130px; }
+  .studio-stat__plate { opacity: .45; }
+}
+
 .admin-dashboard-panel__trend {
   margin-top: 1rem;
 }

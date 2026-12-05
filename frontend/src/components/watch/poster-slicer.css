@@ -1,0 +1,148 @@
+/* OASIS flagship arena, fo9c/fo9c.me works.html, d2c06fd. */
+.slicer-arena {
+  position: relative;
+  height: clamp(440px, 58vh, 580px);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  cursor: ew-resize;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+  user-select: none;
+}
+
+.arena-layer {
+  position: absolute;
+  inset: 0;
+  padding: clamp(24px, 3.6vw, 44px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.arena-blueprint {
+  background-color: var(--paper-elevated);
+  background-image:
+    linear-gradient(to right, rgba(17, 18, 20, 0.065) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 18, 20, 0.065) 1px, transparent 1px),
+    linear-gradient(to right, rgba(17, 18, 20, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 18, 20, 0.12) 1px, transparent 1px);
+  background-size: 40px 40px, 40px 40px, 200px 200px, 200px 200px;
+  color: var(--ink);
+  z-index: 1;
+}
+
+.bp-crosshair-tl,
+.bp-crosshair-br {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(17, 18, 20, 0.44);
+  pointer-events: none;
+}
+
+.bp-crosshair-tl {
+  top: 24%;
+  left: clamp(24px, 3.6vw, 44px);
+  border-left: 1px solid rgba(17, 18, 20, 0.25);
+  padding-left: 10px;
+}
+
+.bp-crosshair-br {
+  top: 50%;
+  right: clamp(24px, 3.6vw, 44px);
+  transform: translateY(-50%);
+  border-right: 1px solid rgba(17, 18, 20, 0.25);
+  padding-right: 10px;
+  text-align: right;
+}
+
+.arena-reality {
+  background: #08090C;
+  color: #FFFFFF;
+  z-index: 2;
+  will-change: clip-path;
+}
+
+.reality-media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse at 56% 24%, rgba(243, 241, 236, 0.22), transparent 52%),
+    radial-gradient(circle at 62% 58%, rgba(34, 197, 94, 0.14), transparent 36%),
+    linear-gradient(170deg, #272B31 0%, #15171B 52%, #090A0D 100%);
+}
+
+.reality-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: brightness(0.78) contrast(1.08);
+}
+
+.reality-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(180deg, rgba(11, 12, 14, 0.42) 0%, rgba(11, 12, 14, 0.12) 48%, rgba(11, 12, 14, 0.56) 100%);
+}
+
+.arena-top,
+.arena-bot {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.arena-big-title {
+  position: relative;
+  z-index: 3;
+  font-family: var(--font-display);
+  font-size: clamp(44px, 6.2vw, 90px);
+  font-weight: 700;
+  line-height: 0.92;
+  letter-spacing: -0.045em;
+  pointer-events: none;
+}
+
+.arena-blueprint .arena-big-title {
+  color: transparent;
+  -webkit-text-stroke: 1.5px var(--ink);
+}
+
+.arena-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 4px;
+  background: rgba(11, 12, 14, 0.72);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: var(--green);
+  backdrop-filter: blur(6px);
+}
+
+.arena-laser {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
+  pointer-events: none;
+}
+.slicer-arena { display: block; width: 100%; height: clamp(240px, 34vw, 430px); padding: 0; text-align: left; background: var(--paper); font: inherit; touch-action: pan-y; }
+.arena-big-title { display: block; max-width: 90%; overflow-wrap: anywhere; }
+.arena-top, .arena-bot { line-height: 1.4; }
+.arena-blueprint .arena-top, .arena-blueprint .arena-bot { color: var(--muted); }
+.arena-reality { clip-path: polygon(47% 0%, 79% 0%, 61% 100%, 29% 100%); }
+.slicer-arena:focus-visible { outline: 2px solid var(--green); outline-offset: 4px; }
+@media(max-width:640px){ .arena-layer{ padding:15px; } .arena-big-title{ font-size:clamp(29px,8vw,46px); } .arena-top,.arena-bot{ font-size:9px; } .bp-crosshair-br,.bp-crosshair-tl{ display:none; } }

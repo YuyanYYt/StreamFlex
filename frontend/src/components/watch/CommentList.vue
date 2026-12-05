@@ -114,7 +114,7 @@
     </article>
     <div v-if="!threads.length" class="empty-state empty-state--compact">
       <h3>还没有评论</h3>
-      <p>第一条留言往往会开启一场有意思的讨论。</p>
+
     </div>
   </div>
 </template>

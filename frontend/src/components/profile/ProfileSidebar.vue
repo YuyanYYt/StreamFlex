@@ -17,12 +17,13 @@
       </span>
     </div>
 
-    <nav class="profile-sidebar__nav">
+    <nav class="profile-sidebar__nav" aria-label="个人档案">
       <button
         v-for="item in items"
         :key="item.value"
         type="button"
         class="profile-sidebar__link"
+        :aria-current="activeTab === item.value ? 'page' : undefined"
         :class="{ 'profile-sidebar__link--active': activeTab === item.value }"
         @click="$emit('select', item.value)"
       >
@@ -77,3 +78,25 @@ const vipStatusLabel = computed(() => {
     : 'Pro 生效中'
 })
 </script>
+
+<style scoped>
+.profile-sidebar { min-height: auto; position: static; padding: clamp(20px,2.5vw,34px); gap: 20px; background: #191a1d; color: #f3f1ec; border-radius: 2px; box-shadow: none; }
+.profile-sidebar__identity { border-color: #444548; }
+.profile-sidebar__identity p { font: 12px/1.6 var(--font-mono,ui-monospace,monospace); color: #b8b8b1; overflow-wrap: anywhere; }
+.profile-sidebar__avatar { background: #37393a; border: 1px solid #5a5c58; border-radius: 50%; }
+.profile-sidebar__identity .status-pill { align-self: flex-start; justify-self: start; color: #e1e3d9; border-color: #53564e; background: transparent; font-size: 11px; }
+.profile-sidebar__nav { gap: 3px; }
+.profile-sidebar__link { background: transparent; color: #c1c1b9; border: 1px solid transparent; border-radius: 2px; font-size: 14px; box-shadow: none; }
+.profile-sidebar__link:is(:hover,:focus-visible) { color: #fff; border-color: #50514d; transform: none; }
+.profile-sidebar__link--active { background: #eeede6; color: #16171a; }
+.profile-sidebar__link--active:is(:hover,:focus-visible) { color: #16171a; }
+.profile-sidebar__footer { padding-top: 12px; border-color: #424346; }
+.profile-sidebar__logout { background: none; color: #f3f1ec; border: 0; border-radius: 0; padding: 0; min-height: 32px; font-size: 13px; }
+.profile-sidebar__logout:hover { background: none; box-shadow: none; text-decoration: underline; transform: none; }
+.profile-sidebar__footer-note { color: #b8b8b1; font-size: 11px; }
+@media (min-width: 500px) and (max-width: 800px) {
+  .profile-sidebar { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 25px; }
+  .profile-sidebar__identity { border-bottom: 0; }
+  .profile-sidebar__footer { grid-column: 1/-1; }
+}
+</style>

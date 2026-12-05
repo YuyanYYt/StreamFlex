@@ -103,7 +103,7 @@ function routeKey(route) {
     return route.matched.find((record) => record.name === 'admin')?.path || route.path
   }
 
-  return route.fullPath
+  return route.meta.inPlaceQuery ? route.path : route.fullPath
 }
 
 function beforeEnter(element) {

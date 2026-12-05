@@ -1,3 +1,5 @@
+import hashlib
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -6,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app import dialogue
+from app.causal import cloud
 from app.dialogue import fast, route
 from app.dialogue.intent import QuestionIntent
 
@@ -31,7 +34,7 @@ class ParallelRetrievalTests(unittest.TestCase):
             root = Path(tmp)
             video = root / "original.mp4"
             video.write_bytes(b"story")
-            sha = route.file_sha(video, video.stat().st_size, video.stat().st_mtime_ns, video.stat().st_ctime_ns)
+            sha = hashlib.sha256(b"story").hexdigest()
             loading = Barrier(2)
             scores = {"a": 0.7555555, "b": 0.68, "c": 0.8}
 
@@ -56,7 +59,7 @@ class ParallelRetrievalTests(unittest.TestCase):
                 return sha
 
             store = Store()
-            with patch.object(route, "file_sha", side_effect=checksum):
+            with patch.object(route, "file_digest", side_effect=checksum):
                 index = route.Index(root / "unused.sqlite", video, pg_store=store)
             vector = [1.0] + [0.0] * 2047
             serial = index.search("孩子上学", vector)
@@ -75,6 +78,32 @@ class ParallelRetrievalTests(unittest.TestCase):
                 concurrent, _, _ = route.retrieve(index, "孩子上学", embed)
             self.assertEqual(concurrent, serial)
             self.assertEqual([row.id for row, _ in concurrent], ["c", "a", "b"])
+
+    def test_index_shares_source_digest_and_rechecks_a_same_size_replacement(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            video = root / "original.mp4"
+            video.write_bytes(b"story")
+            original_stamp = video.stat()
+            store = Mock()
+            sha = hashlib.sha256(b"story").hexdigest()
+            store.load.return_value = (
+                {"ready": "1", "embedding_model": "doubao-embedding-vision-251215",
+                 "duration_ms": "1000", "source_sha256": sha},
+                [dict(id="caption", kind="subtitle", start_ms=0, end_ms=100, body="字幕",
+                      asset_path="", source="字幕")])
+
+            with patch.object(cloud.hashlib, "file_digest", wraps=cloud.hashlib.file_digest) as file_reads:
+                self.assertEqual(cloud.file_digest(video), sha)
+                self.assertEqual(route.Index(root / "unused.sqlite", video, pg_store=store).sha, sha)
+                self.assertEqual(file_reads.call_count, 1)
+                replacement = root / "replacement.mp4"
+                replacement.write_bytes(b"wrong")
+                os.utime(replacement, ns=(original_stamp.st_atime_ns, original_stamp.st_mtime_ns))
+                replacement.replace(video)
+                with self.assertRaisesRegex(ValueError, "Source video checksum differs"):
+                    route.Index(root / "unused.sqlite", video, pg_store=store)
+                self.assertEqual(file_reads.call_count, 2)
 
     def test_missing_frame_exports_remain_in_planned_time_order(self):
         with TemporaryDirectory() as tmp:

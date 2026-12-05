@@ -1,34 +1,25 @@
 <template>
-  <div class="page-stack">
-    <PageHero
-      title="观看记录"
-      description="这里会保存你的继续观看进度，也可以手动管理和清理历史记录。"
-    />
-
-    <section class="content-card">
-      <SectionHeader
-        title="最近观看"
-        :description="`共 ${profileStore.history.length} 条记录`"
-      >
-        <template #action>
-          <button
-            v-if="profileStore.history.length"
-            class="ghost-button"
-            type="button"
-            :disabled="profileStore.clearingHistory"
-            @click="clearAllHistory"
-          >
-            {{ profileStore.clearingHistory ? '清空中...' : '清空全部' }}
-          </button>
-        </template>
-      </SectionHeader>
-
+  <NotesDirectory label="观看记录 / History" title="Viewing Journal.">
+    <template #sidebar>
+      <nav aria-label="个人观影空间">
+        <div class="sidebar-block-label">我的片库</div>
+        <div class="filter-list">
+          <RouterLink to="/Flex/history" class="filter-btn is-active" aria-current="page">最近观看 <span class="f-count">[{{ profileStore.history.length }}]</span></RouterLink>
+          <RouterLink to="/Flex/profile?tab=favorites" class="filter-btn">我的收藏 <span aria-hidden="true">↗</span></RouterLink>
+        </div>
+      </nav>
+      <button v-if="profileStore.history.length" class="ghost-button journal-clear" type="button"
+        :disabled="profileStore.clearingHistory" @click="clearAllHistory">
+        {{ profileStore.clearingHistory ? '清空中…' : '清空观看记录' }}
+      </button>
+    </template>
+    <section class="viewing-journal" aria-label="最近观看">
       <div v-if="profileStore.historyLoading" class="page-status">正在加载观看记录...</div>
 
       <div v-else-if="profileStore.history.length" class="history-list">
         <article v-for="item in profileStore.history" :key="item.mediaId" class="history-card">
           <RouterLink :to="`/Flex/watch/${item.media.id}`" class="history-card__poster">
-            <img :src="item.media.posterUrl" :alt="item.media.title">
+            <img :src="archivePoster(item.media)" :alt="item.media.title">
             <span class="history-card__progress">
               <span :style="{ width: `${item.progressPercent}%` }"></span>
             </span>
@@ -68,14 +59,14 @@
         <p>从首页或片库开始播放内容后，这里会自动保存你的进度。</p>
       </div>
     </section>
-  </div>
+  </NotesDirectory>
 </template>
 
 <script setup>
+import { archivePoster } from '@/components/gallery/posters'
 import { onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
-import PageHero from '@/components/shared/PageHero.vue'
-import SectionHeader from '@/components/shared/SectionHeader.vue'
+import NotesDirectory from '@/components/profile/NotesDirectory.vue'
 import {
   REALTIME_EVENTS,
   debounceRefresh,
@@ -129,3 +120,23 @@ function formatDate(value) {
   })
 }
 </script>
+
+<style scoped>
+.journal-clear { justify-self: start; align-self: flex-start; font-size: 12px; }
+.history-list { gap: 0; }
+.history-card { grid-template-columns: minmax(160px,23%) minmax(0,1fr); padding: clamp(14px,2.2vw,30px) 0; border-radius: 0; border-top: 1px solid #c7c6be; gap: clamp(16px,2.8vw,40px); background: transparent; }
+.history-card__poster { border-radius: 3px; align-self: center; }
+.history-card__progress { height: 3px; }
+.history-card__progress span { background: #22c55e; }
+.history-card__body { gap: 7px; }
+.history-card__eyebrow, .history-card__meta { font: 12px/1.65 var(--font-mono,ui-monospace,monospace); color: #62605a; }
+.history-card__description { font-size: 14px; }
+.history-card__topline h2 { font-size: clamp(18px,2.1vw,28px); }
+.history-card__topline .status-pill { padding: 4px 9px; border: 1px solid #bdbdb0; color: #314338; background: transparent; font-size: 11px; white-space: nowrap; }
+.history-card__actions { margin-top: 3px; gap: 8px; }
+.history-card__actions > * { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+@media (max-width: 640px) {
+  .history-card { grid-template-columns: minmax(0,1fr); }
+  .history-card__topline { flex-flow: row wrap; }
+}
+</style>

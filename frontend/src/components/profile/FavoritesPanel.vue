@@ -1,7 +1,7 @@
 <template>
   <section class="content-card">
-    <SectionHeader title="我的收藏" description="把想看的内容留在这里，随时继续播放。" />
-    <MediaGrid :items="favorites" />
+    <SectionHeader title="我的收藏" />
+    <MediaGrid :items="favorites" empty-title="还没有收藏影片" empty-description="在播放页收藏影片后，可以在这里找到它。" />
   </section>
 </template>
 

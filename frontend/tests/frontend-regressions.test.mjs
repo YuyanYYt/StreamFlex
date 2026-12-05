@@ -23,6 +23,30 @@ function functionSource(path, name) {
   assert.ok(match, `Function ${name} exists`)
   return match[0]
 }
+
+test('a failed comment retains its draft and sending an earlier draft preserves newer edits', async () => {
+  const source = functionSource('views/WatchView.vue', 'submitComment')
+  const errors = []
+  let redirects = 0
+  const store = { commentDrafts: { key: 'first' }, submitComment: async () => { throw new Error('offline') } }
+  const submit = vm.runInNewContext(`(${source})`, {
+    watchStore: store, route: { params: { id: 'movie' } }, commentDraftKey: { value: 'key' }, mounted: true,
+    toastStore: { error: message => errors.push(message) }, goLogin: () => redirects++
+  })
+  await submit('first')
+  assert.equal(redirects, 0)
+  assert.equal(store.commentDrafts.key, 'first')
+  assert.equal(errors.length, 1)
+  const pending = deferred()
+  store.submitComment = () => pending.promise
+  const sending = submit('first')
+  store.commentDrafts.key = 'second'
+  pending.resolve()
+  await sending
+  assert.equal(store.commentDrafts.key, 'second')
+  await submit('second')
+  assert.equal(store.commentDrafts.key, undefined)
+})
 const catalogResponse = (id) => ({ data: {
   items: [{ id }], total: 1, page: 1, pageSize: 24, hasMore: false,
   availableGenres: [], availableYears: [], availableRegions: []

@@ -1,0 +1,451 @@
+<section class="lab-terminal-hero" id="lab-terminal-hero" aria-label="Interactive Photorealistic 3D CRT Lab Terminal">
+      <div class="lab-3d-host" id="lab-3d-canvas-host"></div>
+      <div class="lab-hero-vignette" aria-hidden="true"></div>
+      <div class="crt-key-tip" id="js-crt-key-tip" aria-hidden="true"></div>
+
+      <div class="lab-hero-title">
+        <div class="lab-hero-kicker" id="js-hw-kicker">02 · 8MM 鱼眼光学终端 · SYS-001</div>
+        <h1 id="js-hw-title">工业终端主机 SYS-001</h1>
+        <p class="lab-hero-hint" id="js-hw-hint">移动光标感受 3D 曲面玻璃折射 · 拖拽透视检视 · 点击机身实体键 [01–06 / PWR / EXE]</p>
+      </div>
+
+      <div class="crt-dock" id="js-crt-dock">
+        <div class="crt-tuner-drawer" id="js-crt-tuner" aria-label="Real-time 3D & Optical Parameters">
+          <div class="crt-tuner-head">
+            <span class="crt-tuner-title" data-i18n-en="REAL-TIME 3D RELIEF &amp; OPTICAL SHADER TUNER" data-i18n-zh="实时 3D 浮雕与光学着色器调参">实时 3D 浮雕与光学着色器调参</span>
+            <button type="button" class="crt-tuner-reset" id="js-crt-tuner-reset" data-i18n-en="Reset" data-i18n-zh="重置默认">重置默认</button>
+          </div>
+          <div class="crt-tuner-grid">
+            <label class="crt-tuner-item">
+              <span class="crt-tuner-row">
+                <span data-i18n-en="3D Relief Depth" data-i18n-zh="3D 立体深度">3D 立体深度</span>
+                <span class="crt-tuner-val" data-tuner-val="depth">1.00</span>
+              </span>
+              <input type="range" data-tuner-param="depth" min="0" max="2.2" step="0.02" value="1.00" />
+            </label>
+            <label class="crt-tuner-item">
+              <span class="crt-tuner-row">
+                <span data-i18n-en="Fisheye Curvature" data-i18n-zh="鱼眼屏幕曲率">鱼眼屏幕曲率</span>
+                <span class="crt-tuner-val" data-tuner-val="barrel">0.09</span>
+              </span>
+              <input type="range" data-tuner-param="barrel" min="0" max="0.24" step="0.01" value="0.09" />
+            </label>
+            <label class="crt-tuner-item">
+              <span class="crt-tuner-row">
+                <span data-i18n-en="Glass Parallax" data-i18n-zh="厚玻璃视差">厚玻璃视差</span>
+                <span class="crt-tuner-val" data-tuner-val="parallax">0.07</span>
+              </span>
+              <input type="range" data-tuner-param="parallax" min="0" max="0.18" step="0.01" value="0.07" />
+            </label>
+            <label class="crt-tuner-item">
+              <span class="crt-tuner-row">
+                <span data-i18n-en="Phosphor Bloom" data-i18n-zh="荧光辉光">荧光辉光</span>
+                <span class="crt-tuner-val" data-tuner-val="bloom">0.55</span>
+              </span>
+              <input type="range" data-tuner-param="bloom" min="0" max="1.4" step="0.02" value="0.55" />
+            </label>
+            <label class="crt-tuner-item">
+              <span class="crt-tuner-row">
+                <span data-i18n-en="RGB / Scanlines" data-i18n-zh="色散 / 扫描线">色散 / 扫描线</span>
+                <span class="crt-tuner-val" data-tuner-val="grain">1.00</span>
+              </span>
+              <input type="range" data-tuner-param="grain" min="0" max="2.0" step="0.05" value="1.00" />
+            </label>
+            <label class="crt-tuner-item">
+              <span class="crt-tuner-row">
+                <span data-i18n-en="Metal Specular" data-i18n-zh="金属实时反光">金属实时反光</span>
+                <span class="crt-tuner-val" data-tuner-val="spec">0.26</span>
+              </span>
+              <input type="range" data-tuner-param="spec" min="0" max="0.9" step="0.02" value="0.26" />
+            </label>
+          </div>
+        </div>
+
+        <button type="button" class="crt-dock-toggle" id="js-crt-hud-toggle" aria-expanded="true">▾ 隐藏控制台</button>
+        <div class="crt-dock-panel">
+          <div class="crt-dock-row crt-dock-row--variants" role="tablist" aria-label="Optical Display Modes">
+            <button type="button" class="crt-dock-btn crt-dock-btn--variant is-active" data-hw-grade="original" aria-pressed="true" data-i18n-en="01 Original CRT" data-i18n-zh="01 工业原片">01 工业原片</button>
+            <button type="button" class="crt-dock-btn crt-dock-btn--variant" data-hw-grade="modern" aria-pressed="false" data-i18n-en="02 Modern Titanium" data-i18n-zh="02 现代冷钛">02 现代冷钛</button>
+            <button type="button" class="crt-dock-btn crt-dock-btn--variant" data-hw-grade="amber" aria-pressed="false" data-i18n-en="03 Amber Darkroom" data-i18n-zh="03 琥珀暗房">03 琥珀暗房</button>
+            <span class="crt-dock-sep" aria-hidden="true"></span>
+            <button type="button" class="crt-dock-btn" id="js-crt-tuner-btn" aria-pressed="false" data-i18n-en="Tune Optics" data-i18n-zh="参数调校">参数调校</button>
+          </div>
+          <div class="crt-dock-row" role="toolbar" aria-label="Camera & CRT Controls">
+            <button type="button" class="crt-dock-btn is-active" data-cam-preset="macro" aria-pressed="true" data-i18n-en="8mm Macro" data-i18n-zh="8mm 微距">8mm 微距</button>
+            <button type="button" class="crt-dock-btn" data-cam-preset="studio" aria-pressed="false" data-i18n-en="3D Perspective" data-i18n-zh="3D 透视">3D 透视</button>
+            <button type="button" class="crt-dock-btn" data-cam-preset="keys" aria-pressed="false" data-i18n-en="Keypad Zoom" data-i18n-zh="按键特写">按键特写</button>
+            <span class="crt-dock-sep" aria-hidden="true"></span>
+            <button type="button" class="crt-dock-btn" id="js-crt-degauss" data-i18n-en="Degauss" data-i18n-zh="消磁波纹">消磁波纹</button>
+            <button type="button" class="crt-dock-btn" id="js-crt-power" data-i18n-en="Power" data-i18n-zh="开关电源">开关电源</button>
+            <button type="button" class="crt-dock-btn" id="js-crt-reboot" data-i18n-en="Reboot" data-i18n-zh="重启自检">重启自检</button>
+            <button type="button" class="crt-dock-btn crt-dock-btn--accent" id="js-jump-pixel-wave" data-i18n-en="Pixel Wave ↓" data-i18n-zh="像素波浪实验室 ↓">像素波浪实验室 ↓</button>
+            <button type="button" class="crt-dock-btn" id="js-crt-scroll-down" data-i18n-en="More Labs ↓" data-i18n-zh="更多沙盒 ↓">更多沙盒 ↓</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PIXEL ART UI · ELECTRONIC PIXEL-WAVE BORDER CRASH STUDIO (5 DISTINCT ARCHETYPES) -->
+    <section class="pw-section" id="pixel-wave-lab" aria-label="Electronic Pixel Wave Border Crash Studio">
+      <div class="sec-wrap">
+        <div class="pw-header">
+          <div>
+            <div class="pw-kicker" data-i18n-en="01 · ELECTRONIC PIXEL WAVE · 5 ARCHETYPES" data-i18n-zh="01 · 电子像素浪涌实验 · 5 套独立形态">01 · 电子像素浪涌实验 · 5 套独立形态</div>
+            <h2 data-i18n-en="Pixel Wave — Border Crash &amp; Chromatic Mosaic" data-i18n-zh="Pixel Wave · 海浪拍岸像素波（5 种交互形态）">Pixel Wave · 海浪拍岸像素波（5 种交互形态）</h2>
+            <p class="pw-lead" data-i18n-en="Built directly from the crisp ~4.6px square micro-LED mosaic aesthetic: waves surge cleanly out of controls with no fake particle gathering, crash and splash into Bayer-dithered pixel spray along rounded bezels, and tear underlying UI typography into vivid RGB prism refraction across 5 distinct hardware/UI forms." data-i18n-zh="完整对齐真实像素浪涌质感：去掉多余粒子汇聚，采用约 4.6px 清晰方格像素网格、4×4 Bayer 棋盘格飞溅与强 RGB 文字色散折射；波浪直接从控件背后涌出并像海浪一样拍打扩散到圆角边框上。以下提供 5 种结构与波浪形态完全不同的电子组件供对比。">
+              完整对齐真实像素浪涌质感：去掉多余粒子汇聚，采用约 4.6px 清晰方格像素网格、4×4 Bayer 棋盘格飞溅与强 RGB 文字色散折射；波浪直接从控件背后涌出并像海浪一样拍打扩散到圆角边框上。以下提供 5 种结构与波浪形态完全不同的电子组件供对比。
+            </p>
+          </div>
+          <div class="pw-header-actions">
+            <button type="button" class="pw-primary-btn" id="pw-trigger-all" data-i18n-en="Cascade All 5" data-i18n-zh="连环触发全部 5 款">连环触发全部 5 款</button>
+            <button type="button" class="pw-ghost-btn" id="pw-loop-toggle" aria-pressed="false">Loop: OFF</button>
+            <button type="button" class="pw-ghost-btn is-active" id="pw-sound-toggle" aria-pressed="true">SFX: ON</button>
+          </div>
+        </div>
+
+        <div class="pw-toolbar" role="region" aria-label="Pixel Wave Parameters">
+          <div class="pw-control-group">
+            <span class="pw-control-label" data-i18n-en="Spectrum" data-i18n-zh="浪涌光谱">浪涌光谱</span>
+            <div class="pw-seg" role="tablist" aria-label="Wave Spectrum">
+              <button type="button" class="pw-seg-btn is-active" data-pw-spectrum="sunset" aria-pressed="true">Sunset Fire</button>
+              <button type="button" class="pw-seg-btn" data-pw-spectrum="classic" aria-pressed="false">Prism Amber</button>
+              <button type="button" class="pw-seg-btn" data-pw-spectrum="cyan" aria-pressed="false">Electric Cyan</button>
+              <button type="button" class="pw-seg-btn" data-pw-spectrum="orchid" aria-pressed="false">Ultraviolet</button>
+              <button type="button" class="pw-seg-btn" data-pw-spectrum="acid" aria-pressed="false">Phosphor Lime</button>
+            </div>
+          </div>
+
+          <div class="pw-control-group">
+            <label class="pw-slider-inline">
+              <span data-i18n-en="Pixel" data-i18n-zh="像素格">像素格</span>
+              <input type="range" id="pw-px-input" min="3.0" max="7.0" step="0.2" value="4.6" />
+              <span class="pw-slider-val" id="pw-px-val">4.6px</span>
+            </label>
+
+            <label class="pw-slider-inline">
+              <span data-i18n-en="Speed" data-i18n-zh="波速">波速</span>
+              <input type="range" id="pw-speed-input" min="0.5" max="1.8" step="0.1" value="1.0" />
+              <span class="pw-slider-val" id="pw-speed-val">1.0×</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="pw-grid">
+          <!-- STYLE 01: EXACT BORDER-CRASH CHECK-IN CARD (Matches Reference Screenshot 1:1) -->
+          <article class="pw-card pw-span-6" id="pw-v1">
+            <div class="pw-card-head">
+              <span class="pw-card-meta">01 · Crashing Border Card · Pill Surge &amp; RGB Tear</span>
+              <div class="pw-card-tools">
+                <button type="button" class="pw-mini-btn" data-pw-action="trigger" data-pw-target="card" data-i18n-en="Crash Wave" data-i18n-zh="触发拍岸波">触发拍岸波</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="png" data-pw-target="card">PNG</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="json" data-pw-target="card">JSON</button>
+              </div>
+            </div>
+            <div class="pw-stage">
+              <div class="pw-card-tray">
+                <div class="pw-shell pw-shell--card" id="pw-shell-card" data-state="0">
+                  <canvas id="pw-canvas-card"></canvas>
+                  <button type="button" class="pw-pill-btn pw-pill-btn--card" id="pw-btn-card">Confirm check-in</button>
+                </div>
+              </div>
+            </div>
+            <div class="pw-card-foot">
+              <div>
+                <h3 data-i18n-en="01. Border-Crash Check-In Card" data-i18n-zh="01. 经典拍岸浪涌卡（对齐原图）">01. 经典拍岸浪涌卡（对齐原图）</h3>
+                <p data-i18n-en="Pure white pill button floats crisply on top while a fiery pixel wave surges upward from behind it, slamming into the rounded corners with Bayer checkerboard spray and tearing the flight rows into vivid R/G/B mosaic dispersion." data-i18n-zh="纯白胶囊按钮悬浮在顶层，点击后像素波直接从按钮周围涌出，向上猛拍圆角边框并炸开炽热棋盘格水花，同时将中部信息行扭曲为清晰方格马赛克与红绿蓝三色色散。">
+                  纯白胶囊按钮悬浮在顶层，点击后像素波直接从按钮周围涌出，向上猛拍圆角边框并炸开炽热棋盘格水花，同时将中部信息行扭曲为清晰方格马赛克与红绿蓝三色色散。
+                </p>
+              </div>
+            </div>
+          </article>
+
+          <!-- STYLE 04: CONTINUOUS AI THINKING OCEAN CONSOLE -->
+          <article class="pw-card pw-span-6" id="pw-v4">
+            <div class="pw-card-head">
+              <span class="pw-card-meta">02 · Live Ocean Console · Continuous Surf &amp; Cursor Reef</span>
+              <div class="pw-card-tools">
+                <button type="button" class="pw-mini-btn" data-pw-action="trigger" data-pw-target="console" data-i18n-en="Shockwave" data-i18n-zh="释放冲击">释放冲击</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="png" data-pw-target="console">PNG</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="json" data-pw-target="console">JSON</button>
+              </div>
+            </div>
+            <div class="pw-stage">
+              <div class="pw-shell pw-shell--console" id="pw-shell-console" data-state="0">
+                <canvas id="pw-canvas-console"></canvas>
+                <button type="button" class="pw-pill-btn pw-pill-btn--console" id="pw-btn-console">Run Synthesis Wave</button>
+              </div>
+            </div>
+            <div class="pw-card-foot">
+              <div>
+                <h3 data-i18n-en="02. Living AI Thinking Ocean Console" data-i18n-zh="02. 永动海浪思考终端（光标干涉）">02. 永动海浪思考终端（光标干涉）</h3>
+                <p data-i18n-en="Always-alive border surf breathing continuously along all four walls. Move your cursor across the glass to create a magnetic reef ring, or click anywhere to detonate a full-frame pixel shockwave." data-i18n-zh="四周边框始终有呼吸起伏的动态像素海浪在持续拍岸。光标划过玻璃面时会形成环形波纹礁石实时折射文字，点击画面任意位置或按钮均可释放全屏状态切换冲击波。">
+                  四周边框始终有呼吸起伏的动态像素海浪在持续拍岸。光标划过玻璃面时会形成环形波纹礁石实时折射文字，点击画面任意位置或按钮均可释放全屏状态切换冲击波。
+                </p>
+              </div>
+            </div>
+          </article>
+
+          <!-- STYLE 02: WIDE HORIZONTAL HARDWARE ACTION BAR -->
+          <article class="pw-card pw-span-4" id="pw-v2">
+            <div class="pw-card-head">
+              <span class="pw-card-meta">03 · Horizontal Bar · Hover Crest &amp; Dual Collision</span>
+              <div class="pw-card-tools">
+                <button type="button" class="pw-mini-btn" data-pw-action="trigger" data-pw-target="bar" data-i18n-en="Trigger" data-i18n-zh="触发">触发</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="png" data-pw-target="bar">PNG</button>
+              </div>
+            </div>
+            <div class="pw-stage pw-stage--compact">
+              <div class="pw-shell pw-shell--bar" id="pw-shell-bar" data-state="0">
+                <canvas id="pw-canvas-bar"></canvas>
+                <button type="button" class="pw-pill-btn pw-pill-btn--bar" id="pw-btn-bar">Ship Now</button>
+              </div>
+            </div>
+            <div class="pw-card-foot">
+              <div>
+                <h3 data-i18n-en="03. Horizontal Action Bar" data-i18n-zh="03. 横向硬件指令条">03. 横向硬件指令条</h3>
+                <p data-i18n-en="Wide low-profile hardware strip: hovering sends a luminous pixel surf tracking your cursor along the edge; clicking sweeps a horizontal wave outward to both endcaps." data-i18n-zh="扁平横向指令栏形态：悬停时边缘像素波会跟随光标横向游走，点击后像素浪花从中心向左右两端高速平推并翻转发布状态。">
+                  扁平横向指令栏形态：悬停时边缘像素波会跟随光标横向游走，点击后像素浪花从中心向左右两端高速平推并翻转发布状态。
+                </p>
+              </div>
+            </div>
+          </article>
+
+          <!-- STYLE 03: DAY & NIGHT HARDWARE ROCKER SWITCH -->
+          <article class="pw-card pw-span-4" id="pw-v3">
+            <div class="pw-card-head">
+              <span class="pw-card-meta">04 · Rocker Switch · Polarity-Flip Tsunami</span>
+              <div class="pw-card-tools">
+                <button type="button" class="pw-mini-btn" data-pw-action="trigger" data-pw-target="switch" data-i18n-en="Flip" data-i18n-zh="切换">切换</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="png" data-pw-target="switch">PNG</button>
+              </div>
+            </div>
+            <div class="pw-stage pw-stage--compact" data-polarity="dark">
+              <div class="pw-shell pw-shell--switch" id="pw-shell-switch" data-state="0">
+                <canvas id="pw-canvas-switch"></canvas>
+                <button type="button" class="pw-rocker-btn" id="pw-btn-switch" aria-label="Toggle Dark and Light polarity" aria-pressed="false">
+                  <span class="pw-rocker-knob" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+            <div class="pw-card-foot">
+              <div>
+                <h3 data-i18n-en="04. Day &amp; Night Rocker Switch" data-i18n-zh="04. 昼夜极性翻转开关">04. 昼夜极性翻转开关</h3>
+                <p data-i18n-en="Industrial sliding toggle knob: flipping launches a circular pixel tsunami directly from the knob position, inverting both the panel and its stage between Obsidian Dark and Daylight Paper." data-i18n-zh="实体拨动开关形态：拨动滑块后像素波以旋钮为圆心炸开，一边拍击四周边框一边把整块面板与外部舞台在暗夜/日光之间彻底反转。">
+                  实体拨动开关形态：拨动滑块后像素波以旋钮为圆心炸开，一边拍击四周边框一边把整块面板与外部舞台在暗夜/日光之间彻底反转。
+                </p>
+              </div>
+            </div>
+          </article>
+
+          <!-- STYLE 05: CIRCULAR POLAR AUDIO DECK -->
+          <article class="pw-card pw-span-4" id="pw-v5">
+            <div class="pw-card-head">
+              <span class="pw-card-meta">05 · Circular Audio Deck · Polar Rim Splash</span>
+              <div class="pw-card-tools">
+                <button type="button" class="pw-mini-btn" data-pw-action="trigger" data-pw-target="disc" data-i18n-en="Pulse" data-i18n-zh="脉冲">脉冲</button>
+                <button type="button" class="pw-mini-btn" data-pw-action="png" data-pw-target="disc">PNG</button>
+              </div>
+            </div>
+            <div class="pw-stage pw-stage--compact">
+              <div class="pw-shell pw-shell--disc" id="pw-shell-disc" data-state="0">
+                <canvas id="pw-canvas-disc"></canvas>
+                <button type="button" class="pw-disc-btn" id="pw-btn-disc" aria-label="Play rhythmic polar wave">▶</button>
+              </div>
+            </div>
+            <div class="pw-card-foot">
+              <div>
+                <h3 data-i18n-en="05. Circular Polar Audio Disc" data-i18n-zh="05. 圆形声波唱盘（任意点溅射）">05. 圆形声波唱盘（任意点溅射）</h3>
+                <p data-i18n-en="Pure circular glass hardware deck: press Play for rhythmic beats crashing symmetrically around the 360° rim, or click anywhere on the disc to trigger off-center splashes." data-i18n-zh="纯圆形电子硬件唱盘：按下中央播放键后按节拍向外循环发射极坐标像素波并拍击 360° 圆形玻璃边沿，也支持点击盘面任意位置触发偏心浪花。">
+                  纯圆形电子硬件唱盘：按下中央播放键后按节拍向外循环发射极坐标像素波并拍击 360° 圆形玻璃边沿，也支持点击盘面任意位置触发偏心浪花。
+                </p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="lab-room" id="lab-sandbox">
+      <div class="ambient-type-wall"></div>
+      <div class="sec-wrap">
+        <div class="eyebrow-mono">02 · EXPERIMENTAL SANDBOX</div>
+        <h2>Fragments, Shaders &amp; Toys.</h2>
+        <p class="lab-subtitle">
+          不求成为完整商业产品的试验田——用来验证物理阻尼手感、流体着色器、3D 线框结构与突发奇想的微交互。
+        </p>
+
+        <div class="lab-filter-bar">
+          <div class="tag-pills" role="tablist" aria-label="Filter experiments by discipline">
+            <button type="button" class="tag-pill is-active" data-tag="all">All <span class="count">[06]</span></button>
+            <button type="button" class="tag-pill" data-tag="Shaders">Shaders</button>
+            <button type="button" class="tag-pill" data-tag="Physics">Physics</button>
+            <button type="button" class="tag-pill" data-tag="3D Space">3D Space</button>
+            <button type="button" class="tag-pill" data-tag="Typography">Typography</button>
+          </div>
+          <div class="lab-status" id="lab-filter-status">06 ACTIVE EXPERIMENTS // REAL-TIME CANVAS2D</div>
+        </div>
+
+        <div class="bento-grid" id="bento-grid">
+          <!-- #exp-01: Karman Vortex Glyph Field (7 cols) -->
+          <article class="exp-card exp-span-7" id="exp-01" data-tag="Shaders">
+            <div class="exp-hud-top">
+              <span class="exp-tag">EXP-01 // SHADERS</span>
+              <span class="exp-live-badge" data-fps-for="exp-01">60 FPS · INTERACTIVE</span>
+            </div>
+            <div class="exp-stage">
+              <canvas id="canvas-exp-01"></canvas>
+              <div class="exp-stage-hint">MOVE CURSOR TO SHED KARMAN VORTICES</div>
+            </div>
+            <div class="exp-bottom">
+              <div class="exp-meta">
+                <h3>Karman Vortex Glyph Field</h3>
+                <p>光标扫过字符矩阵时产生交错卡门涡街旋度，高剪切边缘以终端翠绿点亮。</p>
+              </div>
+              <button type="button" class="tune-btn" data-tune="exp-01">TUNE PARAMETERS ↗</button>
+            </div>
+          </article>
+
+          <!-- #exp-02: Ferrofluid Magnetic Peaks (5 cols) -->
+          <article class="exp-card exp-span-5" id="exp-02" data-tag="Shaders">
+            <div class="exp-hud-top">
+              <span class="exp-tag">EXP-02 // SHADERS</span>
+              <span class="exp-live-badge" data-fps-for="exp-02">60 FPS · INTERACTIVE</span>
+            </div>
+            <div class="exp-stage">
+              <canvas id="canvas-exp-02"></canvas>
+              <div class="exp-stage-hint">CURSOR = MAGNETIC POLE</div>
+            </div>
+            <div class="exp-bottom">
+              <div class="exp-meta">
+                <h3>Ferrofluid Magnetic Peaks</h3>
+                <p>模拟磁流体在磁极牵引下的同心波峰与锐利高光镜面反射。</p>
+              </div>
+              <button type="button" class="tune-btn" data-tune="exp-02">TUNE PARAMETERS ↗</button>
+            </div>
+          </article>
+
+          <!-- #exp-03: Brutalist Megascaffold 3D (4 cols) -->
+          <article class="exp-card exp-span-4" id="exp-03" data-tag="3D Space">
+            <div class="exp-hud-top">
+              <span class="exp-tag">EXP-03 // 3D SPACE</span>
+              <span class="exp-live-badge" data-fps-for="exp-03">60 FPS · INTERACTIVE</span>
+            </div>
+            <div class="exp-stage">
+              <canvas id="canvas-exp-03"></canvas>
+              <div class="exp-stage-hint">DRAG TO ORBIT 3D WIREFRAME</div>
+            </div>
+            <div class="exp-bottom">
+              <div class="exp-meta">
+                <h3>Brutalist Megascaffold 3D</h3>
+                <p>拖拽旋转 3D 粗野主义巨构塔楼线框与实时高程标尺准星。</p>
+              </div>
+              <button type="button" class="tune-btn" data-tune="exp-03">TUNE PARAMETERS ↗</button>
+            </div>
+          </article>
+
+          <!-- #exp-04: Jerk-Limited C2 Spring Lab (4 cols) -->
+          <article class="exp-card exp-span-4" id="exp-04" data-tag="Physics">
+            <div class="exp-hud-top">
+              <span class="exp-tag">EXP-04 // PHYSICS</span>
+              <span class="exp-live-badge" data-fps-for="exp-04">60 FPS · INTERACTIVE</span>
+            </div>
+            <div class="exp-stage">
+              <canvas id="canvas-exp-04"></canvas>
+              <div class="exp-stage-hint">CLICK ANYWHERE TO MOVE TARGET</div>
+            </div>
+            <div class="exp-bottom">
+              <div class="exp-meta">
+                <h3>Jerk-Limited C2 Spring Lab</h3>
+                <p>点击设定目标锚点，实时对比线性、标准弹簧与 C2 加加速度限制曲线。</p>
+              </div>
+              <button type="button" class="tune-btn" data-tune="exp-04">TUNE PARAMETERS ↗</button>
+            </div>
+          </article>
+
+          <!-- #exp-05: Optical Halftone Dispersion (4 cols) -->
+          <article class="exp-card exp-span-4" id="exp-05" data-tag="Typography">
+            <div class="exp-hud-top">
+              <span class="exp-tag">EXP-05 // TYPOGRAPHY</span>
+              <span class="exp-live-badge" data-fps-for="exp-05">60 FPS · INTERACTIVE</span>
+            </div>
+            <div class="exp-stage">
+              <canvas id="canvas-exp-05"></canvas>
+              <div class="exp-stage-hint">MOVE REFRACTIVE LENS OVER FLEX</div>
+            </div>
+            <div class="exp-bottom">
+              <div class="exp-meta">
+                <h3>Optical Halftone Dispersion</h3>
+                <p>折射透镜扫过 FLEX 粗体字形，解构为高反差半调微点与翠绿衍射边。</p>
+              </div>
+              <button type="button" class="tune-btn" data-tune="exp-05">TUNE PARAMETERS ↗</button>
+            </div>
+          </article>
+
+          <!-- #exp-06: OASIS Topographic Isolines (12 cols) -->
+          <article class="exp-card exp-span-12" id="exp-06" data-tag="3D Space">
+            <div class="exp-hud-top">
+              <span class="exp-tag">EXP-06 // 3D SPACE</span>
+              <span class="exp-live-badge" data-fps-for="exp-06">60 FPS · INTERACTIVE</span>
+            </div>
+            <div class="exp-stage">
+              <canvas id="canvas-exp-06"></canvas>
+              <div class="exp-stage-hint" id="exp-06-elev-hint">ELEV: 1,420M · GRADIENT: 0.00</div>
+            </div>
+            <div class="exp-bottom">
+              <div class="exp-meta">
+                <h3>OASIS Topographic Isolines</h3>
+                <p>极北冻土带 FBM 高程等高线地形场，指针悬停实时探测海拔与坡度梯度。</p>
+              </div>
+              <button type="button" class="tune-btn" data-tune="exp-06">TUNE PARAMETERS ↗</button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  
+
+  <!-- INTERACTIVE FULLSCREEN SANDBOX MODAL (#lab-modal) -->
+  <div class="lab-modal-backdrop" id="lab-modal" aria-hidden="true">
+    <div class="lab-modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-exp-title">
+      <div class="modal-top">
+        <div class="modal-title-group">
+          <small id="modal-exp-eyebrow">EXP-01 // SANDBOX TUNER</small>
+          <h2 id="modal-exp-title">Karman Vortex Glyph Field</h2>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="modal-btn" id="modal-reset-btn">RESET</button>
+          <button type="button" class="modal-btn" id="modal-close-btn">CLOSE ✕</button>
+        </div>
+      </div>
+
+      <div class="modal-stage-wrap">
+        <canvas id="modal-canvas"></canvas>
+      </div>
+
+      <div class="modal-controls">
+        <div class="slider-group">
+          <div class="slider-label-row">
+            <span id="slider-label-0">Intensity / Speed</span>
+            <span class="slider-val" id="slider-val-0">0.55</span>
+          </div>
+          <input type="range" id="slider-input-0" min="0" max="1" step="0.01" value="0.55" />
+        </div>
+        <div class="slider-group">
+          <div class="slider-label-row">
+            <span id="slider-label-1">Scale / Density</span>
+            <span class="slider-val" id="slider-val-1">0.50</span>
+          </div>
+          <input type="range" id="slider-input-1" min="0" max="1" step="0.01" value="0.50" />
+        </div>
+        <div class="slider-group">
+          <div class="slider-label-row">
+            <span id="slider-label-2">Damping / Twist</span>
+            <span class="slider-val" id="slider-val-2">0.50</span>
+          </div>
+          <input type="range" id="slider-input-2" min="0" max="1" step="0.01" value="0.50" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  

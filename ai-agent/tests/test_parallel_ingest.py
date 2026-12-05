@@ -4,15 +4,20 @@ import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import UTC, datetime
+from email.utils import format_datetime
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import httpx
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
+from websockets.http11 import Response
 
 from app.causal.media import Source
 from app.dialogue import ingest, seed_asr
@@ -23,9 +28,14 @@ class ParallelIngestTests(unittest.TestCase):
     def test_index_embedding_respects_cooldown_and_retries_the_same_request(self):
         with TemporaryDirectory() as temp:
             calls = []
+            now = 100.0
+
+            def sleep(seconds):
+                nonlocal now
+                now += seconds
 
             def respond(request):
-                calls.append(request.content)
+                calls.append((now, request.content))
                 if len(calls) == 1:
                     return httpx.Response(429, headers={"Retry-After": "8"}, json={
                         "error": {"code": "AccountRateLimitExceeded", "message": "Requests are too frequent."},
@@ -39,13 +49,87 @@ class ParallelIngestTests(unittest.TestCase):
             provider.log_path = Path(temp) / "requests.jsonl"
             provider.lock = Lock()
             with httpx.Client(transport=httpx.MockTransport(respond)) as client, \
-                    patch.object(provider_module, "_await_index_embedding_slot") as await_slot, \
-                    patch.object(provider_module, "_defer_index_embedding") as defer:
+                    patch.multiple(provider_module, _index_embedding_gap=0.4, _next_index_embedding=0.0,
+                                   _index_embedding_generation=0, _index_embedding_cooldown_until=0.0), \
+                    patch.object(provider_module.time, "monotonic", side_effect=lambda: now), \
+                    patch.object(provider_module.time, "sleep", side_effect=sleep), \
+                    patch.object(provider_module.random, "uniform", return_value=0):
                 provider.http = client
                 self.assertEqual(len(provider.embed([{"type": "text", "text": "对白"}], stage="index_embed_asr")), 2048)
-            self.assertEqual(await_slot.call_count, 2)
-            defer.assert_called_once_with(8)
-            self.assertEqual(calls[0], calls[1])
+                self.assertAlmostEqual(provider_module._index_embedding_gap, 0.6 * 0.92)
+            self.assertEqual([stamp for stamp, _ in calls], [100.0, 108.0])
+            self.assertEqual(calls[0][1], calls[1][1])
+
+    def test_embedding_429_burst_recovers_only_with_fresh_successes(self):
+        limiter = provider_module
+        with patch.multiple(limiter, _index_embedding_gap=0.4, _next_index_embedding=0.0,
+                            _index_embedding_generation=0, _index_embedding_cooldown_until=0.0), \
+                patch.object(limiter.time, "monotonic", return_value=100.0) as clock:
+            with limiter._index_embedding_slot() as first:
+                clock.return_value = 101.0
+                with limiter._index_embedding_slot() as second:
+                    self.assertEqual(first, second)
+            limiter._defer_index_embedding(6, first)
+            limiter._defer_index_embedding(8, second)
+            self.assertAlmostEqual(limiter._index_embedding_gap, 0.6)
+            self.assertEqual(limiter._next_index_embedding, 109.0)
+            clock.return_value = 110.0
+            limiter._recover_index_embedding(second)
+            self.assertAlmostEqual(limiter._index_embedding_gap, 0.6)
+            with limiter._index_embedding_slot() as fresh:
+                self.assertNotEqual(fresh, second)
+            # A delayed 429 can still extend the cooldown by its Retry-After.
+            limiter._defer_index_embedding(5, second)
+            limiter._recover_index_embedding(fresh)
+            self.assertAlmostEqual(limiter._index_embedding_gap, 0.6)
+            clock.return_value = 115.0
+            with limiter._index_embedding_slot() as fresh:
+                limiter._recover_index_embedding(fresh)
+            self.assertAlmostEqual(limiter._index_embedding_gap, 0.6 * 0.92)
+
+    def test_offline_chat_retries_account_rate_limit_for_each_index_stage(self):
+        for stage in ("index_scene", "index_event", "index_chapter"):
+            with self.subTest(stage=stage):
+                calls = []
+
+                def respond(request):
+                    calls.append(request.content)
+                    if len(calls) == 1:
+                        deadline = format_datetime(datetime.fromtimestamp(110.0, UTC), usegmt=True)
+                        return httpx.Response(429, headers={"Retry-After": deadline},
+                                              json={"error": {"code": "AccountRateLimitExceeded"}})
+                    return httpx.Response(200, json={"model": "doubao-seed-2-1-lite-260915",
+                        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+                provider = provider_module.Provider.__new__(provider_module.Provider)
+                provider._record = Mock()
+                with httpx.Client(transport=httpx.MockTransport(respond)) as provider.http, \
+                        patch.object(provider_module.time, "time", return_value=100.0), \
+                        patch.object(provider_module.time, "sleep") as sleep, \
+                        patch.object(provider_module.random, "uniform", return_value=0):
+                    self.assertEqual(provider.chat(ingest.LITE, "测试", stage=stage)["text"], "ok")
+                sleep.assert_called_once_with(10.0)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0], calls[1])
+
+    def test_offline_chat_has_a_bounded_retry_budget_and_skips_hard_quota(self):
+        for code, retry_after, expected_attempts in (
+                ("AccountRateLimitExceeded", "2", 4),
+                ("QuotaExceeded", "2", 1),
+                ("AccountRateLimitExceeded", "180", 1)):
+            with self.subTest(code=code, retry_after=retry_after):
+                respond = Mock(side_effect=lambda _request: httpx.Response(
+                    429, headers={"Retry-After": retry_after}, json={"error": {"code": code}}))
+                provider = provider_module.Provider.__new__(provider_module.Provider)
+                provider._record = Mock()
+                with httpx.Client(transport=httpx.MockTransport(respond)) as provider.http, \
+                        patch.object(provider_module.time, "sleep") as sleep, \
+                        patch.object(provider_module.random, "uniform", return_value=0):
+                    with self.assertRaises(provider_module.ArkError) as raised:
+                        provider.chat(ingest.LITE, "测试", stage="index_scene")
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(respond.call_count, expected_attempts)
+                self.assertEqual(sleep.call_args_list, [call(delay) for delay in (5, 10, 20)[:expected_attempts - 1]])
 
     def test_parallel_build_preserves_the_serial_evidence_and_dependencies(self):
         with TemporaryDirectory() as temp:
@@ -152,7 +236,7 @@ class ParallelIngestTests(unittest.TestCase):
                         self.assertIn((f"event:{start}", f"scene:{start}"), links)
                 return seal
 
-            self.assertEqual(build_fixture(1), build_fixture(6))
+            self.assertEqual(build_fixture(1), build_fixture(10))
 
     def test_speech_block_order_and_overlap_match_serial_with_reverse_completion(self):
         with TemporaryDirectory() as temp:
@@ -170,7 +254,7 @@ class ParallelIngestTests(unittest.TestCase):
                 submitted = asyncio.Event()
                 async def recognize(part, _key):
                     start = part[0]
-                    if workers == 2 and start == 0:
+                    if workers > 1 and start == 0:
                         await asyncio.wait_for(submitted.wait(), 2)
                     elif start == 58:
                         submitted.set()
@@ -182,12 +266,93 @@ class ParallelIngestTests(unittest.TestCase):
                      patch.object(seed_asr, "recognize", side_effect=recognize):
                     return await seed_asr.transcribe(folder)
             serial = asyncio.run(run(1))
-            parallel = asyncio.run(run(2))
+            parallel = asyncio.run(run(10))
             self.assertEqual(serial, parallel)
             self.assertEqual([w["text"] for s in parallel for w in s["words"]], list(map(str, range(122))))
             self.assertEqual(sorted((start, h) for n, start, h in calls if n == 1),
-                             sorted((start, h) for n, start, h in calls if n == 2))
-            self.assertEqual([start for n, start, _ in calls if n == 2], [58, 0, 118])
+                             sorted((start, h) for n, start, h in calls if n == 10))
+            completion_order = [start for n, start, _ in calls if n == 10]
+            self.assertLess(completion_order.index(58), completion_order.index(0))
+
+    def test_single_speech_block_retries_rate_limit_handshake_failure_and_timeout(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            with wave.open(str(folder / "audio-16khz.wav"), "wb") as track:
+                track.setparams((1, 2, seed_asr.RATE, 0, "NONE", ""))
+                track.writeframes(b"\x00\x00" * seed_asr.RATE)
+            failures_then_reply = [
+                InvalidStatus(Response(429, "rate limit", Headers({"Retry-After": "8"}))),
+                InvalidStatus(Response(503, "service unavailable", Headers())),
+                TimeoutError(),
+                {"utterances": []},
+            ]
+            with patch.dict("os.environ", ARK_API_KEY="test", STORY_ASR_WORKERS="10"), \
+                    patch.object(seed_asr, "_speech_slots", seed_asr._SpeechCapacity()), \
+                    patch.object(seed_asr, "recognize", new_callable=AsyncMock, side_effect=failures_then_reply) as recognize, \
+                    patch.object(seed_asr.asyncio, "sleep", new_callable=AsyncMock) as sleep, \
+                    patch.object(provider_module.random, "uniform", return_value=0):
+                self.assertEqual(asyncio.run(seed_asr.transcribe(folder)), [])
+                self.assertEqual(asyncio.run(seed_asr.transcribe(folder)), [])
+            self.assertEqual(recognize.await_count, 4)
+            self.assertTrue(all(request == recognize.await_args for request in recognize.await_args_list))
+            self.assertEqual(sleep.await_args_list, [call(8.0), call(2), call(4)])
+            self.assertTrue((folder / "seed-asr-blocks" / f"0-{seed_asr.RATE}.json").exists())
+
+    def test_speech_burst_yields_capacity_to_already_streaming_blocks(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            with wave.open(str(folder / "audio-16khz.wav"), "wb") as track:
+                track.setparams((1, 2, seed_asr.RATE, 0, "NONE", ""))
+                track.writeframes(b"\x00\x00" * (301 * seed_asr.RATE))
+            streaming = refused = 0
+
+            async def recognize(_pcm, _key):
+                nonlocal streaming, refused
+                if streaming == 2:
+                    refused += 1
+                    await asyncio.sleep(0)
+                    raise InvalidStatus(Response(429, "stream capacity", Headers()))
+                streaming += 1
+                try:
+                    await asyncio.sleep(0.02)
+                    return {"utterances": []}
+                finally:
+                    streaming -= 1
+
+            with patch.dict("os.environ", ARK_API_KEY="test", STORY_ASR_WORKERS="10"), \
+                    patch.object(seed_asr, "_speech_slots", seed_asr._SpeechCapacity()), \
+                    patch.object(seed_asr, "recognize", side_effect=recognize), \
+                    patch.object(seed_asr, "retry_delay", return_value=0.001):
+                self.assertEqual(asyncio.run(seed_asr.transcribe(folder)), [])
+            self.assertGreater(refused, 0)
+            self.assertEqual(len(list((folder / "seed-asr-blocks").glob("*.json"))), 6)
+
+    def test_speech_resume_reuses_good_blocks_after_persistent_disconnect(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            with wave.open(str(folder / "audio-16khz.wav"), "wb") as track:
+                track.setparams((1, 2, seed_asr.RATE, 0, "NONE", ""))
+                track.writeframes(b"\x00\x00" * (58 * seed_asr.RATE) + b"\x01\x00" * (3 * seed_asr.RATE))
+            calls = []
+            connected = False
+
+            async def recognize(pcm, _key):
+                calls.append(pcm[0])
+                if pcm[0] and not connected:
+                    raise ConnectionClosedError(None, None)
+                return {"utterances": []}
+
+            with patch.dict("os.environ", ARK_API_KEY="test", STORY_ASR_WORKERS="10"), \
+                    patch.object(seed_asr, "recognize", side_effect=recognize), \
+                    patch.object(seed_asr.asyncio, "sleep", new_callable=AsyncMock):
+                with self.assertRaises(ConnectionClosedError):
+                    asyncio.run(seed_asr.transcribe(folder))
+                self.assertEqual(calls.count(0), 1)
+                self.assertEqual(calls.count(1), seed_asr.MAX_ATTEMPTS)
+                connected = True
+                calls.clear()
+                self.assertEqual(asyncio.run(seed_asr.transcribe(folder)), [])
+            self.assertEqual(calls, [1])
 
     def test_offline_http_capacity_is_shared_with_other_film_builds(self):
         lock = Lock()

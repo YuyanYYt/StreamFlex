@@ -1,12 +1,8 @@
 <template>
   <div v-if="checkingAccess" class="page-status">正在验证管理员身份...</div>
   <div v-else class="page-stack admin-workspace">
-    <section class="content-card admin-workspace__intro">
-      <div>
-        <p class="eyebrow">运营工作台</p>
-        <h2>{{ activeConfig.workspaceTitle }}</h2>
-        <p>{{ activeConfig.workspaceDescription }}</p>
-      </div>
+    <header class="studio-topbar">
+      <p lang="en"><span>Studio</span> / {{ route.meta.adminSection }}</p>
       <div class="admin-workspace__intro-actions">
         <button
           v-for="item in quickActions"
@@ -18,14 +14,14 @@
           {{ item.label }}
         </button>
       </div>
-    </section>
+    </header>
 
     <AnimatedRouterView scope="admin-page" />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AnimatedRouterView from '@/components/shared/AnimatedRouterView.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -42,11 +38,6 @@ const quickActions = [
   { routeName: 'admin-analytics', label: '查看数据' },
   { routeName: 'admin-media', label: '管理视频库' }
 ]
-
-const activeConfig = computed(() => ({
-  workspaceTitle: route.meta.workspaceTitle || '运营后台',
-  workspaceDescription: route.meta.workspaceDescription || '管理视频、上传素材并查看运营数据。'
-}))
 
 onMounted(async () => {
   await authStore.initialize()

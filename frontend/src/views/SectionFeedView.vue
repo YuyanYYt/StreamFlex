@@ -1,36 +1,19 @@
 <template>
-  <div class="page-stack">
-    <div v-if="loading && !sectionData" class="page-status">正在加载专区内容...</div>
-
-    <template v-else-if="sectionData">
-      <PageHero
-        :title="sectionData.title"
-        :description="sectionData.description"
-      />
-
-      <section class="content-card">
-        <SectionHeader
-          :title="sectionData.title"
-          :description="`当前已加载 ${items.length} / ${sectionData.total} 条内容`"
-        />
-        <MediaGrid :items="items" />
-        <div v-if="items.length" ref="sentinel" class="load-more-status">
-          <span v-if="loadingMore">正在加载更多内容...</span>
-          <span v-else-if="hasMore">向下滚动以加载更多</span>
-          <span v-else>已经展示全部内容</span>
-        </div>
-      </section>
+  <WorksArchive :title="sectionData?.title || '精选专区'" heading="Curated Collections." label="SELECTED WORKS &amp; WORLDS"
+    :description="sectionData?.description" :items="items" :total="sectionData?.total || 0" :loading="loading">
+    <template #status>
+      <div v-if="loading && !sectionData" class="page-status">正在加载专区内容…</div>
+      <div v-else-if="items.length" ref="sentinel" class="load-more-status">
+        <span v-if="loadingMore">正在加载更多内容…</span><span v-else-if="hasMore">向下滚动以加载更多</span><span v-else>已展示全部片目</span>
+      </div>
     </template>
-  </div>
+  </WorksArchive>
 </template>
-
 <script setup>
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '@/api/http'
-import MediaGrid from '@/components/shared/MediaGrid.vue'
-import PageHero from '@/components/shared/PageHero.vue'
-import SectionHeader from '@/components/shared/SectionHeader.vue'
+import WorksArchive from '@/components/catalog/WorksArchive.vue'
 import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 
 const route = useRoute()
@@ -41,6 +24,7 @@ const hasMore = ref(false)
 const loading = ref(false)
 const loadingMore = ref(false)
 const sentinel = ref(null)
+let requestSequence = 0
 let observer
 
 watch(
@@ -86,6 +70,7 @@ async function fetchSection(sectionId, append = false) {
     loading.value = true
   }
 
+  const sequence = ++requestSequence
   const targetPage = append ? page.value + 1 : 1
 
   try {
@@ -96,13 +81,16 @@ async function fetchSection(sectionId, append = false) {
       }
     })
 
+    if (sequence !== requestSequence) return
     sectionData.value = data
     page.value = data.page
     hasMore.value = data.hasMore
     items.value = append ? mergeItems(items.value, data.items) : data.items
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (sequence === requestSequence) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 

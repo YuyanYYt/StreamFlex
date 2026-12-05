@@ -2,12 +2,18 @@ package com.streamflex.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -18,6 +24,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -37,6 +44,9 @@ class StreamFlexBackendApplicationTests {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void registerThenFetchCurrentUser() throws Exception {
@@ -245,6 +255,55 @@ class StreamFlexBackendApplicationTests {
     }
 
     @Test
+    void concurrentHistoryCreatesOneRowAndRewindLeavesOtherHistoryAndUserVersionUntouched() throws Exception {
+        String token = loginDemoUser();
+        Long version = jdbc.queryForObject("select version from users where id = ?", Long.class, "u-demo");
+        var otherFilm = jdbc.queryForMap(
+            "select * from watch_history where user_id = ? and media_id = ?", "u-demo", "movie-1");
+        int attempts = 8;
+        var start = new CountDownLatch(1);
+        var workers = Executors.newFixedThreadPool(attempts);
+        var writes = new ArrayList<Future<Void>>();
+        try {
+            for (int index = 0; index < attempts; index++) {
+                int progress = 100 + index;
+                writes.add(workers.submit(() -> {
+                    start.await();
+                    saveHistory(token, progress);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var write : writes) {
+                write.get(15, TimeUnit.SECONDS);
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+        saveHistory(token, 25);
+
+        assertEquals(1, jdbc.queryForObject(
+            "select count(*) from watch_history where user_id = ? and media_id = ?",
+            Integer.class, "u-demo", "movie-2"));
+        assertEquals(25.0, jdbc.queryForObject(
+            "select progress_seconds from watch_history where user_id = ? and media_id = ?",
+            Double.class, "u-demo", "movie-2"));
+        assertEquals(otherFilm, jdbc.queryForMap(
+            "select * from watch_history where user_id = ? and media_id = ?", "u-demo", "movie-1"));
+        assertEquals(version, jdbc.queryForObject("select version from users where id = ?", Long.class, "u-demo"));
+    }
+
+    private void saveHistory(String token, int progress) throws Exception {
+        mockMvc.perform(post("/api/users/me/history")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"mediaId":"movie-2","progressSeconds":%d,"durationSeconds":5400}
+                    """.formatted(progress)))
+            .andExpect(status().isOk());
+    }
+
+    @Test
     void authenticatedUserCanActivateVip() throws Exception {
         String token = loginDemoUser();
 
@@ -433,13 +492,52 @@ class StreamFlexBackendApplicationTests {
 
         mockMvc.perform(multipart("/api/admin/uploads/poster")
                 .file(invalidPoster)
+                .content(invalidPoster.getBytes())
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
             .andExpect(status().isBadRequest());
 
         mockMvc.perform(multipart("/api/admin/uploads/video")
                 .file(invalidVideo)
+                .content(invalidVideo.getBytes())
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void multipartBodiesOnlyReachTheDesignatedAdminUploadRoutes() throws Exception {
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.MULTIPART_FORM_DATA))
+            .andExpect(status().isUnsupportedMediaType());
+        mockMvc.perform(post("/api/admin/uploads/video/jobs").contentType(MediaType.MULTIPART_FORM_DATA))
+            .andExpect(status().isUnauthorized());
+
+        String admin = "Bearer " + loginAdmin();
+        mockMvc.perform(post("/api/admin/uploads/video/preview")
+                .header(HttpHeaders.AUTHORIZATION, admin)
+                .contentType(MediaType.MULTIPART_FORM_DATA))
+            .andExpect(status().isUnsupportedMediaType());
+        mockMvc.perform(post("/api/admin/uploads/video/jobs")
+                .header(HttpHeaders.AUTHORIZATION, admin)
+                .contentType(MediaType.MULTIPART_FORM_DATA))
+            .andExpect(status().is(411));
+    }
+
+    @Test
+    void metricsAndInfoRequireAdministratorWhileHealthIsPublic() throws Exception {
+        mockMvc.perform(get("/actuator/health"))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/actuator/info"))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/actuator/metrics"))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/actuator/metrics/jvm.memory.used")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginDemoUser()))
+            .andExpect(status().isForbidden());
+
+        String admin = "Bearer " + loginAdmin();
+        mockMvc.perform(get("/actuator/info").header(HttpHeaders.AUTHORIZATION, admin))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/actuator/metrics").header(HttpHeaders.AUTHORIZATION, admin))
+            .andExpect(status().isOk());
     }
 
     private String loginDemoUser() throws Exception {

@@ -4,7 +4,7 @@ import asyncio
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
-from itertools import chain, islice, takewhile
+from itertools import chain, islice, takewhile, zip_longest
 from threading import Event
 from typing import TypedDict
 
@@ -222,9 +222,9 @@ def prepare_assets(source, media, workers):
         path = media.frame(film, start) if kind == "frame" else media.embedding_video(film, start, end)
         return kind, start, end, path
 
-    tasks = chain(frames, clips)
     if workers == 1:
-        return list(map(make_asset, tasks))
+        return list(map(make_asset, chain(frames, clips)))
+    tasks = (item for pair in zip_longest(frames, clips) for item in pair if item is not None)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(parallel_results(pool, make_asset, tasks, workers))
 
@@ -363,11 +363,12 @@ class BuildState(TypedDict, total=False):
 
 
 def build(root, folder, source, provider, progress):
-    media = Media(root, {source.film: source})
+    workers = max(1, min(10, int(os.getenv("STORY_GENERATION_WORKERS", "10"))))
+    encoders = max(1, min(10, int(os.getenv("STORY_INDEX_WORKERS", "10"))))
+    asset_workers = 1 if workers == 1 else max(1, min(10, int(os.getenv("STORY_ASSET_WORKERS", "10"))))
+    media = Media(root, {source.film: source}, parallel=max(8, asset_workers))
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "evidence.sqlite3"
-    workers = max(1, min(16, int(os.getenv("STORY_GENERATION_WORKERS", "6"))))
-    encoders = max(1, min(16, int(os.getenv("STORY_INDEX_WORKERS", "3"))))
     stop = Event()
     chapters_ready = Event()
     with closing(sqlite3.connect(path)) as db:
@@ -387,7 +388,7 @@ def build(root, folder, source, provider, progress):
         return {"words": words}
 
     def sample(_state):
-        return {"assets": prepare_assets(source, media, min(4, workers))}
+        return {"assets": prepare_assets(source, media, asset_workers)}
 
     def register(state):
         progress("STORY_FRAME", 20, "关联原画帧、连续短片与同期对白")

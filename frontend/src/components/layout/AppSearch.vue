@@ -12,6 +12,7 @@
       type="text"
       data-testid="app-search-input"
       autocomplete="off"
+      aria-label="搜索电影或剧集"
       :placeholder="placeholder"
       @input="handleInput"
       @focus="open"
@@ -213,18 +214,22 @@ function writeHistory(items) {
 </script>
 
 <style scoped>
+.app-search { width: 100%; }
+.app-search > i { top: 21px; }
+.app-search input { color: var(--ink); background: var(--paper); font-size: 14px; line-height: 20px; border-radius: 5px; padding: 10px 12px 10px 38px; }
+.app-search input::placeholder { color: #64625d; }
+
 .app-search__panel {
-  position: absolute;
-  top: calc(100% + 0.6rem);
-  right: 0;
+  position: relative;
+  margin-top: 8px;
   z-index: 60;
-  width: min(420px, calc(100vw - 2rem));
+  width: 100%;
   padding: 0.9rem;
   border: 1px solid rgba(255, 255, 255, 0.58);
-  border-radius: 22px;
+  border-radius: 6px;
   background: var(--card-strong);
   box-shadow: var(--shadow-strong);
-  backdrop-filter: blur(22px);
+  color: var(--ink);
 }
 
 .app-search__label {

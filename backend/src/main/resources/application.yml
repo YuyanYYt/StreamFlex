@@ -6,8 +6,10 @@ spring:
       - org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
   servlet:
     multipart:
-      max-file-size: 500MB
-      max-request-size: 550MB
+      max-file-size: ${UPLOAD_MAX_FILE_SIZE:-1}
+      max-request-size: ${UPLOAD_MAX_REQUEST_SIZE:-1}
+      file-size-threshold: 0B
+      resolve-lazily: true
   datasource:
     url: ${DATABASE_URL:jdbc:h2:file:./data/streamflex;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH}
     username: ${DATABASE_USERNAME:sa}
@@ -68,6 +70,8 @@ streamflex:
     auth-attempts-per-minute: ${AUTH_ATTEMPTS_PER_MINUTE:20}
   storage:
     root-path: storage
+    upload-max-concurrent: ${UPLOAD_MAX_CONCURRENT:2}
+    upload-min-free-disk: ${UPLOAD_MIN_FREE_DISK:2GB}
   ai:
     enabled: ${AI_ENABLED:true}
     base-url: ${ARK_BASE_URL:https://ark.cn-beijing.volces.com/api/v3}

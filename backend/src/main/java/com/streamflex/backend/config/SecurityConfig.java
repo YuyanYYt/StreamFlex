@@ -1,7 +1,9 @@
 package com.streamflex.backend.config;
 
 import com.streamflex.backend.security.TokenAuthenticationFilter;
+import com.streamflex.backend.security.MultipartUploadFilter;
 import com.streamflex.backend.security.RequestRateLimitFilter;
+import jakarta.servlet.MultipartConfigElement;
 import java.util.List;
 import java.util.Arrays;
 import org.springframework.context.annotation.Bean;
@@ -12,6 +14,8 @@ import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.util.unit.DataSize;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
@@ -38,7 +42,13 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(
+        HttpSecurity http,
+        MultipartConfigElement multipartConfig,
+        StorageProperties storage,
+        @Value("${streamflex.storage.upload-max-concurrent}") int uploadMaxConcurrent,
+        @Value("${streamflex.storage.upload-min-free-disk}") DataSize uploadMinFreeDisk
+    ) throws Exception {
         http
             .csrf(csrf -> csrf.disable())
             .cors(Customizer.withDefaults())
@@ -47,6 +57,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/ws/**").permitAll()
                 .requestMatchers("/actuator/health/**").permitAll()
+                .requestMatchers("/actuator/info", "/actuator/metrics", "/actuator/metrics/**").hasRole("ADMIN")
                 .requestMatchers("/images/**", "/media/streamflex-demo.mp4", "/uploads/posters/**", "/error").permitAll()
                 .requestMatchers("/media/**", "/uploads/**").denyAll()
                 .requestMatchers(HttpMethod.GET, "/api/home", "/api/media/**", "/api/rankings", "/api/vip", "/api/sections/**").permitAll()
@@ -66,7 +77,11 @@ public class SecurityConfig {
                 .anyRequest().permitAll()
             )
             .addFilterBefore(requestRateLimitFilter, UsernamePasswordAuthenticationFilter.class)
-            .addFilterAfter(tokenAuthenticationFilter, RequestRateLimitFilter.class);
+            .addFilterAfter(tokenAuthenticationFilter, RequestRateLimitFilter.class)
+            .addFilterAfter(
+                new MultipartUploadFilter(multipartConfig, storage, uploadMaxConcurrent, uploadMinFreeDisk),
+                AuthorizationFilter.class
+            );
 
         return http.build();
     }

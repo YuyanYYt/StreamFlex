@@ -2,7 +2,7 @@
   <section class="content-card admin-panel">
     <SectionHeader
       title="视频库管理"
-      description="维护视频资料、状态和排序权重，不再进入用户观看页。"
+      description="管理片库中的影片资料、发布状态与排序。"
     >
       <template #action>
         <button class="ghost-button" type="button" :disabled="adminStore.mediaLoading" @click="loadMedia">
@@ -145,7 +145,7 @@
         <div class="admin-editor__header">
           <div>
             <span class="page-hero__badge">{{ editingId ? '资料编辑' : '等待选择' }}</span>
-            <h2>{{ editingId ? '编辑视频资料' : '从左侧选择一条内容' }}</h2>
+            <h2>{{ editingId ? '编辑视频资料' : '选择要编辑的视频' }}</h2>
             <p>{{ editingId ? '这里只处理视频资料和发布信息；封面、视频文件请到上传中心。' : '支持修改状态、标签、描述和发布时间。' }}</p>
           </div>
           <button class="ghost-button" type="button" :disabled="!editingId" @click="resetForm">取消编辑</button>
@@ -153,7 +153,7 @@
 
         <div v-if="!editingId" class="empty-state empty-state--compact">
           <h3>还没有选择内容</h3>
-          <p>点击左侧“编辑资料”即可开始修改；新视频请前往上传中心创建草稿。</p>
+          <p>从列表中选择“编辑资料”，或前往上传中心创建草稿。</p>
         </div>
 
         <form v-else class="admin-form" @submit.prevent="saveMedia">
@@ -606,14 +606,15 @@ function formatFromLocalInput(value) {
   align-self: start;
 }
 
-.admin-media-panel__status-pill--draft {
-  color: #92400e;
-  background: rgba(251, 191, 36, 0.18);
+.status-pill.admin-media-panel__status-pill--draft {
+  color: var(--studio-muted);
+  border-style: dashed;
+  background: var(--studio-paper);
 }
 
-.admin-media-panel__status-pill--hidden {
+.status-pill.admin-media-panel__status-pill--hidden {
   color: white;
-  background: linear-gradient(135deg, #475569, #0f172a);
+  background: #514c46;
 }
 
 @media (max-width: 1100px) {

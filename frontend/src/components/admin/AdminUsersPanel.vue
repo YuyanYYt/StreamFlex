@@ -215,8 +215,8 @@ async function toggleDisabled(user) {
   flex-wrap: wrap;
 }
 
-.admin-users-panel__pill--danger {
-  color: white;
-  background: linear-gradient(135deg, #dc2626, #ea580c);
+.status-pill.admin-users-panel__pill--danger {
+  color: #fff;
+  background: #514c46;
 }
 </style>

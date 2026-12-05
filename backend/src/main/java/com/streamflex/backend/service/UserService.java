@@ -5,8 +5,11 @@ import com.streamflex.backend.dto.UpdateProfileRequest;
 import com.streamflex.backend.config.BootstrapProperties;
 import com.streamflex.backend.model.SeedUserAccount;
 import com.streamflex.backend.model.UserAccount;
+import com.streamflex.backend.model.WatchHistoryItem;
 import com.streamflex.backend.repository.UserRepository;
+import com.streamflex.backend.repository.WatchHistoryRepository;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Comparator;
@@ -24,16 +27,19 @@ import org.springframework.web.server.ResponseStatusException;
 public class UserService {
 
     private final UserRepository userRepository;
+    private final WatchHistoryRepository watchHistoryRepository;
     private final PasswordEncoder passwordEncoder;
     private final BootstrapProperties bootstrapProperties;
 
     public UserService(
         UserRepository userRepository,
+        WatchHistoryRepository watchHistoryRepository,
         PasswordEncoder passwordEncoder,
         SeedDataService seedDataService,
         BootstrapProperties bootstrapProperties
     ) {
         this.userRepository = userRepository;
+        this.watchHistoryRepository = watchHistoryRepository;
         this.passwordEncoder = passwordEncoder;
         this.bootstrapProperties = bootstrapProperties;
         initializeSeedUsers(seedDataService);
@@ -161,24 +167,26 @@ public class UserService {
     }
 
     @Transactional
-    public UserAccount updateHistory(String userId, String mediaId, double progressSeconds, double durationSeconds) {
-        UserAccount user = requireUser(userId);
-        user.updateHistory(mediaId, progressSeconds, durationSeconds);
-        return userRepository.save(user);
+    public void updateHistory(String userId, String mediaId, double progressSeconds, double durationSeconds) {
+        requireExistingUser(userId);
+        double normalizedDuration = durationSeconds > 0 ? durationSeconds : progressSeconds;
+        double percent = normalizedDuration > 0
+            ? Math.min(100.0, Math.max(0.0, progressSeconds / normalizedDuration * 100.0))
+            : 0.0;
+        watchHistoryRepository.upsert(userId,
+            new WatchHistoryItem(mediaId, progressSeconds, normalizedDuration, percent, Instant.now()));
     }
 
     @Transactional
-    public UserAccount removeHistory(String userId, String mediaId) {
-        UserAccount user = requireUser(userId);
-        user.removeHistory(mediaId);
-        return userRepository.save(user);
+    public void removeHistory(String userId, String mediaId) {
+        requireExistingUser(userId);
+        watchHistoryRepository.delete(userId, mediaId);
     }
 
     @Transactional
-    public UserAccount clearHistory(String userId) {
-        UserAccount user = requireUser(userId);
-        user.clearHistory();
-        return userRepository.save(user);
+    public void clearHistory(String userId) {
+        requireExistingUser(userId);
+        watchHistoryRepository.deleteForUser(userId);
     }
 
     @Transactional(readOnly = true)
@@ -220,7 +228,14 @@ public class UserService {
 
     @Transactional
     public void purgeMediaReferences(String mediaId) {
-        userRepository.findAll().forEach(user -> user.purgeMediaReferences(mediaId));
+        userRepository.findAll().forEach(user -> user.removeFavoriteIfPresent(mediaId));
+        watchHistoryRepository.deleteForMedia(mediaId);
+    }
+
+    private void requireExistingUser(String userId) {
+        if (!userRepository.existsById(userId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        }
     }
 
     private void initializeSeedUsers(SeedDataService seedDataService) {

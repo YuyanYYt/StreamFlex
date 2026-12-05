@@ -4,7 +4,7 @@ import {
   clearToken,
   readToken,
   resolveAuthAudience
-} from '@/utils/auth-session'
+} from '../utils/auth-session.js'
 
 export function resolveViewerId() {
   const existing = localStorage.getItem(VIEWER_STORAGE_KEY)
@@ -26,25 +26,31 @@ const http = axios.create({
 })
 
 http.interceptors.request.use((config) => {
-  const audience = resolveAuthAudience(typeof window !== 'undefined' ? window.location.pathname : '')
-  const token = readToken(audience)
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
+  const path = (config.url || '').split('?')[0]
+  const audience = path.startsWith('/admin/') ? 'admin'
+    : path.startsWith('/users/me/') ? 'user' : config.authAudience || resolveAuthAudience()
+  config.authAudience = audience
+  if (path !== '/auth/login' && path !== '/auth/register') {
+    const token = readToken(audience)
+    if (token) config.headers.Authorization = `Bearer ${token}`
   }
 
   config.headers['X-StreamFlex-Viewer'] = resolveViewerId()
   return config
-})
+}, undefined, { synchronous: true })
 
 http.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      const audience = resolveAuthAudience(typeof window !== 'undefined' ? window.location.pathname : '')
-      clearToken(audience)
-      window.dispatchEvent(new CustomEvent('streamflex:unauthorized', {
-        detail: { audience }
-      }))
+    if (error.response?.status === 401 && error.config?.authAudience) {
+      const audience = error.config.authAudience
+      const token = readToken(audience)
+      if (token && error.config.headers?.Authorization === `Bearer ${token}`) {
+        clearToken(audience)
+        window.dispatchEvent(new CustomEvent('streamflex:unauthorized', {
+          detail: { audience }
+        }))
+      }
     }
     return Promise.reject(error)
   }

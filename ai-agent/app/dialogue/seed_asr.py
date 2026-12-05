@@ -11,16 +11,54 @@ import wave
 
 from dotenv import dotenv_values
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from .provider import PROFILE
+from .provider import PROFILE, permanent_quota_error, retry_after_seconds, retry_delay
 from .route import save
 
 ENDPOINT = "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream"
 RESOURCE = "volc.seedasr.sauc.duration"
 MODEL = "doubao-seed-asr-2.0"
 RATE = 16000
-_speech_slots = threading.BoundedSemaphore(2)
+MAX_STREAMS = 10
+MAX_ATTEMPTS = 4
+RETRY_AFTER_LIMIT = 60
+
+
+class _SpeechCapacity:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._active = 0
+        self._limit = MAX_STREAMS
+        self._generation = 0
+        self._successes = 0
+
+    def acquire(self):
+        with self._lock:
+            if self._active >= self._limit:
+                return None
+            self._active += 1
+            return self._generation
+
+    def release(self, generation, *, successful, rate_limited):
+        with self._lock:
+            self._active -= 1
+            if generation != self._generation:
+                return
+            # Drop concurrency once for a burst. Requests already streaming
+            # can finish before rejected blocks spend their retry budget.
+            if rate_limited:
+                self._limit = max(1, self._limit // 2)
+                self._generation += 1
+                self._successes = 0
+            elif successful and self._limit < MAX_STREAMS:
+                self._successes += 1
+                if self._successes >= max(3, self._limit):
+                    self._limit += 1
+                    self._successes = 0
+
+
+_speech_slots = _SpeechCapacity()
 
 
 def packet(kind, flags, sequence, payload, encoding):
@@ -70,19 +108,53 @@ async def recognize(pcm, key):
         try:
             # nostream can wait for the last audio packet before sending a transcript.
             response_timeout = len(pcm) / (2 * RATE) + 30
-            while True:
-                body, final = response(await asyncio.wait_for(ws.recv(), response_timeout))
-                if final:
-                    await sender
-                    result = body["result"]
-                    if result.get("text") and not result.get("utterances"):
-                        raise ValueError("豆包转写缺少句级时码")
-                    return {"model": MODEL, "request_id": request_id,
-                            "log_id": ws.response.headers.get("x-tt-logid", ""),
-                            "utterances": result.get("utterances", [])}
+            async with asyncio.timeout(response_timeout):
+                while True:
+                    body, final = response(await ws.recv())
+                    if final:
+                        await sender
+                        result = body["result"]
+                        if result.get("text") and not result.get("utterances"):
+                            raise ValueError("豆包转写缺少句级时码")
+                        return {"model": MODEL, "request_id": request_id,
+                                "log_id": ws.response.headers.get("x-tt-logid", ""),
+                                "utterances": result.get("utterances", [])}
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
+
+
+async def _recognize_block(pcm, key):
+    throttled = False
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        # Film jobs run on separate event loops and share the same stream cap.
+        while (generation := _speech_slots.acquire()) is None:
+            await asyncio.sleep(0.1)
+        retry_after = 0.0
+        successful = False
+        rate_limited = False
+        try:
+            data = await recognize(pcm, key)
+            successful = True
+            return data, throttled
+        except InvalidStatus as error:
+            status = error.response.status_code
+            if status != 429 and not 500 <= status <= 599:
+                raise
+            retry_after = retry_after_seconds(error.response.headers.get("Retry-After"))
+            body = (error.response.body or b"").decode("utf-8", errors="replace")
+            if permanent_quota_error("", body):
+                raise
+            rate_limited = status == 429
+            throttled = throttled or rate_limited
+            if attempt == MAX_ATTEMPTS or retry_after > RETRY_AFTER_LIMIT:
+                raise
+        except (ConnectionClosed, ConnectionError, TimeoutError):
+            if attempt == MAX_ATTEMPTS:
+                raise
+        finally:
+            _speech_slots.release(generation, successful=successful, rate_limited=rate_limited)
+        await asyncio.sleep(retry_delay(attempt, retry_after, base=1, maximum=30))
 
 
 def segments_from(utterances, offset, begin, end):
@@ -119,35 +191,32 @@ async def transcribe(folder):
             end = min(length, begin + 60 * RATE)
             left, right = max(0, begin - 2 * RATE), min(length, end + 2 * RATE)
             part = receipts / f"{begin}-{end}.json"
-            if part.exists():
+            cached = part.exists()
+            throttled = False
+            if cached:
                 data = json.loads(part.read_text())
             else:
-                # Concurrent films run on separate event loops in the upload worker.
-                # Wait cooperatively before touching the wave cursor or opening a socket.
-                while not _speech_slots.acquire(blocking=False):
-                    await asyncio.sleep(0.1)
-                try:
-                    audio.setpos(left)
-                    data = await recognize(audio.readframes(right - left), key)
-                finally:
-                    _speech_slots.release()
+                audio.setpos(left)
+                data, throttled = await _recognize_block(audio.readframes(right - left), key)
             end_ms = (end + frames_per_ms - 1) // frames_per_ms
             result = segments_from(data["utterances"], left // frames_per_ms, begin // frames_per_ms, end_ms)
-            if not part.exists():
+            if not cached:
                 save(part, data)
-            return result
+            return result, throttled
 
         # A shared wave reader is safe here: setpos and readframes execute
         # together before the first await. Gather returns blocks in input order.
-        workers = max(1, min(2, int(os.getenv("STORY_ASR_WORKERS", "1"))))
+        workers = max(1, min(MAX_STREAMS, int(os.getenv("STORY_ASR_WORKERS", str(MAX_STREAMS)))))
         starts = iter(range(0, length, 60 * RATE))
         while batch := list(islice(starts, workers)):
             replies = await asyncio.gather(*(block(start) for start in batch), return_exceptions=True)
-            for start, result in zip(batch, replies):
-                if isinstance(result, InvalidStatus) and result.response.status_code == 429 and len(batch) > 1:
-                    workers = 1
-                    result = await block(start)
-                if isinstance(result, BaseException):
-                    raise result
+            limited = False
+            for reply in replies:
+                if isinstance(reply, BaseException):
+                    raise reply
+                result, throttled = reply
+                limited = limited or throttled
                 rows.extend(result)
+            if limited:
+                workers = max(1, workers // 2)
     return rows

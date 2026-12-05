@@ -1,7 +1,9 @@
 """Ark client for versioned story evidence, speech review and question answering."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 import asyncio
 import base64
 import hashlib
@@ -9,6 +11,7 @@ import json
 import math
 import mimetypes
 import os
+import random
 import re
 import struct
 import threading
@@ -29,31 +32,83 @@ FINAL_EFFORT = "high"
 PLAYBACK_FINAL_MODEL = "glm-5.4"
 PLAYBACK_GATE_MODEL = "doubao-seed-2.1-lite"
 INTENT_TIMEOUT_SECONDS = 1.8
+INDEX_RETRY_AFTER_LIMIT = 90
 # All film builds in this process share the provider capacity. Online QA and
 # the embedding Retry-After waits do not hold these offline HTTP slots.
 _offline_requests = threading.BoundedSemaphore(6)
 _index_embedding_lock = threading.Lock()
-_index_embedding_gap = 0.40
+_index_embedding_base_gap = 0.40
+_index_embedding_gap = _index_embedding_base_gap
 _next_index_embedding = 0.0
+_index_embedding_generation = 0
+_index_embedding_cooldown_until = 0.0
 
 
-def _await_index_embedding_slot():
+@contextmanager
+def _index_embedding_slot():
     global _next_index_embedding
     while True:
-        with _index_embedding_lock:
-            now = time.monotonic()
-            remaining = _next_index_embedding - now
+        # Pace actual starts after acquiring capacity. Sleeping outside the
+        # semaphore lets scene and chapter requests use the remaining slots.
+        with _offline_requests:
+            with _index_embedding_lock:
+                now = time.monotonic()
+                remaining = _next_index_embedding - now
+                generation = _index_embedding_generation
+                if remaining <= 0:
+                    _next_index_embedding = now + _index_embedding_gap
             if remaining <= 0:
-                _next_index_embedding = now + _index_embedding_gap
+                yield generation
                 return
         time.sleep(remaining)
 
 
-def _defer_index_embedding(seconds):
+def _defer_index_embedding(seconds, generation):
     global _index_embedding_gap, _next_index_embedding
+    global _index_embedding_generation, _index_embedding_cooldown_until
     with _index_embedding_lock:
-        _index_embedding_gap = min(2.0, 1.5 * _index_embedding_gap)
-        _next_index_embedding = max(_next_index_embedding, time.monotonic() + seconds)
+        if generation == _index_embedding_generation:
+            _index_embedding_gap = min(2.0, 1.5 * _index_embedding_gap)
+            _index_embedding_generation += 1
+        _index_embedding_cooldown_until = max(_index_embedding_cooldown_until, time.monotonic() + seconds)
+        _next_index_embedding = max(_next_index_embedding, _index_embedding_cooldown_until)
+
+
+def _recover_index_embedding(generation):
+    global _index_embedding_gap
+    with _index_embedding_lock:
+        # An older in-flight success cannot undo a newer rate-limit signal.
+        if generation == _index_embedding_generation and time.monotonic() >= _index_embedding_cooldown_until:
+            _index_embedding_gap = max(_index_embedding_base_gap, _index_embedding_gap * 0.92)
+
+
+def retry_after_seconds(value):
+    if not value:
+        return 0.0
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            seconds = date.timestamp() - time.time()
+        except (ValueError, OverflowError, OSError):
+            return 0.0
+    return max(0.0, seconds) if math.isfinite(seconds) else 0.0
+
+
+def permanent_quota_error(code, message):
+    if "ratelimit" in code.casefold():
+        return False
+    reason = re.sub(r"[^a-z0-9]", "", f"{code} {message}".casefold())
+    return any(marker in reason for marker in (
+        "quotaexceeded", "quotaexhausted", "quotaisexhausted", "insufficientquota", "insufficientbalance", "accountoverdue"))
+
+
+def retry_delay(attempt, retry_after, *, base, maximum):
+    backoff = max(retry_after, min(maximum, base * 2 ** (attempt - 1)))
+    return min(max(maximum, retry_after), backoff + random.uniform(0, backoff / 4))
 
 
 def final_effort(model, gate_model=None):
@@ -143,11 +198,11 @@ class Provider:
                 or (route == "embeddings/multimodal" and model == EMBED_MODEL)):
             raise ValueError("This Ark model is not enabled for the requested stage")
         all_started = time.monotonic()
+        offline = stage.startswith("index_") or stage == "offline_conflict_audio"
         index_embedding = route == "embeddings/multimodal" and stage.startswith("index_embed_")
-        max_attempts = 1 if stage == "intent" else 7 if index_embedding else 3
+        max_attempts = 1 if stage == "intent" else 7 if index_embedding else 4 if offline else 3
         for attempt in range(1, max_attempts + 1):
-            if index_embedding:
-                _await_index_embedding_slot()
+            slot = _index_embedding_slot() if index_embedding else _offline_requests if offline else nullcontext()
             started = time.monotonic()
             entry = {"stamp": time.time(), "stage": stage, "route": route, "endpoint": BASE,
                      "requested_model": model, "effort": payload.get("reasoning_effort", "provider_default"),
@@ -156,10 +211,9 @@ class Provider:
                 entry["thinking"] = payload["thinking"]["type"]
             if route == "chat/completions":
                 entry["request_fields"] = sorted(payload)
-            retry_after = 0
             try:
-                offline = stage.startswith("index_") or stage == "offline_conflict_audio"
-                with _offline_requests if offline else nullcontext():
+                with slot as generation:
+                    started = time.monotonic()
                     url = BASE + "/" + route
                     if stage == "intent":
                         try:
@@ -170,21 +224,21 @@ class Provider:
                         response = self.http.post(url, json=payload)
                 entry["status"] = response.status_code
                 entry["request_id"] = response.headers.get("x-request-id") or response.headers.get("x-tt-logid", "")
+                retry_after = retry_after_seconds(response.headers.get("retry-after"))
+                if retry_after:
+                    entry["retry_after_s"] = retry_after
                 try:
                     data = response.json()
                 except ValueError:
-                    raise ArkError(response.status_code, "NonJSON", "Unexpected Ark response", entry["request_id"])
+                    data = None
+                if not isinstance(data, dict):
+                    raise ArkError(response.status_code, "NonJSON", "Unexpected Ark response", entry["request_id"], retry_after)
                 if response.is_error or "error" in data:
-                    error = data.get("error") or {}
+                    details = data.get("error")
+                    error = details if isinstance(details, dict) else {"message": details}
                     message = str(error.get("message") or response.reason_phrase)
                     if "base64," in message:
                         message = message.split("base64,", 1)[0]
-                    try:
-                        retry_after = float(response.headers.get("retry-after", 0))
-                    except ValueError:
-                        pass
-                    if retry_after:
-                        entry["retry_after_s"] = retry_after
                     raise ArkError(response.status_code, str(error.get("code", "HTTPError")), message[:650], entry["request_id"], retry_after)
                 actual = str(data.get("model", ""))
                 if not matches_returned_model(model, actual):
@@ -192,24 +246,33 @@ class Provider:
                 entry.update(actual_model=actual, request_id=entry["request_id"] or data.get("id", ""), usage=data.get("usage", {}))
                 if route == "chat/completions" and data.get("choices"):
                     entry["finish_reason"] = data["choices"][0].get("finish_reason")
+                if index_embedding:
+                    _recover_index_embedding(generation)
                 return data, entry["request_id"], time.monotonic() - all_started
             except (httpx.TransportError, ArkError) as exc:
                 error = exc if isinstance(exc, ArkError) else ArkError(0, type(exc).__name__, "Ark transport error")
                 entry.update(status=error.status, code=error.code, message=error.message)
                 transient = error.status in (0, 429, 500, 502, 503, 504)
-                quota_exhausted = "quota" in (error.code + error.message).lower()
-                if (index_embedding and error.status == 429 and not quota_exhausted
-                        and retry_after <= 90 and attempt < max_attempts):
-                    _defer_index_embedding(max(retry_after, min(60, 5 * 2 ** (attempt - 1))))
-                    continue
-                if (stage.startswith("index_") and error.code == "AccountRateLimitExceeded"
-                        or quota_exhausted or not transient or attempt == max_attempts
-                        or retry_after > 30):
+                retry_after = error.retry_after
+                retry_limit = INDEX_RETRY_AFTER_LIMIT if offline else 30
+                quota = (permanent_quota_error(error.code, error.message) if offline
+                         else "quota" in (error.code + error.message).casefold())
+                if not transient or quota or retry_after > retry_limit:
                     raise error
+                if offline:
+                    delay = retry_delay(attempt, retry_after, base=5, maximum=60)
+                    if index_embedding and error.status == 429:
+                        _defer_index_embedding(delay, generation)
+                else:
+                    delay = max(retry_after, 2 ** attempt)
+                if attempt == max_attempts:
+                    raise error
+                if index_embedding and error.status == 429:
+                    continue
             finally:
                 entry["seconds"] = round(time.monotonic() - started, 4)
                 self._record(entry)
-            time.sleep(max(retry_after, 2 ** attempt))
+            time.sleep(delay)
 
     def embed(self, parts, *, stage="index", fps=None, instructions=None):
         payload = {"model": EMBED_MODEL, "input": parts, "dimensions": DIMENSIONS, "encoding_format": "float"}

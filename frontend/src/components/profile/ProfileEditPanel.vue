@@ -1,6 +1,6 @@
 <template>
   <section class="content-card profile-edit-card">
-    <SectionHeader title="编辑资料" description="更新头像、昵称和联系方式，保存后会同步到个人入口。" />
+    <SectionHeader title="编辑资料" />
 
     <form class="profile-form profile-form--standalone" @submit.prevent="submit">
       <div class="profile-form__avatar-card">
@@ -10,7 +10,7 @@
         </div>
         <div class="profile-form__avatar-content">
           <strong>头像</strong>
-          <p>支持 JPG、PNG、WEBP，建议小于 2MB。保存后会同步到头像入口。</p>
+          <p>支持 JPG、PNG、WEBP，限 2 MB 以内。</p>
           <div class="profile-form__avatar-actions">
             <button class="ghost-button" type="button" @click="chooseAvatar">
               选择头像
@@ -197,3 +197,14 @@ function submit() {
   })
 }
 </script>
+
+<style scoped>
+.profile-form__avatar-card { padding: 16px 0; border-block: 1px solid #c5c5bb; border-radius: 0; background: transparent; }
+.profile-form__avatar-preview { border-radius: 50%; background: #222425; }
+.profile-form__avatar-content p { font-size: 12px; }
+.profile-form__avatar-actions .ghost-button { min-height: 34px; font-size: 13px; padding: 6px 12px; }
+.profile-form__field span { font-size: 13px; color: #454640; }
+.profile-form__field input { border-radius: 2px; border-color: #bdbcb1; background: #faf9f6; }
+.profile-form__field input[readonly] { background: #e7e6df; }
+.profile-form__field input:focus-visible { outline: 2px solid #168343; outline-offset: 2px; }
+</style>

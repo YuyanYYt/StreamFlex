@@ -8,11 +8,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.server.ResponseStatusException;
 
 @Component
 public class AiAgentClient {
@@ -126,6 +129,12 @@ public class AiAgentClient {
         } catch (AgentUnavailableException exception) {
             throw exception;
         } catch (RestClientResponseException exception) {
+            if ((request instanceof AgentChatRequest || request instanceof AgentStoryRequest)
+                && exception.getStatusCode().value() == HttpStatus.TOO_MANY_REQUESTS.value()) {
+                HttpHeaders headers = exception.getResponseHeaders();
+                String retryAfter = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
+                throw new ChatRateLimitedException(extractAgentError(exception), retryAfter);
+            }
             if (request instanceof AgentStoryRequest && exception.getStatusCode().value() == 409) {
                 throw new StoryIndexNotReadyException(extractAgentError(exception));
             }
@@ -330,6 +339,22 @@ public class AiAgentClient {
 
         public AgentUnavailableException(String message) {
             super(message);
+        }
+    }
+
+    private static class ChatRateLimitedException extends ResponseStatusException {
+        private final HttpHeaders headers = new HttpHeaders();
+
+        ChatRateLimitedException(String message, String retryAfter) {
+            super(HttpStatus.TOO_MANY_REQUESTS, message);
+            if (StringUtils.hasText(retryAfter)) {
+                headers.set(HttpHeaders.RETRY_AFTER, retryAfter);
+            }
+        }
+
+        @Override
+        public HttpHeaders getHeaders() {
+            return headers;
         }
     }
 

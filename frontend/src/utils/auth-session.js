@@ -5,7 +5,7 @@ export const VIEWER_STORAGE_KEY = 'streamflex-viewer-id'
 
 export function resolveAuthAudience(pathname = '') {
   const targetPath = pathname || (typeof window !== 'undefined' ? window.location.pathname : '')
-  return targetPath.startsWith('/Flex/admin') ? 'admin' : 'user'
+  return /^\/flex\/admin(?:\/|$)/i.test(targetPath) ? 'admin' : 'user'
 }
 
 export function tokenStorageKeyForAudience(audience = 'user') {

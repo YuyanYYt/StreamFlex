@@ -51,9 +51,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="StreamFlex AI Agent", version="1.1.0", lifespan=lifespan)
 ResponseT = TypeVar("ResponseT")
-request_slots = asyncio.Semaphore(
-    max(1, int(os.environ.get("AI_MAX_CONCURRENT_REQUESTS", "8")))
-)
+request_limit = max(1, int(os.environ.get("AI_MAX_CONCURRENT_REQUESTS", "8")))
+request_slots = asyncio.Semaphore(request_limit)
+chat_limit = int(os.environ.get("AI_MAX_CONCURRENT_CHATS", max(1, request_limit // 2)))
+chat_slots = asyncio.Semaphore(max(1, min(chat_limit, request_limit - 1)))
 
 
 @lru_cache(maxsize=1)
@@ -134,21 +135,41 @@ def verify_internal_token(
 
 
 async def run_agent_call(
-    operation: Callable[[], ResponseT],
+    operation: Callable[[], ResponseT], *, chat: bool = False,
 ) -> ResponseT:
-    async with request_slots:
-        try:
-            return await asyncio.to_thread(operation)
-        except HTTPException:
-            raise
-        except Exception as exception:
-            logger.exception("AI Agent operation failed")
-            message = str(exception)
-            if "AuthenticationError" in message or "Error code: 401" in message:
-                detail = "方舟 API Key 无效、已失效或已被撤销"
-            else:
-                detail = "方舟模型调用失败，请检查 Agent 日志"
-            raise HTTPException(status_code=502, detail=detail) from exception
+    if chat:
+        if chat_slots.locked():
+            raise HTTPException(status_code=429, detail="AI 对话繁忙，请稍后重试")
+        await chat_slots.acquire()
+    try:
+        await request_slots.acquire()
+    except asyncio.CancelledError:
+        if chat:
+            chat_slots.release()
+        raise
+
+    def release_slots(completed):
+        request_slots.release()
+        if chat:
+            chat_slots.release()
+        if not completed.cancelled():
+            completed.exception()  # Retrieve a worker error even if the client has disconnected.
+
+    # Cancelling a request does not stop a synchronous provider call in its worker thread.
+    worker = asyncio.create_task(asyncio.to_thread(operation))
+    worker.add_done_callback(release_slots)
+    try:
+        return await asyncio.shield(worker)
+    except HTTPException:
+        raise
+    except Exception as exception:
+        logger.exception("AI Agent operation failed")
+        message = str(exception)
+        if "AuthenticationError" in message or "Error code: 401" in message:
+            detail = "方舟 API Key 无效、已失效或已被撤销"
+        else:
+            detail = "方舟模型调用失败，请检查 Agent 日志"
+        raise HTTPException(status_code=502, detail=detail) from exception
 
 
 @app.get("/health")
@@ -167,7 +188,7 @@ def health() -> dict[str, str | bool]:
     dependencies=[Depends(verify_internal_token)],
 )
 async def chat(request: ChatRequest) -> ChatResponse:
-    return await run_agent_call(lambda: get_agent().chat(request))
+    return await run_agent_call(lambda: get_agent().chat(request), chat=True)
 
 
 @app.post(
@@ -177,8 +198,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
 )
 async def story_chat(request: StoryChatRequest) -> StoryChatResponse:
     # Story chat has its own provider. Its availability is independent of the Ark agent.
-    async with request_slots:
-        return await asyncio.to_thread(answer_current_film, request)
+    return await run_agent_call(lambda: answer_current_film(request), chat=True)
 
 
 def answer_current_film(request: StoryChatRequest) -> StoryChatResponse:

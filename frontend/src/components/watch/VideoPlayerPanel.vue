@@ -1,147 +1,178 @@
 <template>
   <section v-if="detail" class="watch-panel">
-    <div class="watch-player" :class="{ 'watch-player--locked': detail.locked }">
-      <template v-if="!detail.locked">
-        <div
-          ref="stageRef"
-          class="watch-player__stage"
-          @pointermove.capture="handleTimelinePointer"
-          @pointerleave="leaveTimeline"
-          @pointerdown.capture="activeCue = null"
-        >
-          <video
-            v-if="playbackUrl"
-            :key="playbackUrl"
-            ref="videoRef"
-            controls
-            playsinline
-            preload="metadata"
-            :poster="detail.media.posterUrl"
-            :src="playbackUrl"
-            :style="{ '--timeline-markers': timelineMarkers }"
-            @play="handlePlay"
-            @durationchange="videoDuration = $event.target.duration"
-            @loadedmetadata="handleLoadedMetadata"
-            @timeupdate="handleTimeUpdate"
-            @seeking="handleSeeking"
-            @pause="handlePause"
-            @ended="handleEnded"
-            @error="reportPlaybackError"
-          />
-          <div v-else class="watch-player__status" role="status">
-            <p>{{ playbackError || '正在取得播放权限…' }}</p>
-            <button v-if="playbackError" class="ghost-button" type="button" @click="retryPlayback">重试</button>
-          </div>
-          <div
-            v-if="playedCues.length && (!isPlaying || overControls)"
-            class="watch-player__played-markers"
-            aria-hidden="true"
-          >
-            <span v-for="cue in playedCues" :key="cue.seconds" :style="{ left: `${cue.fraction * 100}%` }" />
-          </div>
-          <div
-            v-if="previewRequested && playbackUrl"
-            v-show="activeCue"
-            class="watch-player__preview"
-            :style="{ '--preview-position': previewPosition }"
-            role="tooltip"
-          >
-            <div class="watch-player__preview-frame">
-              <video
-                ref="previewRef"
-                :key="playbackUrl"
-                :src="playbackUrl"
-                :class="{ 'watch-player__preview-frame--ready': previewStatus === 'ready' }"
-                muted
-                playsinline
-                preload="metadata"
-                aria-hidden="true"
-                @loadedmetadata="seekPreview"
-                @loadeddata="showPreviewFrame"
-                @seeked="showPreviewFrame"
-                @error="previewStatus = 'unavailable'"
-              />
-              <span v-if="previewStatus === 'unavailable'">预览图暂不可用</span>
+    <section class="flagship-section" aria-labelledby="watch-film-title">
+      <div class="sec-wrap flagship-card">
+        <div class="case-meta-bar">
+          <span class="case-meta-id">SCREENING ROOM // {{ detail.media.type === 'series' ? 'SERIES' : 'FILM' }} · {{ detail.media.year }}</span>
+          <div class="metric-pills"><span v-for="label in [detail.media.region, detail.media.quality, detail.media.duration].filter(Boolean)" :key="label" class="metric-pill">{{ label }}</span></div>
+        </div>
+        <header class="flagship-title-row">
+          <h1 id="watch-film-title">{{ detail.media.title }}</h1>
+          <span>{{ detail.media.genres?.join(' / ') }}</span>
+        </header>
+        <div class="canvas-preview-frame">
+          <div class="preview-hud"><span>PLAYBACK // 视频放映</span><span class="live-dot">{{ screeningState }}</span></div>
+          <div class="watch-player" :class="{ 'watch-player--locked': detail.locked }">
+            <template v-if="!detail.locked">
+              <div
+                ref="stageRef"
+                class="watch-player__stage"
+                @pointermove.capture="handleTimelinePointer"
+                @pointerleave="leaveTimeline"
+                @pointerdown.capture="activeCue = null"
+              >
+                <video
+                  v-if="playbackUrl"
+                  :key="playbackUrl"
+                  ref="videoRef"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  :poster="archivePoster(detail.media)"
+                  :src="playbackUrl"
+                  :style="{ '--timeline-markers': timelineMarkers }"
+                  @play="handlePlay"
+                  @durationchange="videoDuration = $event.target.duration"
+                  @loadedmetadata="handleLoadedMetadata"
+                  @timeupdate="handleTimeUpdate"
+                  @seeking="handleSeeking"
+                  @pause="handlePause"
+                  @ended="handleEnded"
+                  @error="reportPlaybackError"
+                />
+                <div v-else class="watch-player__status" role="status">
+                  <p>{{ playbackError || '正在取得播放权限…' }}</p>
+                  <button v-if="playbackError" class="ghost-button" type="button" @click="retryPlayback">重试</button>
+                </div>
+                <div
+                  v-if="playedCues.length && (!isPlaying || overControls)"
+                  class="watch-player__played-markers"
+                  aria-hidden="true"
+                >
+                  <span v-for="cue in playedCues" :key="cue.seconds" :style="{ left: `${cue.fraction * 100}%` }" />
+                </div>
+                <div
+                  v-if="previewRequested && playbackUrl"
+                  v-show="activeCue"
+                  class="watch-player__preview"
+                  :style="{ '--preview-position': previewPosition }"
+                  role="tooltip"
+                >
+                  <div class="watch-player__preview-frame">
+                    <video
+                      ref="previewRef"
+                      :key="playbackUrl"
+                      :src="playbackUrl"
+                      :class="{ 'watch-player__preview-frame--ready': previewStatus === 'ready' }"
+                      muted
+                      playsinline
+                      preload="metadata"
+                      aria-hidden="true"
+                      @loadedmetadata="seekPreview"
+                      @loadeddata="showPreviewFrame"
+                      @seeked="showPreviewFrame"
+                      @error="previewStatus = 'unavailable'"
+                    />
+                    <span v-if="previewStatus === 'unavailable'">预览图暂不可用</span>
+                  </div>
+                  <div v-if="activeCue" class="watch-player__preview-copy">
+                    <time>{{ formatTimestamp(activeCue.seconds) }}</time>
+                    <strong>{{ activeCue.title }}</strong>
+                    <p v-if="activeCue.description">{{ activeCue.description }}</p>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <div v-else class="watch-player__locked">
+              <img :src="archivePoster(detail.media)" :alt="detail.media.title">
+              <div class="watch-player__locked-card">
+                <h3>该内容为会员专享</h3>
+                <p>开通 Pro 后即可解锁高清视频与完整播放体验。</p>
+                <button class="primary-button" type="button" @click="$emit('promote-vip')">
+                  去开通会员
+                </button>
+              </div>
             </div>
-            <div v-if="activeCue" class="watch-player__preview-copy">
-              <time>{{ formatTimestamp(activeCue.seconds) }}</time>
-              <strong>{{ activeCue.title }}</strong>
-              <p v-if="activeCue.description">{{ activeCue.description }}</p>
-            </div>
+          </div>
+
+          <div class="preview-hud film-readout">
+            <span>{{ detail.media.quality }}</span>
+            <span v-if="!detail.locked" aria-label="当前时间">{{ formatTimestamp(currentTime) }}<template v-if="Number.isFinite(videoDuration) && videoDuration > 0"> / {{ formatTimestamp(videoDuration) }}</template></span>
           </div>
         </div>
-      </template>
-
-      <div v-else class="watch-player__locked">
-        <img :src="detail.media.posterUrl" :alt="detail.media.title">
-        <div class="watch-player__locked-card">
-          <h3>该内容为会员专享</h3>
-          <p>开通 Pro 后即可解锁高清视频与完整播放体验。</p>
-          <button class="primary-button" type="button" @click="$emit('promote-vip')">
-            去开通会员
-          </button>
+        <div class="oasis-breakdown-grid">
+          <div class="breakdown-col"><small>CHANNEL // 频道</small><p>{{ detail.creatorName || 'StreamFlex' }} {{ detail.creatorFollowers }}</p></div>
+          <div class="breakdown-col"><small>VIEWS // 播放</small><p>{{ formatCount(detail.media.viewCount) }}</p></div>
+          <div class="breakdown-col"><small>DISCUSSION // 评论</small><p>{{ formatCount(detail.commentsCount) }}</p></div>
         </div>
+        <details v-if="detail.media.posterUrl" class="poster-sheet" @toggle="posterOpen = $event.target.open">
+          <summary>海报切片 / POSTER STUDY</summary>
+          <PosterSlicer v-if="posterOpen" :media="detail.media" />
+        </details>
       </div>
-    </div>
-
-    <div class="watch-panel__meta">
-      <div>
-        <p class="eyebrow">{{ detail.media.year }} · {{ detail.media.region }} · {{ detail.media.quality }}</p>
-        <h1>{{ detail.media.title }}</h1>
-        <p class="watch-panel__description">{{ detail.media.description }}</p>
-        <div class="tag-row tag-row--light">
-          <span v-for="tag in detail.media.tags" :key="tag" class="tag-chip tag-chip--light">#{{ tag }}</span>
-        </div>
-        <div class="tag-row watch-panel__actions">
-          <button
-            class="ghost-button"
-            type="button"
-            data-testid="media-like"
-            :disabled="togglingLike"
-            @click="$emit('toggle-like')"
-          >
-            <i :class="detail.liked ? 'fa-solid fa-thumbs-up' : 'fa-regular fa-thumbs-up'"></i>
-            {{ detail.liked ? '已点赞' : '点赞' }} · {{ detail.likeCount || 0 }}
-          </button>
-          <button class="ghost-button" type="button" @click="$emit('toggle-favorite')">
-            <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
-            {{ detail.favorited ? '已收藏' : '收藏' }}
-          </button>
-          <button class="ghost-button" type="button" @click="share">
-            <i class="fa-solid fa-share-nodes"></i>
-            分享
-          </button>
-        </div>
+    </section>
+    <div class="section-boundary" aria-hidden="true"><canvas class="boundary-canvas" data-from="#16171A" data-to="#F3F1EC"></canvas></div>
+    <section class="film-paper">
+      <div class="reader-grid">
+        <aside class="reader-toc" aria-label="影片导航">
+          <div class="toc-progress-box"><span>{{ chapters.length ? '影片章节' : '片档索引' }}</span><strong>{{ chapters.length || '' }}</strong></div>
+          <nav class="toc-list" aria-label="片档索引与时间点">
+            <template v-if="chapters.length">
+              <button v-for="(chapter, index) in chapters" :key="chapter.startSeconds + ':' + index" type="button" class="toc-link"
+                :class="{ 'is-active': index === activeChapter }" :aria-current="index === activeChapter ? 'step' : undefined"
+                :disabled="!playbackUrl" @click="seekTo(chapter.startSeconds, true)">
+                <time class="toc-idx">{{ formatTimestamp(chapter.startSeconds) }}</time>{{ chapter.title }}
+              </button>
+            </template>
+            <template v-else>
+              <a href="#film-dossier" class="toc-link" @click.prevent="scrollToSection('film-dossier')"><span class="toc-idx">01</span>影片档案</a>
+              <a href="#film-discussion" class="toc-link" @click.prevent="scrollToSection('film-discussion')"><span class="toc-idx">02</span>评论区</a>
+            </template>
+          </nav>
+        </aside>
+        <article id="film-dossier" class="article-shell">
+          <header class="article-header">
+            <div class="article-meta"><span class="tag-accent">FILM NOTES</span><span>{{ detail.media.badge }}</span><span>{{ detail.media.tags?.join(' / ') }}</span></div>
+            <h2 class="article-title">影片档案</h2>
+            <p class="article-deck">{{ detail.media.description || detail.media.subtitle }}</p>
+          </header>
+          <div class="tag-row watch-panel__actions">
+            <button
+              class="ghost-button"
+              type="button"
+              data-testid="media-like"
+              :aria-pressed="detail.liked"
+              :disabled="togglingLike"
+              @click="$emit('toggle-like')"
+            >
+              <i :class="detail.liked ? 'fa-solid fa-thumbs-up' : 'fa-regular fa-thumbs-up'"></i>
+              {{ detail.liked ? '已点赞' : '点赞' }} · {{ detail.likeCount || 0 }}
+            </button>
+            <button class="ghost-button" type="button" :aria-pressed="detail.favorited" @click="$emit('toggle-favorite')">
+              <i :class="detail.favorited ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
+              {{ detail.favorited ? '已收藏' : '收藏' }}
+            </button>
+            <button class="ghost-button" type="button" @click="share">
+              <i class="fa-solid fa-share-nodes"></i>
+              分享
+            </button>
+          </div>
+        </article>
       </div>
-
-      <div class="watch-panel__sidebar">
-        <div class="watch-metric">
-          <span>频道</span>
-          <strong>{{ detail.creatorName }}</strong>
-          <small>{{ detail.creatorFollowers }}</small>
-        </div>
-        <div class="watch-metric">
-          <span>评论数</span>
-          <strong>{{ detail.commentsCount }}</strong>
-          <small>{{ detail.media.badge }}</small>
-        </div>
-        <div class="watch-metric">
-          <span>播放量</span>
-          <strong>{{ detail.media.viewCount }}</strong>
-          <small>热度持续上升</small>
-        </div>
-      </div>
-    </div>
+    </section>
   </section>
 </template>
 
 <script setup>
+import { archivePoster } from '@/components/gallery/posters'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import PosterSlicer from './PosterSlicer.vue'
 import http from '@/api/http'
 import { usePlaybackAccess } from '@/composables/usePlaybackAccess'
 import { useWatchStore } from '@/stores/watch'
 import { useToastStore } from '@/stores/toast'
-import { formatTimestamp } from '@/utils/formatters'
+import { formatCount, formatTimestamp } from '@/utils/formatters'
 
 const props = defineProps({
   detail: {
@@ -188,6 +219,13 @@ const videoRef = ref(null)
 const stageRef = ref(null)
 const previewRef = ref(null)
 const currentTime = ref(0)
+const posterOpen = ref(false)
+const chapters = computed(() => props.detail?.locked ? [] : props.outline?.chapters || [])
+const activeChapter = computed(() => chapters.value.findIndex((chapter, index) => (
+  currentTime.value >= chapter.startSeconds && currentTime.value < (chapters.value[index + 1]?.startSeconds ?? Infinity)
+)))
+function scrollToSection(id) { document.getElementById(id)?.scrollIntoView({ block: 'start' }) }
+
 const videoDuration = ref(0)
 const isPlaying = ref(false)
 const overControls = ref(false)
@@ -245,6 +283,14 @@ const {
   return http.post(`/media/${encodeURIComponent(mediaId)}/playback`, null, { signal })
 })
 
+const screeningState = computed(() => {
+  if (props.detail?.locked) return '会员专享'
+  if (playbackError.value) return '播放异常'
+  if (!playbackUrl.value) return '正在准备'
+  if (isPlaying.value) return '正在播放'
+  return currentTime.value > 0 ? '已暂停' : '待映'
+})
+
 const playbackStore = useWatchStore()
 watch(playbackUrl, (url) => {
   playbackStore.playbackUrl = url || ''
@@ -270,6 +316,7 @@ watch(
   () => props.detail?.media?.id,
   () => {
     currentTime.value = 0
+    posterOpen.value = false
     pendingSeek = null
   }
 )
@@ -401,7 +448,8 @@ function seekTo(seconds, autoplay = false) {
   if (autoplay) {
     video.play().catch(() => {})
   }
-  stageRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  stageRef.value?.scrollIntoView({ behavior, block: 'center' })
 }
 
 function toggleFullscreen() {
@@ -492,7 +540,7 @@ function handleKeydown(event) {
 .watch-player__stage {
   position: relative;
   line-height: 0;
-  background: #020617;
+  background: #0b0c0e;
 }
 
 .watch-player__status {
@@ -503,7 +551,7 @@ function handleKeydown(event) {
 /* The whole player always fits under the header, so its controls never fall below the fold. */
 .watch-player__stage > video {
   display: block;
-  max-height: calc(100vh - var(--header-height) - 3.5rem);
+  max-height: max(185px, calc(100svh - 255px));
   object-fit: contain;
 }
 
@@ -547,7 +595,7 @@ function handleKeydown(event) {
   transform: translateX(-50%);
   overflow: hidden;
   border: 1px solid #ffffff24;
-  border-radius: 9px;
+  border-radius: 3px;
   background: #171717;
   color: #fff;
   box-shadow: 0 4px 16px #0008;
@@ -590,3 +638,6 @@ function handleKeydown(event) {
   margin-top: 1.2rem;
 }
 </style>
+
+<style scoped src="./screening-room.css"></style>
+<style scoped src="./film-exhibit.css"></style>

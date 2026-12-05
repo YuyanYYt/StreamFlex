@@ -387,6 +387,7 @@ class VideoIndexPipelineTests {
         MockMultipartFile file = new MockMultipartFile("file", filename, "video/mp4", content);
         return objectMapper.readTree(mockMvc.perform(multipart("/api/admin/uploads/video/jobs")
                 .file(file)
+                .content(content)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
             .andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString());

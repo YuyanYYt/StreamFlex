@@ -15,6 +15,7 @@ import com.streamflex.backend.repository.PaymentEventRepository;
 import com.streamflex.backend.repository.PaymentOrderRepository;
 import com.streamflex.backend.repository.UserRepository;
 import com.streamflex.backend.repository.VipPlanRepository;
+import com.streamflex.backend.repository.WatchHistoryRepository;
 import jakarta.validation.Validation;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -61,6 +62,17 @@ class BackendBoundaryRegressionTests {
     }
 
     @Test
+    void largeMultipartFilesAreAllowedForVideoAndStillRejectedForPosters() {
+        var storage = new FileStorageService(new StorageProperties("target/test-storage"));
+        var file = mock(org.springframework.web.multipart.MultipartFile.class);
+        when(file.getSize()).thenReturn(11L * 1024 * 1024 * 1024);
+        when(file.getContentType()).thenReturn("video/mp4");
+        assertDoesNotThrow(() -> storage.validateVideo(file));
+        when(file.getContentType()).thenReturn("image/png");
+        assertBadRequest(() -> storage.storePoster(file));
+    }
+
+    @Test
     void postersRejectHtmlAndActiveSvgEvenWhenMimeClaimsImage() throws Exception {
         var storage = storage();
         assertBadRequest(() -> storage.storePoster(new MockMultipartFile("file", "cover.html", "image/png",
@@ -96,7 +108,8 @@ class BackendBoundaryRegressionTests {
         when(repository.existsById("u-admin")).thenReturn(true);
         when(repository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         var encoder = new BCryptPasswordEncoder(4);
-        var users = new UserService(repository, encoder, mock(SeedDataService.class), new BootstrapProperties());
+        var users = new UserService(repository, mock(WatchHistoryRepository.class), encoder,
+            mock(SeedDataService.class), new BootstrapProperties());
         var request = new RegisterRequest("测试用户", "chinese@example.test", "汉".repeat(25), null);
         var error = assertThrows(ResponseStatusException.class, () -> users.register(request));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());

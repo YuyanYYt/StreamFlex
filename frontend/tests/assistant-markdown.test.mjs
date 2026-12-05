@@ -3,6 +3,10 @@ import test from 'node:test'
 import { renderAssistantMarkdown } from '../src/utils/assistantMarkdown.js'
 import { citationCards } from '../src/utils/citationCards.js'
 
+test('an empty assistant response and citations render safely', () => {
+  assert.equal(renderAssistantMarkdown(null, null), '')
+})
+
 test('adjacent lines share one timeline card while all inline links keep their precise targets', () => {
   const citations = [
     { id: 'C14', startSeconds: 453, endSeconds: 453.6, title: '我们离开这里' },

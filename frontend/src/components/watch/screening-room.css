@@ -1,0 +1,59 @@
+.watch-panel {
+  display:grid;
+  gap:0;
+  min-width:0;
+  color:var(--ink);
+  background:var(--paper);
+}
+.watch-player { min-width: 0; border: 1px solid #383a3c; border-radius: 2px; background: #0b0c0e; box-shadow: none; }
+.watch-player video { background: #0b0c0e; }
+.watch-player__status,
+.watch-player__locked {
+  min-height: 176px;
+  aspect-ratio: 16 / 9;
+  max-height: max(185px, calc(100svh - var(--header-height, 72px) - 9.5rem));
+}
+.watch-player__status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #f3f1ec;
+  font: .88rem / 1.6 var(--font-mono);
+}
+.watch-player__status p { margin: 0; }
+.watch-player__status button,
+.watch-player__locked-card button {
+  border: 1px solid #d8d8cf;
+  border-radius: 3px;
+  background: #f3f1ec;
+  color: #16171a;
+  box-shadow: none;
+}
+.watch-player__locked { width: 100%; }
+.watch-player__locked img { filter: grayscale(.5) brightness(.41) blur(3px); }
+.watch-player__locked-card {
+  padding: clamp(13px, 3vw, 25px);
+  border: 1px solid #dadad24a;
+  border-radius: 4px;
+  color: #f3f1ec;
+  background: #141518e8;
+}
+.watch-player__locked-card p { margin: 0 0 .8rem; color: #d4d2cb; }
+.watch-panel__actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.watch-panel__actions button {
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid #aaa99f;
+  border-radius: 3px;
+  background: transparent;
+  color: #2a2c28;
+  font-size: .8rem;
+  box-shadow: none;
+}
+.watch-panel__actions button[aria-pressed=true],
+.watch-panel__actions button:hover { background: #252923; color: #fff; }
+
+.film-readout { font-variant-numeric:tabular-nums; }
+#film-dossier{scroll-margin-top:85px;}

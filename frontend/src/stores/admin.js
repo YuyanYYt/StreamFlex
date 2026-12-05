@@ -191,7 +191,8 @@ export const useAdminStore = defineStore('admin', {
           headers: {
             'Content-Type': 'multipart/form-data'
           },
-          timeout: 600000,
+          // The transfer may take longer than ten minutes for a full-length film.
+          timeout: 0,
           onUploadProgress: (event) => {
             if (!event.total) {
               return
@@ -235,7 +236,7 @@ export const useAdminStore = defineStore('admin', {
           failures = 0
         } catch (error) {
           failures += 1
-          if (failures >= INDEX_POLL_MAX_FAILURES || error.response?.status === 404) {
+          if (failures >= INDEX_POLL_MAX_FAILURES || [401, 403, 404].includes(error.response?.status)) {
             throw new Error(resolveErrorMessage(error, '无法获取视频解析进度'))
           }
           continue

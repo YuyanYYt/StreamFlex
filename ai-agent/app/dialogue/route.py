@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
-from functools import lru_cache
 import hashlib
 import json
 import math
@@ -21,6 +20,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from ..causal.cloud import file_digest
 from .provider import ArkError, PLAYBACK_FINAL_MODEL, PLAYBACK_GATE_MODEL, TEXT_COMPARISONS, final_effort
 from .presentation import VIEWER_STYLE, clean_prose, matches_viewer_language, read_answer, viewer_language
 from time import monotonic
@@ -77,15 +77,6 @@ def json_object(text, *, reject_arrays=False):
     raise ValueError("The evidence controller returned no JSON object")
 
 
-@lru_cache(maxsize=4)
-def file_sha(path, size, mtime, ctime):
-    h = hashlib.sha256()
-    with Path(path).open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 @dataclass
 class Row:
     id: str
@@ -109,12 +100,9 @@ class Index:
         self.path = Path(database).resolve()
         self.media = Path(media).resolve()
         self.pg_store = pg_store
-        def source_checksum():
-            stat = self.media.stat()
-            return file_sha(self.media, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
-            checksum = pool.submit(source_checksum)
+            checksum = pool.submit(file_digest, self.media)
             if pg_store is not None:
                 self.meta, items = pg_store.load()
             else:

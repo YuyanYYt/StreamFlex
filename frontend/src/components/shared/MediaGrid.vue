@@ -1,5 +1,5 @@
 <template>
-  <div class="media-grid" :class="`media-grid--${layout}`">
+  <div v-if="items.length" class="media-grid" :class="`media-grid--${layout}`">
     <MediaCard
       v-for="media in items"
       :key="media.id"
@@ -8,9 +8,9 @@
       :progress-percent="resolveProgress(media.id)"
     />
   </div>
-  <div v-if="!items.length" class="empty-state">
-    <h3>暂时没有匹配内容</h3>
-    <p>换个关键词或筛选条件试试看。</p>
+  <div v-else class="empty-state">
+    <h3>{{ emptyTitle }}</h3>
+    <p v-if="emptyDescription">{{ emptyDescription }}</p>
   </div>
 </template>
 
@@ -18,6 +18,8 @@
 import MediaCard from '@/components/shared/MediaCard.vue'
 
 const props = defineProps({
+  emptyTitle: { type: String, default: '暂无匹配内容' },
+  emptyDescription: { type: String, default: '' },
   items: {
     type: Array,
     default: () => []
@@ -36,3 +38,14 @@ function resolveProgress(mediaId) {
   return props.progressMap[mediaId] || 0
 }
 </script>
+
+<style scoped>
+.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%,210px), 1fr)); gap: clamp(22px,3vw,42px) clamp(12px,1.8vw,26px); }
+.media-grid--list { grid-template-columns: minmax(0,1fr); gap: 0; }
+@media (max-width: 660px) {
+  .media-grid--grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 325px) {
+  .media-grid--grid { grid-template-columns: minmax(0,1fr); }
+}
+</style>

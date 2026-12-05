@@ -11,6 +11,7 @@ export function usePlaybackAccess(source, requestAccess, startDelay = 0) {
     let timer
     let controller
     let active = true
+    let retryDelay = 5000
     url.value = ''
     error.value = ''
     loading.value = Boolean(key)
@@ -38,12 +39,19 @@ export function usePlaybackAccess(source, requestAccess, startDelay = 0) {
         const { data } = await requestAccess(key, request.signal)
         if (!active || request.signal.aborted) return
         url.value = data.url
+        retryDelay = 5000
         if (data.expiresInSeconds > 0) {
           // Renew the stream cookie without changing a playing video's src.
           timer = setTimeout(refresh, Math.max(1, data.expiresInSeconds - 30) * 1000)
         }
       } catch (failure) {
-        if (active && !request.signal.aborted) {
+        if (!active || request.signal.aborted) return
+        const status = failure.response?.status
+        if (url.value && (!status || status === 408 || status === 429 || status >= 500)) {
+          // A failed renewal can leave already buffered media and the existing cookie usable.
+          timer = setTimeout(refresh, retryDelay)
+          retryDelay = Math.min(30000, retryDelay * 2)
+        } else {
           showError(failure.response?.data?.message || '暂时无法取得播放权限')
         }
       } finally {

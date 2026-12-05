@@ -1,0 +1,174 @@
+/* Original EXP-01 HUD, stage, and SANDBOX TUNER from fo9c/fo9c.me lab.html. */
+.exp-hud-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: rgba(11, 12, 14, 0.56);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.07em;
+}
+
+.exp-tag {
+  color: rgba(244, 242, 238, 0.78);
+}
+
+.exp-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--green);
+  white-space: nowrap;
+}
+
+.exp-live-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.85);
+}
+
+.exp-stage {
+  position: relative;
+  height: 310px;
+  background: #111214;
+  overflow: hidden;
+}
+
+.exp-span-12 .exp-stage {
+  height: 340px;
+}
+
+.exp-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.exp-stage-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(11, 12, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: rgba(244, 242, 238, 0.62);
+  pointer-events: none;
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.05);
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.modal-btn:hover {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--paper);
+}
+
+.modal-controls {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+  padding: 20px 24px 24px;
+  background: #1A1C21;
+}
+
+.slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.slider-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.slider-label-row span:first-child {
+  color: rgba(244, 242, 238, 0.78);
+  letter-spacing: 0.04em;
+}
+
+.slider-val {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.slider-group input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  outline: none;
+  cursor: pointer;
+}
+
+.slider-group input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--green);
+  border: 2px solid #111214;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.7);
+  cursor: pointer;
+}
+
+.slider-group input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--green);
+  border: 2px solid #111214;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.7);
+  cursor: pointer;
+}
+.ai-lab { overflow: hidden; border: 1px solid #414449; border-radius: 8px; background: #16171a; color: #f4f2ee; }
+.exp-hud-top { padding: 8px 10px; font-size: 9px; }
+.exp-stage { height: clamp(70px, 11vh, 101px); }
+.exp-stage canvas { touch-action: pan-y; }
+.exp-stage-hint { right: auto; font-size: 8px; }
+.ai-lab__footer { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 8px 10px; border-top: 1px solid #ffffff16; background: #181a1e; }
+.ai-lab__footer strong { font: 600 clamp(12px, 2.8vw, 16px)/1.25 var(--font-display); letter-spacing: -.025em; }
+.modal-btn { padding: 0 8px; height: 26px; font-size: 10px; color: #f4f2ee; }
+.modal-controls { grid-template-columns: 1fr; padding: 9px; gap: 6px; }
+.slider-group { padding: 7px 10px; gap: 7px; }
+.slider-group input { margin: 0; }
+@media(max-height: 560px) { .exp-stage { height: 68px; } }

@@ -78,19 +78,19 @@ function handleWheel(event) {
 
 .assistant-markdown :deep(blockquote) {
   padding-inline-start: 0.65rem;
-  border-inline-start: 2px solid #cbd5e1;
-  color: var(--text-soft);
+  border-inline-start: 2px solid #a6afa0;
+  color: var(--ai-muted);
 }
 
 .assistant-markdown :deep(a[href]) {
-  color: #1d4ed8;
+  color: #1f653c;
   text-underline-offset: 0.16em;
 }
 
 .assistant-markdown :deep(.assistant-markdown__clip) {
   font-weight: 700;
   text-decoration: underline;
-  text-decoration-color: #93b5ef;
+  text-decoration-color: #7e9e81;
 }
 
 .assistant-markdown :deep(.assistant-markdown__clip:hover) {
@@ -100,20 +100,20 @@ function handleWheel(event) {
 .assistant-markdown :deep(code) {
   padding: 0.08em 0.27em;
   border-radius: 0.25em;
-  background: #e8edf4;
+  background: #e6e4dc;
   font-size: 0.86em;
 }
 
 .assistant-markdown :deep(:is(pre, .assistant-markdown__table)) {
   max-width: 100%;
   overflow-x: auto;
-  border: 1px solid #e2e8f0;
-  border-radius: 0.5rem;
+  border: 1px solid var(--ai-line);
+  border-radius: 0.25rem;
 }
 
 .assistant-markdown :deep(pre) {
   padding: 0.55rem 0.65rem;
-  background: #f1f5f9;
+  background: #ebe9e1;
   white-space: pre;
 }
 
@@ -132,12 +132,12 @@ function handleWheel(event) {
 .assistant-markdown :deep(:is(th, td)) {
   min-width: 6ch;
   padding: 0.32rem 0.48rem;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--ai-line);
   text-align: start;
 }
 
 .assistant-markdown :deep(th) {
-  background: #f1f5f9;
+  background: #ebe9e1;
 }
 
 .assistant-markdown :deep(tbody tr:last-child td) {
@@ -146,6 +146,6 @@ function handleWheel(event) {
 
 .assistant-markdown :deep(hr) {
   border: 0;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--ai-line);
 }
 </style>

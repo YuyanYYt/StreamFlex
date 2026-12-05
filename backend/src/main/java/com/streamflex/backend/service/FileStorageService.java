@@ -5,12 +5,10 @@ import com.streamflex.backend.dto.UploadResponse;
 import jakarta.annotation.PostConstruct;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -54,7 +52,11 @@ public class FileStorageService {
     }
 
     public UploadResponse storePoster(MultipartFile file) {
-        validateFile(file, POSTER_TYPES, 2 * 1024 * 1024L, "请上传 JPG、PNG、WEBP 或 SVG 图片，大小不超过 2MB");
+        String requirements = "请上传 JPG、PNG、WEBP 或 SVG 图片，大小不超过 2MB";
+        validateFile(file, POSTER_TYPES, requirements);
+        if (file.getSize() > 2 * 1024 * 1024L) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, requirements);
+        }
         PosterFormat format = validatePoster(file);
         return store(file, posterDirectory, "/uploads/posters/", format.extension(), format.contentType()).response();
     }
@@ -65,7 +67,7 @@ public class FileStorageService {
     }
 
     public void validateVideo(MultipartFile file) {
-        validateFile(file, VIDEO_TYPES, 500 * 1024 * 1024L, "请上传 MP4 或 WEBM 视频，大小不超过 500MB");
+        validateFile(file, VIDEO_TYPES, "请上传 MP4 或 WEBM 视频");
     }
 
     public void deleteStoredFile(Path path) {
@@ -100,10 +102,13 @@ public class FileStorageService {
         String filename = UUID.randomUUID().toString().replace("-", "") + extension;
         Path targetPath = targetDirectory.resolve(filename).normalize();
 
-        try (InputStream inputStream = file.getInputStream()) {
-            Files.copy(inputStream, targetPath, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException exception) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "文件保存失败");
+        long size = file.getSize();
+        try {
+            // The servlet container can move its disk-backed part directly into storage.
+            file.transferTo(targetPath.toFile());
+        } catch (IOException | IllegalStateException exception) {
+            deleteStoredFile(targetPath);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "文件保存失败", exception);
         }
 
         return new StoredUpload(
@@ -111,13 +116,13 @@ public class FileStorageService {
                 publicPrefix + filename,
                 filename,
                 contentType,
-                file.getSize()
+                size
             ),
             targetPath
         );
     }
 
-    private void validateFile(MultipartFile file, Set<String> allowedContentTypes, long maxSize, String errorMessage) {
+    private void validateFile(MultipartFile file, Set<String> allowedContentTypes, String errorMessage) {
         if (file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择要上传的文件");
         }
@@ -127,9 +132,6 @@ public class FileStorageService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, errorMessage);
         }
 
-        if (file.getSize() > maxSize) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, errorMessage);
-        }
     }
 
     private String extractExtension(String originalFilename) {
