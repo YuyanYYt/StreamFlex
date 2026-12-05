@@ -19,7 +19,8 @@ from .ingest import build, LITE
 from .provider import EMBED_MODEL, PLAYBACK_FINAL_MODEL, PLAYBACK_GATE_MODEL, TEXT_COMPARISONS, Provider
 from .presentation import bind_phrases, clean_prose, dialogue_phrase_span, phrase_ranges
 from .route import explicit_time, save
-from .store import PgStore, publish
+from .schema import ALL_EVIDENCE, FRAME_ONLY
+from .store import PgStore, publish, reuse_frame_index
 
 
 @contextmanager
@@ -37,7 +38,8 @@ def manifest(dsn, sha):
     except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         return None
     if row and row[1].get("ready") == "1" and row[1].get("embedding_model") == EMBED_MODEL:
-        return {"source_sha256": sha, "evidence_version": row[0], "version_key":row[2]}
+        return {"source_sha256": sha, "evidence_version": row[0], "version_key": row[2],
+                "embedding_scope": row[1].get("embedding_scope", ALL_EVIDENCE)}
     return None
 
 
@@ -83,15 +85,30 @@ def index_film(title, local_path, progress, *, force=False):
         save(Path(state["folder"])/"publication.json", receipt)
         return {"receipt": {"source_sha256": sha, "evidence_version": state["checked"]["index_sha256"]}}
 
+    def reuse_version(state):
+        if _source(local_path, title).sha256 != sha:
+            raise ValueError("建库期间原片发生变化")
+        progress("STORY_PUBLISH", 97, "复用已入库的原画帧向量与全部原始证据")
+        with film_lock(dsn, "publish:" + sha):
+            version = reuse_frame_index(source, state["current"], dsn)
+        return {"receipt": {"source_sha256": sha, "evidence_version": version}}
+
+    def choose_version(state):
+        current = state["current"]
+        if force or not current:
+            return "build_candidate"
+        return END if current["embedding_scope"] == FRAME_ONLY else "reuse_version"
+
     graph = StateGraph(PublicationState)
     graph.add_node("inspect_version", inspect_version)
     graph.add_node("build_candidate", build_candidate)
     graph.add_node("publish_version", publish_version)
+    graph.add_node("reuse_version", reuse_version)
     graph.add_edge(START, "inspect_version")
-    graph.add_conditional_edges("inspect_version", lambda state: bool(state["current"]) and not force,
-                                {True: END, False: "build_candidate"})
+    graph.add_conditional_edges("inspect_version", choose_version, [END, "build_candidate", "reuse_version"])
     graph.add_edge("build_candidate", "publish_version")
     graph.add_edge("publish_version", END)
+    graph.add_edge("reuse_version", END)
     with film_lock(dsn, "build:"+sha):
         return graph.compile(name="publish_film").invoke({})["receipt"]
 

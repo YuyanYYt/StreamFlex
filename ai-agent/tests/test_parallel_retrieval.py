@@ -36,7 +36,7 @@ class ParallelRetrievalTests(unittest.TestCase):
             video.write_bytes(b"story")
             sha = hashlib.sha256(b"story").hexdigest()
             loading = Barrier(2)
-            scores = {"a": 0.7555555, "b": 0.68, "c": 0.8}
+            scores = {"frame:2000": 0.36, "frame:4000": 0.35, "frame:9000": 0.29}
 
             class Store:
                 def load(self):
@@ -48,6 +48,8 @@ class ParallelRetrievalTests(unittest.TestCase):
                             for index, (label, body) in enumerate([
                                 ("a", "孩子上学"), ("b", "孩子上学去"), ("c", "黄昏的村庄"),
                             ])]
+                    rows.extend(dict(id=f"frame:{time}", kind="frame", start_ms=time, end_ms=time + 1,
+                                     body="", asset_path="", source="原画帧") for time in (2000, 4000, 9000))
                     return meta, rows
 
                 def similarities(self, vector, source):
@@ -77,7 +79,9 @@ class ParallelRetrievalTests(unittest.TestCase):
             with patch.object(index, "keyword_scores", side_effect=keywords):
                 concurrent, _, _ = route.retrieve(index, "孩子上学", embed)
             self.assertEqual(concurrent, serial)
-            self.assertEqual([row.id for row, _ in concurrent], ["c", "a", "b"])
+            self.assertEqual([row.id for row, _ in concurrent], ["frame:2000", "a", "b"])
+            self.assertEqual([(score["vector"], score["keyword"]) for _, score in concurrent],
+                             [(True, False), (False, True), (False, True)])
 
     def test_index_shares_source_digest_and_rechecks_a_same_size_replacement(self):
         with TemporaryDirectory() as tmp:
@@ -104,6 +108,36 @@ class ParallelRetrievalTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Source video checksum differs"):
                     route.Index(root / "unused.sqlite", video, pg_store=store)
                 self.assertEqual(file_reads.call_count, 2)
+
+    def test_frame_expansion_keeps_all_overlapping_clips_and_pinned_sources(self):
+        def record(ident, kind, start, end, text=""):
+            return dict(id=ident, kind=kind, start_ms=start, end_ms=end, body=text, asset_path="", source=kind)
+
+        with TemporaryDirectory() as tmp:
+            video = Path(tmp) / "original.mp4"
+            video.write_bytes(b"story")
+            sha = hashlib.sha256(b"story").hexdigest()
+            store = Mock()
+            store.load.return_value = (
+                {"ready": "1", "embedding_model": "doubao-embedding-vision-251215", "source_sha256": sha,
+                 "duration_ms": "30000", "video_end_ms": "30000", "embedding_scope": "frames"},
+                [record("frame", "frame", 4000, 4001), record("scene", "scene", 0, 27000),
+                 record("before", "clip", 2000, 4000), record("crosses", "clip", 3000, 5000),
+                 record("same", "clip", 4000, 6000), record("next", "clip", 5000, 7000),
+                 record("after", "clip", 6000, 8000), record("subtitle", "subtitle", 3950, 4100, "快走"),
+                 record("source", "asr", 9700, 9900, "来源关系指定的原话")],
+            )
+            store.source_links.return_value = [("frame", "source")]
+            index = route.Index(Path(tmp) / "unused.sqlite", video, pg_store=store)
+            frame = index.by_id["frame"]
+            rows = index.related_evidence(frame, index.source_links([frame]))
+            store.source_links.assert_called_once_with(["frame"])
+            self.assertEqual([row.id for row in rows if row.kind == "clip"], ["crosses", "same", "next"])
+            self.assertEqual({row.id for row in rows if row.kind in route.RAW_TEXT}, {"subtitle", "source"})
+            windows = route.review_targets(index, {"E1": index.by_id["crosses"]}, [{"ref": "E1"}])
+            self.assertEqual(windows[0]["mode"], "video")
+            self.assertLess(windows[0]["left"], 4000)
+            self.assertGreater(windows[0]["right"], 4000)
 
     def test_missing_frame_exports_remain_in_planned_time_order(self):
         with TemporaryDirectory() as tmp:

@@ -15,6 +15,7 @@ from app.dialogue import film_lock
 from app.dialogue.ingest import seal
 from app.dialogue.provider import EMBED_MODEL
 from app.dialogue.route import save
+from app.dialogue.schema import ALL_EVIDENCE
 from app.dialogue.store import publish
 
 
@@ -49,7 +50,7 @@ def install(original, snapshot):
                     db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",(key,value))
                 if meta.get("audio_path"):
                     db.execute("UPDATE meta SET value=? WHERE key='audio_path'",(retain(Path(meta["audio_path"])),))
-            verified=seal(db,source,imported=True)
+            verified=seal(db,source,imported=True,embedding_scope=meta.get("embedding_scope", ALL_EVIDENCE))
         with film_lock(dsn,"publish:"+source.sha256):
             report=publish(destination,verified,dsn)
         save(directory/"publication.json",report)

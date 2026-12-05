@@ -1,5 +1,6 @@
 """Atomically publish immutable evidence generations and search a pinned version."""
 from contextlib import closing
+import hashlib
 from pathlib import Path
 import json
 import sqlite3
@@ -10,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .provider import DIMENSIONS, EMBED_MODEL
+from .schema import ALL_EVIDENCE, FRAME_ONLY
 
 
 SCHEMA = """
@@ -32,8 +34,8 @@ CREATE TABLE IF NOT EXISTS film_evidence (
     asset_path text NOT NULL,
     source text NOT NULL,
     source_ref text NOT NULL,
-    embedding_model text NOT NULL,
-    embedding vector(2048) NOT NULL,
+    embedding_model text,
+    embedding vector(2048),
     PRIMARY KEY (version_key,id),
     CHECK (start_ms >= 0 AND end_ms > start_ms)
 );
@@ -63,15 +65,43 @@ def vector_text(vector):
     return "[" + ",".join(format(value, ".9g") for value in vector) + "]"
 
 
+def prepare_publication(pg):
+    pg.execute("SELECT pg_advisory_xact_lock(hashtext('streamflex:dialogue:schema'))")
+    pg.execute("CREATE SCHEMA IF NOT EXISTS story_dialogue")
+    pg.execute("SET LOCAL search_path TO story_dialogue, public")
+    pg.execute(SCHEMA)
+    old_constraints = pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='film_evidence'::regclass
+        AND attname IN ('embedding','embedding_model') AND attnotnull""").fetchone()
+    if old_constraints:
+        pg.execute("ALTER TABLE film_evidence ALTER COLUMN embedding DROP NOT NULL, ALTER COLUMN embedding_model DROP NOT NULL")
+
+
+def verify_version(pg, key, groups, scope):
+    counts = pg.execute("""SELECT kind,count(*),count(embedding),min(vector_dims(embedding)),max(vector_dims(embedding)),
+           count(*) FILTER (WHERE embedding_model IS DISTINCT FROM CASE WHEN embedding IS NOT NULL THEN %s END)
+           FROM film_evidence WHERE version_key=%s GROUP BY kind""", (EMBED_MODEL,key)).fetchall()
+    if {kind: rows for kind, rows, *_ in counts} != groups or not groups.get("frame"):
+        raise RuntimeError("PostgreSQL evidence failed row verification")
+    for kind, rows, vectors, low, high, wrong_model in counts:
+        expected = rows if scope == ALL_EVIDENCE or kind == "frame" else 0
+        if vectors != expected or wrong_model or (expected and (low != DIMENSIONS or high != DIMENSIONS)):
+            raise RuntimeError(f"PostgreSQL evidence failed vector verification for {kind}")
+    return sum(row[2] for row in counts)
+
+
+def activate(pg, sha, key):
+    pg.execute("""INSERT INTO current_version VALUES (%s,%s)
+                ON CONFLICT(source_sha256) DO UPDATE SET version_key=EXCLUDED.version_key""", (sha,key))
+
+
 def publish(sqlite_path, seal, dsn):
     sha = seal["source_sha256"]
     with closing(sqlite3.connect(Path(sqlite_path).resolve().as_uri() + "?mode=ro", uri=True)) as local, psycopg.connect(dsn) as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext('streamflex:dialogue:schema'))")
-        pg.execute("CREATE SCHEMA IF NOT EXISTS story_dialogue")
-        pg.execute("SET LOCAL search_path TO story_dialogue, public")
-        pg.execute(SCHEMA)
+        prepare_publication(pg)
         meta = dict(local.execute("SELECT key,value FROM meta"))
-        if meta.get("ready") != "1" or meta["source_sha256"] != sha or meta["embedding_model"] != EMBED_MODEL:
+        scope = seal["embedding_scope"]
+        if (meta.get("ready") != "1" or meta["source_sha256"] != sha or meta["embedding_model"] != EMBED_MODEL
+                or scope not in {ALL_EVIDENCE, FRAME_ONLY} or meta.get("embedding_scope", ALL_EVIDENCE) != scope):
             raise ValueError("Attempted to publish an unsealed repair snapshot")
         key = sha + ":" + seal["index_sha256"]
         existing = pg.execute("SELECT 1 FROM film_version WHERE version_key=%s", (key,)).fetchone()
@@ -80,6 +110,9 @@ def publish(sqlite_path, seal, dsn):
             data = local.execute("SELECT id,kind,start_ms,end_ms,body,asset_path,source,source_ref,embedding_model,vector FROM evidence ORDER BY id")
             with pg.cursor().copy("COPY film_evidence (version_key,id,kind,start_ms,end_ms,body,asset_path,source,source_ref,embedding_model,embedding) FROM STDIN") as writer:
                 for *fields, raw in data:
+                    if raw is None:
+                        writer.write_row((key, *fields, None))
+                        continue
                     vector = np.frombuffer(raw, dtype="<f4")
                     if vector.shape != (DIMENSIONS,) or fields[-1] != EMBED_MODEL:
                         raise ValueError("Unexpected vector representation in staged evidence")
@@ -95,26 +128,70 @@ def publish(sqlite_path, seal, dsn):
                 for id_,model,req in local.execute("SELECT id,model,request_id FROM text_summaries"):
                     writer.write_row((key,id_,model,req,"{}"))
             pg.execute("ANALYZE film_evidence")
-        checks = pg.execute("""SELECT kind,count(*),min(vector_dims(embedding)),max(vector_dims(embedding)),
-                            count(*) FILTER (WHERE embedding_model<>%s) FROM film_evidence
-                            WHERE version_key=%s GROUP BY kind""", (EMBED_MODEL,key)).fetchall()
-        if {k:n for k,n,*_ in checks} != seal["groups"] or any(lo!=DIMENSIONS or hi!=DIMENSIONS or wrong for _,_,lo,hi,wrong in checks):
-            raise RuntimeError("PostgreSQL evidence failed verification")
-        # Confirm byte-identical vectors across all rows with a binary pgvector round trip.
+        vector_rows = verify_version(pg, key, seal["groups"], scope)
+        # Confirm byte-identical vectors across all embedded rows with a binary pgvector round trip.
         # vector_send starts with a 4-byte dimension/reserved header followed by big-endian floats.
-        source_vectors = iter(local.execute("SELECT id,vector FROM evidence ORDER BY id"))
-        for id_, data in pg.execute("SELECT id,vector_send(embedding) FROM film_evidence WHERE version_key=%s ORDER BY id COLLATE \"C\"", (key,)):
-            expected_id, expected_bytes = next(source_vectors)
+        source_vectors = local.execute("SELECT id,vector FROM evidence WHERE vector IS NOT NULL ORDER BY id")
+        pg_vectors = pg.execute("""SELECT id,vector_send(embedding) FROM film_evidence
+                                WHERE version_key=%s AND embedding IS NOT NULL ORDER BY id COLLATE \"C\"""", (key,))
+        for (expected_id, expected_bytes), (id_, data) in zip(source_vectors, pg_vectors, strict=True):
             if expected_id != id_ or np.frombuffer(bytes(data)[4:], dtype=">f4").astype("<f4").tobytes() != expected_bytes:
                 raise RuntimeError(f"Published vector differs for {id_}")
         links = pg.execute("SELECT count(*) FROM evidence_link WHERE version_key=%s",(key,)).fetchone()[0]
         derivations = pg.execute("SELECT count(*) FROM evidence_derivation WHERE version_key=%s",(key,)).fetchone()[0]
-        pg.execute("""INSERT INTO current_version VALUES (%s,%s)
-                   ON CONFLICT(source_sha256) DO UPDATE SET version_key=EXCLUDED.version_key""",(sha,key))
+        source_links = local.execute("SELECT count(*) FROM constituents").fetchone()[0]
+        source_derivations = local.execute("SELECT (SELECT count(*) FROM audio_review_details)+(SELECT count(*) FROM text_summaries)").fetchone()[0]
+        if vector_rows != seal["vector_rows"] or links != source_links or derivations != source_derivations:
+            raise RuntimeError("PostgreSQL publication failed vector or source count verification")
+        activate(pg, sha, key)
         version = pg.execute("SELECT extversion FROM pg_extension WHERE extname='vector'").fetchone()[0]
     return {"database": "story_dialogue", "extension": "pgvector", "version": version, "dimensions": DIMENSIONS,
             "rows": sum(seal["groups"].values()), "source_links": links, "derivation_records": derivations, "evidence_sha256": seal["index_sha256"],
-            "vectors_byte_verified": True}
+            "embedding_scope": scope, "vector_rows": vector_rows, "vectors_byte_verified": True}
+
+
+def reuse_frame_index(source, current, dsn):
+    """Publish a new version from already-verified evidence, keeping the old version readable."""
+    sha = source.sha256
+    previous = current["version_key"]
+    digest = hashlib.sha256(f"frame-index-v1:{previous}".encode()).hexdigest()
+    key = f"{sha}:{digest}"
+    with psycopg.connect(dsn) as pg:
+        prepare_publication(pg)
+        row = pg.execute("""SELECT v.manifest FROM current_version c JOIN film_version v USING(version_key)
+                          WHERE c.source_sha256=%s AND v.version_key=%s FOR UPDATE OF c""", (sha, previous)).fetchone()
+        if not row or row[0].get("ready") != "1" or row[0].get("embedding_model") != EMBED_MODEL:
+            raise ValueError("The reusable evidence version is no longer current")
+        meta = {**row[0], "embedding_scope": FRAME_ONLY, "source_path": str(source.path)}
+        groups = dict(pg.execute("SELECT kind,count(*) FROM film_evidence WHERE version_key=%s GROUP BY kind", (previous,)))
+        exists = pg.execute("SELECT 1 FROM film_version WHERE version_key=%s", (key,)).fetchone()
+        if not exists:
+            pg.execute("INSERT INTO film_version VALUES (%s,%s,%s,%s)", (key, sha, digest, Jsonb(meta)))
+            pg.execute("""INSERT INTO film_evidence
+                SELECT %s,id,kind,start_ms,end_ms,body,asset_path,source,source_ref,
+                       CASE WHEN kind='frame' THEN embedding_model END, CASE WHEN kind='frame' THEN embedding END
+                FROM film_evidence WHERE version_key=%s""", (key, previous))
+            pg.execute("""INSERT INTO evidence_link SELECT %s,parent_id,child_id FROM evidence_link
+                          WHERE version_key=%s""", (key, previous))
+            pg.execute("""INSERT INTO evidence_derivation SELECT %s,id,model,request_id,details FROM evidence_derivation
+                          WHERE version_key=%s""", (key, previous))
+        verify_version(pg, key, groups, FRAME_ONLY)
+        changed = pg.execute("""SELECT 1 FROM film_evidence old
+            LEFT JOIN film_evidence new ON new.version_key=%s AND new.id=old.id
+            WHERE old.version_key=%s AND (
+                ROW(new.kind,new.start_ms,new.end_ms,new.body,new.asset_path,new.source,new.source_ref)
+                   IS DISTINCT FROM ROW(old.kind,old.start_ms,old.end_ms,old.body,old.asset_path,old.source,old.source_ref)
+                OR (old.kind='frame' AND vector_send(new.embedding) IS DISTINCT FROM vector_send(old.embedding))
+            ) LIMIT 1""", (key, previous)).fetchone()
+        if changed:
+            raise RuntimeError("Reused evidence or frame vectors differ from the published source")
+        for table in ("evidence_link", "evidence_derivation"):
+            before, after = pg.execute(f"""SELECT count(*) FILTER (WHERE version_key=%s),count(*) FILTER (WHERE version_key=%s)
+                                          FROM {table} WHERE version_key IN (%s,%s)""", (previous, key, previous, key)).fetchone()
+            if before != after:
+                raise RuntimeError(f"Reused {table} differs in count from the published source")
+        activate(pg, sha, key)
+    return digest
 
 
 class PgStore:
@@ -139,17 +216,17 @@ class PgStore:
             raise ValueError("Query and film must match the published embedding space")
         with psycopg.connect(self.dsn) as pg:
             pg.execute("SET LOCAL search_path TO story_dialogue, public")
-            rows = pg.execute("SELECT id,1-(embedding <=> %s::vector) FROM film_evidence WHERE version_key=%s",
+            rows = pg.execute("""SELECT id,1-(embedding <=> %s::vector) FROM film_evidence
+                              WHERE version_key=%s AND kind='frame' AND embedding IS NOT NULL""",
                               (vector_text(vector), self.key)).fetchall()
         return dict(rows)
 
-    def dialogue_links(self, parents):
+    def source_links(self, parents):
         with psycopg.connect(self.dsn) as pg:
             rows = pg.execute("""SELECT l.parent_id, l.child_id
                 FROM story_dialogue.evidence_link l
                 JOIN story_dialogue.film_evidence e
                   ON e.version_key=l.version_key AND e.id=l.child_id
                 WHERE l.version_key=%s AND l.parent_id=ANY(%s)
-                  AND e.kind IN ('subtitle','asr','turn','ocr')
                 ORDER BY l.parent_id,e.start_ms,e.end_ms,e.id""", (self.key, parents)).fetchall()
         return rows

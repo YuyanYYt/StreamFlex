@@ -167,7 +167,7 @@ def run(db_path,media_path,question,model,output_dir,provider,*,gate_model,pg_st
         retrieval_start = monotonic()
         hits, _, _ = retrieve(index, current_question, provider.embed_query)
         edge = index.edge_scenes(state["intent"].scope) if state["intent"].scope != "whole" else []
-        scenes = list({row.id: row for row in edge + context_sources(hits)}.values())[:8]
+        scenes = list({row.id: row for row in edge + context_sources(hits, index)}.values())[:8]
         edge_ids = {row.id for row in edge}
         parents = [row for row in scenes if row.kind != "chapter"]
         linked = index.linked_dialogue(parents, current_question) if pg_store is not None and parents else {}

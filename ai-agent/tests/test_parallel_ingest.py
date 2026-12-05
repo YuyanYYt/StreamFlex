@@ -199,9 +199,10 @@ class ParallelIngestTests(unittest.TestCase):
                     return {"text": f"{stage}:{tag}", "model": "fixture", "request_id": f"{stage}:{tag}"}
 
                 def embed(_parts, *, stage):
-                    self.assertTrue(stage.startswith("index_embed_"))
+                    self.assertEqual(stage, "index_embed_frame")
+                    self.assertEqual([part["type"] for part in _parts], ["image_url"])
                     nonlocal first_embed
-                    if workers == 1 or stage in {"index_embed_event", "index_embed_chapter", "index_embed_scene"}:
+                    if workers == 1:
                         self.assertEqual(len(completed_chapters), 2)
                     elif first_embed:
                         first_embed = False
@@ -224,9 +225,21 @@ class ParallelIngestTests(unittest.TestCase):
                     path, seal = ingest.build(root, root / f"build-{workers}", source, provider,
                                               lambda stage, pct, detail: messages.append((stage, pct, detail)))
                     self.assertEqual([pct for _, pct, _ in messages], sorted(pct for _, pct, _ in messages))
-                    total = sum(seal["groups"].values())
-                    self.assertEqual(messages[-1], ("STORY_EMBED", 94, f"写入多模态证据向量 {total}/{total}"))
+                    total = seal["groups"]["frame"]
+                    self.assertEqual(seal["vector_rows"], total)
+                    self.assertEqual(provider.embed.call_count, total)
+                    self.assertEqual(messages[-1], ("STORY_EMBED", 94, f"写入原画帧向量 {total}/{total}"))
+                    if workers == 1:
+                        with closing(sqlite3.connect(path)) as db, db:
+                            db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id='caption:0'",
+                                       (ingest.PACK.pack(*([0.125] * 2048)), ingest.EMBED_MODEL))
+                            db.execute("UPDATE evidence SET vector=NULL,embedding_model=NULL WHERE id='frame:0'")
+                        _, resumed = ingest.build(root, path.parent, source, provider, lambda *_: None)
+                        self.assertEqual(resumed, seal)
+                        self.assertEqual(provider.embed.call_count, total + 1)
                 with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(list(db.execute("SELECT kind,count(*) FROM evidence WHERE vector IS NOT NULL GROUP BY kind")),
+                                     [("frame", total)])
                     links = list(db.execute("SELECT parent_id,child_id FROM constituents ORDER BY 1,2"))
                     self.assertIn(("scene:0", "asr:000000"), links)
                     self.assertIn(("scene:0", "caption:0"), links)

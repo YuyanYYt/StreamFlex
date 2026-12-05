@@ -127,7 +127,8 @@ class DialogueRouteTests(unittest.TestCase):
 
     def test_partial_answer_preserves_grounded_inference_without_the_gap(self):
         row = evidence("speech","subtitle",1000,2000,"等等小陈，咱们一起走。","字幕")
-        index = Mock(sha="v", duration=20000, rows=[row], near=Mock(return_value=[]))
+        index = Mock(sha="v", duration=20000, rows=[row], near=Mock(return_value=[]),
+                     source_links=Mock(return_value={}), related_evidence=Mock(return_value=[]), linked_dialogue=Mock(return_value={}))
         scores = {"vector":True,"keyword":False,"cosine":0.8,"weighted_terms":0}
         provider = Mock()
         judgment = {"action":"partial","gap":"内部缺口信息",
@@ -201,6 +202,9 @@ class DialogueRouteTests(unittest.TestCase):
         row = evidence("s", "subtitle", 1000, 2000, "大家一起走", "字幕")
         index = Mock(sha="v", duration=20000, rows=[row], meta={"has_audio":"1"}, by_kind={"frame":[]})
         index.near.return_value = []
+        index.source_links.return_value = {}
+        index.related_evidence.return_value = []
+        index.linked_dialogue.return_value = {}
         index.center.return_value = 1500
         score = {"vector":True, "keyword":False, "cosine":0.8, "weighted_terms":0}
         partial = {"action":"partial", "basis":"dialogue", "gap_priority":"critical",
@@ -223,7 +227,7 @@ class DialogueRouteTests(unittest.TestCase):
     def test_playback_dialogue_uses_doubao_judgment_and_glm_high_synthesis(self):
         row = evidence("line", "subtitle", 1000, 2000, "等等小陈，咱们一起走。", "字幕")
         index = Mock(sha="v", duration=20000, rows=[row], near=Mock(return_value=[]),
-                     linked_dialogue=Mock(return_value={}))
+                     source_links=Mock(return_value={}), related_evidence=Mock(return_value=[]), linked_dialogue=Mock(return_value={}))
         scores = {"vector": True, "keyword": False, "cosine": 0.8, "weighted_terms": 0}
         judgment = {"action": "partial", "gap": "", "claims": [
             {"item": "他们等小陈一起走", "status": "direct", "refs": ["E1"]}]}

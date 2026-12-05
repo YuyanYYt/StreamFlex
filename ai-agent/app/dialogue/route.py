@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -30,7 +31,8 @@ except ImportError:
     np = None
 
 
-THRESHOLD = 0.70
+FRAME_THRESHOLD = 0.30
+MAX_FRAME_SCENES = 5
 RAW_TEXT = {"asr", "subtitle", "turn", "ocr"}
 OVERVIEW = {"chapter", "scene"}
 DIRECT = RAW_TEXT | {"observation"}
@@ -109,8 +111,13 @@ class Index:
                 with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
                     db.row_factory = sqlite3.Row
                     self.meta = {r[0]: r[1] for r in db.execute("SELECT key,value FROM meta")}
-                    sql = "SELECT id,kind,start_ms,end_ms,body,asset_path,vector,source FROM evidence ORDER BY start_ms,end_ms,kind,id"
+                    sql = """SELECT id,kind,start_ms,end_ms,body,asset_path,source,
+                        CASE WHEN kind='frame' THEN vector END AS vector
+                        FROM evidence ORDER BY start_ms,end_ms,kind,id"""
                     items = db.execute(sql).fetchall()
+                    self.local_links = defaultdict(list)
+                    for parent, child in db.execute("SELECT parent_id,child_id FROM constituents ORDER BY 1,2"):
+                        self.local_links[parent].append(child)
             if self.meta.get("ready") != "1" or self.meta.get("embedding_model") != "doubao-embedding-vision-251215":
                 raise ValueError("Only the published Doubao index is eligible for this run")
             self.sha = self.meta["source_sha256"]
@@ -141,6 +148,12 @@ class Index:
         self.by_kind = defaultdict(list)
         for row in self.rows:
             self.by_kind[row.kind].append(row)
+        self.timeline = {}
+        for kind, rows in self.by_kind.items():
+            ends = []
+            for row in rows:
+                ends.append(max(ends[-1] if ends else 0, row.end_ms))
+            self.timeline[kind] = ([row.start_ms for row in rows], ends)
         self.raw = [r for r in self.rows if r.kind in RAW_TEXT]
         vector_rows = [r for r in self.rows if r.vector is not None]
         if (pg_store is None and not vector_rows) or not self.rows:
@@ -149,27 +162,64 @@ class Index:
         if np is not None and pg_store is None:
             self.unit_vectors = np.asarray([r.vector for r in vector_rows], dtype=np.float32)
             self.unit_vectors /= np.asarray([r.norm for r in vector_rows], dtype=np.float32)[:, None]
-        self.df = Counter(t for r in self.rows for t in r.words)
-        self.idf = {t: math.log1p(len(self.rows) / n) for t, n in self.df.items()}
+        self.postings = defaultdict(list)
+        for row in self.rows:
+            for word in row.words:
+                self.postings[word].append(row.id)
+        self.idf = {word: math.log1p(len(self.rows) / len(ids)) for word, ids in self.postings.items()}
 
-    def linked_dialogue(self, parents, focus):
-        if not parents or self.pg_store is None:
+    def source_links(self, parents):
+        if not parents:
             return {}
+        ids = list(dict.fromkeys(parent.id for parent in parents))
+        if self.pg_store is not None:
+            pairs = self.pg_store.source_links(ids)
+        else:
+            pairs = ((parent, child) for parent in ids for child in self.local_links.get(parent, []))
         grouped = defaultdict(list)
-        for parent, child in self.pg_store.dialogue_links([row.id for row in parents]):
-            row = self.by_id[child]
-            if row.body:
-                grouped[parent].append(row)
+        for parent, child in pairs:
+            if child in self.by_id:
+                grouped[parent].append(self.by_id[child])
+        return grouped
+
+    def linked_dialogue(self, parents, focus, *, links=None):
+        if links is None:
+            links = self.source_links(parents)
         result = {}
         focus_terms = terms(focus)
-        for parent, rows in grouped.items():
+        for parent in parents:
+            rows = [row for row in links.get(parent.id, []) if row.kind in RAW_TEXT and row.body]
             captions = [row for row in rows if row.kind in {"subtitle", "ocr"}]
             selected = [row for row in rows if row.kind != "asr" or "复听" in row.source
                         or not any(c.start_ms < row.end_ms and c.end_ms > row.start_ms for c in captions)]
-            relevant = focus_terms | self.by_id[parent].words
-            selected.sort(key=lambda row: -len(row.words & relevant))
-            result[parent] = sorted(selected[:24], key=lambda row: (row.start_ms, row.end_ms, row.id))
+            relevant = focus_terms | parent.words
+            selected.sort(key=lambda row: (-len(row.words & relevant), row.start_ms, row.end_ms, row.id))
+            result[parent.id] = sorted(selected[:24], key=lambda row: (row.start_ms, row.end_ms, row.id))
         return result
+
+    def overlapping(self, kind, start, end):
+        starts, max_ends = self.timeline.get(kind, ((), ()))
+        left = bisect_right(max_ends, start)
+        right = bisect_left(starts, end)
+        return [row for row in self.by_kind.get(kind, [])[left:right] if row.end_ms > start]
+
+    def scene_for_frame(self, frame):
+        containing = self.overlapping("scene", frame.start_ms, frame.end_ms)
+        # In the overlap between consecutive scene windows assign a frame to the later scene.
+        return containing[-1] if containing else None
+
+    def related_evidence(self, parent, links):
+        start, end = parent.start_ms, parent.end_ms
+        if parent.kind == "frame":
+            # A stored frame is a 1 ms point. It is the sample for the next 2 seconds.
+            end = min(int(self.meta.get("video_end_ms", self.duration)), start + FRAME_SPACING)
+        related = {row.id: row for row in links.get(parent.id, [])}
+        for kind in self.by_kind:
+            # The sample representing a dialogue line can start just before it.
+            left = start - FRAME_SPACING + 1 if kind == "frame" and parent.kind != "frame" else start
+            related.update((row.id, row) for row in self.overlapping(kind, left, end))
+        related.pop(parent.id, None)
+        return sorted(related.values(), key=lambda row: (row.start_ms, row.end_ms, row.kind, row.id))
 
     def edge_scenes(self, scope):
         scenes = self.by_kind.get("scene", [])
@@ -180,11 +230,12 @@ class Index:
         return []
 
     def keyword_scores(self, query):
-        words = terms(query)
         scores = {}
-        for row in self.rows:
-            common = words & row.words
-            scores[row.id] = (len(common), sum(self.idf[word] for word in sorted(common)))
+        for word in sorted(terms(query) & self.idf.keys()):
+            weight = self.idf[word]
+            for ident in self.postings[word]:
+                count, score = scores.get(ident, (0, 0.0))
+                scores[ident] = count + 1, score + weight
         return scores
 
     def search(self, query, vector, *, keyword_task=None):
@@ -194,39 +245,46 @@ class Index:
         if not math.isfinite(norm) or norm == 0:
             raise ValueError("Invalid query embedding")
         if self.pg_store is not None:
-            pg_scores = self.pg_store.similarities(vector, self.sha)
-            if not pg_scores or not all(math.isfinite(v) for v in pg_scores.values()):
+            cosines = self.pg_store.similarities(vector, self.sha)
+            if not cosines or not all(math.isfinite(v) for v in cosines.values()):
                 raise ValueError("Published PostgreSQL index returned no usable cosine scores")
         elif np is not None:
             all_cosines = self.unit_vectors @ (np.asarray(vector, dtype=np.float32) / norm)
+            cosines = {ident: float(all_cosines[i]) for ident, i in self.vector_positions.items()}
+        else:
+            cosines = {row.id: sum(a * b for a, b in zip(row.vector, vector)) / (row.norm * norm)
+                       for row in self.by_kind["frame"] if row.vector is not None}
         keyword_scores = self.keyword_scores(query) if keyword_task is None else keyword_task.result()
         matches = []
-        for kind, group in self.by_kind.items():
-            scores = []
-            for row in group:
-                count, relevance = keyword_scores[row.id]
-                sim = -1.0
-                if self.pg_store is not None:
-                    sim = pg_scores.get(row.id, -1.0)
-                elif row.vector is not None:
-                    if np is not None:
-                        sim = float(all_cosines[self.vector_positions[row.id]])
-                    else:
-                        sim = sum(a * b for a, b in zip(row.vector, vector)) / (row.norm * norm)
-                scores.append((row, sim, count, relevance))
-            dense = sorted((r for r in scores if r[1] >= THRESHOLD), key=lambda r: (-r[1], r[0].id))[:5]
-            lexical = sorted((r for r in scores if r[2] >= 2), key=lambda r: (-r[3], -r[1], r[0].id))[:4]
-            ranked = {r[0].id: r for r in dense + lexical}
-            dense_ids, lexical_ids = {r[0].id for r in dense}, {r[0].id for r in lexical}
-            for row, sim, count, relevance in ranked.values():
-                matches.append((row, {"kind": kind, "cosine": round(sim, 5), "matching_terms": count,
-                                      "weighted_terms": round(relevance, 3), "vector": row.id in dense_ids,
-                                      "keyword": row.id in lexical_ids}))
+        seen_scenes = set()
+        visual = sorted(self.by_kind.get("frame", []), key=lambda row: (-cosines.get(row.id, -1), row.start_ms, row.id))
+        for row in visual:
+            sim = cosines.get(row.id, -1)
+            if sim < FRAME_THRESHOLD or len(seen_scenes) == MAX_FRAME_SCENES:
+                break
+            scene = self.scene_for_frame(row)
+            scene_key = scene.id if scene else (row.start_ms - int(self.meta.get("video_start_ms", 0))) // 24000
+            if scene_key in seen_scenes:
+                continue
+            seen_scenes.add(scene_key)
+            matches.append((row, {"kind": "frame", "cosine": round(sim, 5), "matching_terms": 0,
+                                  "weighted_terms": 0.0, "vector": True, "keyword": False}))
+
+        lexical = defaultdict(list)
+        for ident, (count, relevance) in keyword_scores.items():
+            row = self.by_id[ident]
+            if count >= 2 and row.kind != "frame":
+                lexical[row.kind].append((row, count, relevance))
+        for kind in self.by_kind:
+            top = sorted(lexical.get(kind, []), key=lambda item: (-item[2], item[0].id))[:4]
+            for row, count, relevance in top:
+                matches.append((row, {"kind": kind, "cosine": -1.0, "matching_terms": count,
+                                      "weighted_terms": round(relevance, 3), "vector": False, "keyword": True}))
         return matches
 
     def near(self, center, radius=6000):
         start, end = max(0, center - radius), min(self.duration, center + radius)
-        inside = [r for r in self.raw if r.start_ms < end and max(r.end_ms, r.start_ms + 1) > start]
+        inside = [r for kind in RAW_TEXT for r in self.overlapping(kind, start, end)]
         # Return full sentence/caption rows plus immediately neighboring pieces so a
         # window boundary cannot truncate the subtitle's subject or object.
         for kind in RAW_TEXT:
@@ -241,7 +299,7 @@ class Index:
                 inside.append(before[-1])
             if after:
                 inside.append(after[0])
-        inside.extend(r for r in self.by_kind.get("frame", []) if start <= r.start_ms < end)
+        inside.extend(self.overlapping("frame", start, end))
         return sorted({r.id: r for r in inside}.values(), key=lambda r: (r.start_ms, r.end_ms, r.id))
 
     def center(self, ref, hint, at):
@@ -267,14 +325,19 @@ def retrieve(index, query, embed_query):
     return hits, score_start - begin, monotonic() - score_start
 
 
-def context_sources(hits):
+def context_sources(hits, index):
     ranked = sorted(hits, key=lambda hit: (
         -(hit[1]["vector"] + hit[1]["keyword"]), -hit[1]["weighted_terms"],
         -hit[1]["cosine"], hit[0].start_ms))
     events = [row for row, _ in ranked if row.kind == "event"]
     scenes = [row for row, _ in ranked if row.kind == "scene"]
     chapters = [row for row, _ in ranked if row.kind == "chapter"]
-    return (scenes[:4] + events[:4] + scenes[4:] + events[4:] + chapters)[:8]
+    visual = [index.scene_for_frame(row) for row, score in hits if row.kind == "frame" and score["vector"]]
+    visual = [scene for scene in visual if scene is not None]
+    if not visual:
+        return (scenes[:4] + events[:4] + scenes[4:] + events[4:] + chapters)[:8]
+    combined = scenes[:3] + events[:2] + visual + scenes[3:] + events[2:] + chapters
+    return list({row.id: row for row in combined if row is not None}.values())[:8]
 
 
 def focused_text(text, query, limit):
@@ -351,7 +414,7 @@ def review_targets(index, entries, targets):
         center = index.center(entries[target["ref"]], hint, target.get("at_ms"))
         mode = target.get("mode")
         if mode not in {"frames", "audio", "video"}:
-            mode = "frames"
+            mode = "video" if entries[target["ref"]].kind == "clip" else "frames"
         left = min(max(0, center - 6000), max(0, index.duration - 12000))
         right = min(index.duration, left + 12000)
         if mode in {"frames", "video"}:
@@ -450,22 +513,33 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             for row, score in batch:
                 ref = remember(row, {"phase": phase, "query": q, **score})
                 if row.kind not in OVERVIEW:
-                    anchors.append((score["vector"] + score["keyword"], score["cosine"], score["weighted_terms"], row, ref))
-            if pg_store is not None:
-                edge = index.edge_scenes(scope) if phase == "initial" and scope != "whole" else []
-                for row in edge:
-                    remember(row, {"phase": "requested_scene"})
-                sources = dict.fromkeys(row.id for row in edge + context_sources(batch) if row.kind != "chapter")
-                parents = [index.by_id[row_id] for row_id in sources]
-                for parent, sources in index.linked_dialogue(parents, q).items():
-                    for source in sources:
-                        remember(source, {"phase": "linked_dialogue", "anchor": row_refs[parent]})
+                    anchors.append((row, score))
+            edge = index.edge_scenes(scope) if phase == "initial" and scope != "whole" else []
+            for row in edge:
+                remember(row, {"phase": "requested_scene"})
+            context = context_sources(batch, index)
+            parents = list({row.id: row for row in edge + [row for row, _ in batch] + context}.values())
+            links = index.source_links(parents)
+            for parent in parents:
+                anchor = remember(parent, {"phase": "scene_context"}) if parent.id not in row_refs else row_refs[parent.id]
+                for source in index.related_evidence(parent, links):
+                    remember(source, {"phase": "retrieved_interval", "anchor": anchor})
+            direct_parents = list({row.id: row for row in edge + context if row.kind != "chapter"}.values())
+            for parent, sources in index.linked_dialogue(direct_parents, q, links=links).items():
+                for source in sources:
+                    remember(source, {"phase": "linked_dialogue", "anchor": row_refs[parent]})
             log("retrieval_hits", phase=phase, query=q, total=len(batch),
                 embedding_seconds=round(embed_dt, 3), rank_seconds=round(score_dt, 3),
                 vector=sum(s["vector"] for _, s in batch), keyword=sum(s["keyword"] for _, s in batch))
         temporal_start = monotonic()
         centers = list(user_times) if phase == "initial" else []
-        for _, _, _, row, _ in sorted(anchors, key=lambda a: (-a[0], -(a[1] + 0.02 * min(12, a[2])), a[3].start_ms)):
+        def anchor_rank(anchor):
+            row, score = anchor
+            frame = row.kind == "frame"
+            strength = score["cosine"] if frame else score["weighted_terms"]
+            return (frame != require_visual, -strength, row.start_ms, row.id)
+
+        for row, _ in sorted(anchors, key=anchor_rank):
             if len(centers) >= 3:
                 break
             if all(abs(row.mid - t) >= 12000 for t in centers):
@@ -497,6 +571,13 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         # Reserve space for coarse leads so a raw-text-heavy search can still drill into another scene.
         overviews = [(k, r) for k, r in ranked if r.kind in OVERVIEW]
         remaining = [(k, r) for k, r in ranked if r.kind not in OVERVIEW]
+        if require_visual and not text_only:
+            # Leave the highest-ranked frame anchors visible even when nearby dialogue fills the prompt.
+            frame_hits = [(ref, row) for ref, row in remaining if row.kind == "frame"
+                          and any(origin.get("vector") for origin in origins[ref])]
+            frame_hits.sort(key=lambda item: -max(origin.get("cosine", -1) for origin in origins[item[0]]))
+            head = {ref for ref, _ in frame_hits[:MAX_FRAME_SCENES]}
+            remaining = frame_hits[:MAX_FRAME_SCENES] + [(ref, row) for ref, row in remaining if ref not in head]
         remaining = overviews[:4] + remaining + overviews[4:]
         lines, seen_text, used = [], set(), 0
         for ref, r in remaining:
@@ -584,7 +665,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
     save(output / "manifest.json", {"question": question, "model": model, "gate_model": gate_model,
          "database": str(index.path), "media": str(index.media), "source_sha256": index.sha, "duration_ms": index.duration,
          "retrieval_backend": "PostgreSQL + pgvector" if pg_store is not None else "SQLite",
-         "threshold": THRESHOLD, "soft_supplemental_rounds": SOFT_SEARCH_ROUNDS, "max_supplemental_rounds": MAX_SEARCH_ROUNDS,
+         "frame_threshold": FRAME_THRESHOLD, "soft_supplemental_rounds": SOFT_SEARCH_ROUNDS, "max_supplemental_rounds": MAX_SEARCH_ROUNDS,
          "final_effort": synthesis_effort, "index_rows": len(index.rows)})
     def initial_search(_state):
         search([current_question], "initial")
@@ -608,7 +689,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         prompt = f"""你是影片证据核验助手。原题：{question}
 仅依据材料逐项判断观众所问的关键事实。区分外部事件、当事人自身可见的选择、事后表现，区分谁在转述、谁行动、为谁、向谁、意愿或已经发生。直接原话和帧优先，场景与章摘要用于定位，来源相同的摘要不能互相证实。不要填写题面以外臆测的原因或原话。
 从当事人的原话和实际行动推出的原因可以标为 inferred，并列出支持推断的全部来源。判断为什么变化时，分清起初态度、能解释变化的行动或对话、结果的旁证。用画面字幕和已复听原声确认相冲突的词句。
-关键原因已有直接或推断依据时选 answer，顺带缺失的细节不用补查。材料只有章节或半句但已知时段时优先 local 并指出原词或线索；仍缺另一场关键事件时选 search，以 1–2 个具体疑问补搜。已定位但人物、动作、听词或相邻画面仍难辨时选 review，按需要选 frames、video 或 audio。剩下的依据可回答部分问题时选 partial，保留全部有依据的要点。
+关键原因已有直接或推断依据时选 answer，顺带缺失的细节不用补查。材料只有章节或半句但已知时段时优先 local 并指出原词或线索；仍缺另一场关键事件时选 search，以 1–2 个具体疑问补搜。已定位但人物、动作、听词或相邻画面仍难辨时选 review，按需要选 frames、video 或 audio。连续动作或先后顺序用 video 核对。剩下的依据可回答部分问题时选 partial，保留全部有依据的要点。
 返回单个 JSON，action 只能取 {allowed}。格式：{{"action":"answer","claims":[{{"item":"该要点对原题的意义","status":"direct","refs":["E1"]}}],"gap":"未解决的具体疑点，或可作答理由","queries":[],"targets":[{{"ref":"E1","hint":"要核实的具体线索","at_ms":null,"mode":"frames"}}]}}。status 三选一：direct、inferred、missing。refs 与 targets 只使用材料里已有的 E 编号。at_ms 仅在证据支持精确时间时填原片毫秒，宽区间可留空。第二轮后只有取得关联新线索才可开启额外补搜。
 同时提供 basis 字段。需看现场填 visual，须听辨声音本身填 audio，常规剧情和原话内容填 dialogue。
 路由提示：须看原画={require_visual}，须听原声={require_audio}。证据仍须自行核实。
@@ -661,6 +742,11 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                     anchors = [r for c in current_claims for r in c["refs"]]
                     if user_times and entries:
                         anchors = [min(entries, key=lambda r: abs(entries[r].mid-user_times[0]))]
+                    elif require_visual and not anchors:
+                        visual_hits = [(origin["cosine"], ref) for ref, row in entries.items() if row.kind == "frame"
+                                       for origin in origins[ref] if origin.get("vector")]
+                        if visual_hits:
+                            anchors = [max(visual_hits, key=lambda hit: hit[0])[1]]
                     if not anchors:
                         anchors = [ref for ref, row in entries.items() if row.kind in {"clip","scene","frame","asr","subtitle"}]
                     if anchors:
@@ -672,7 +758,8 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                 if require_audio and all(t.get("mode") != "audio" for t in targets):
                     # Independent audio review preserves tone even when the service decodes silent video frames.
                     first = {**targets[0], "mode": "audio"}
-                    targets = [first, {**targets[0], "mode":"frames"}] if require_visual else [first, *targets[1:]]
+                    visual = next((t for t in targets if t.get("mode") in {"video", "frames"}), None)
+                    targets = [first, visual or {**targets[0], "mode": "video"}] if require_visual else [first, *targets[1:]]
                 if require_visual and not any(t.get("mode") in {"video","frames"} for t in targets):
                     if require_audio:
                         targets = [targets[0], {**targets[0], "mode": "frames"}]

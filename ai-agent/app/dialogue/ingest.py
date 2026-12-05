@@ -26,7 +26,7 @@ from .alignment import adjacent_pair, differences
 from .captions import group_samples, normalize
 from .provider import DIMENSIONS, EMBED_MODEL, data_url
 from .route import json_object, save
-from .schema import SCHEMA
+from .schema import ALL_EVIDENCE, FRAME_ONLY, SCHEMA
 
 LITE = "doubao-seed-2.1-lite"
 EVENT_MODEL = "doubao-seed-evolving"
@@ -287,30 +287,20 @@ def generate_chapters(database, source, provider, progress, pool, workers):
         pass
 
 
-def embed_row(row, provider):
-    ident,kind,body,path=row
-    parts=[]
-    if body and kind!="frame":
-        parts.append({"type":"text","text":body})
-    if kind=="frame":
-        parts.append({"type":"image_url","image_url":{"url":data_url(path)}})
-    elif kind in {"clip","scene"}:
-        parts.append({"type":"video_url","video_url":{"url":data_url(path),"fps":4 if kind=="clip" else 1,
-                      "min_frames":5,"min_frame_tokens":64,"max_frame_tokens":256}})
-    return ident,PACK.pack(*provider.embed(parts,stage="index_embed_"+kind))
+def embed_frame(row, provider):
+    ident, path = row
+    parts = [{"type": "image_url", "image_url": {"url": data_url(path)}}]
+    return ident, PACK.pack(*provider.embed(parts, stage="index_embed_frame"))
 
 
-def embed_pending(database, provider, pool, workers, *, raw_only=False, progress=None, stop=None):
+def embed_pending(database, provider, pool, workers, *, progress=None, stop=None):
     # The producer has committed these rows before this stage starts. Hold no
     # read cursor or write transaction across a provider call.
     with closing(sqlite3.connect(database, timeout=30)) as db:
-        sql = "SELECT id,kind,body,asset_path FROM evidence WHERE vector IS NULL"
-        if raw_only:
-            sql += " AND kind IN ('subtitle','asr','frame','clip')"
-        rows = db.execute(sql + " ORDER BY id").fetchall()
+        rows = db.execute("SELECT id,asset_path FROM evidence WHERE kind='frame' AND vector IS NULL ORDER BY id").fetchall()
         pending = takewhile(lambda _: not stop.is_set(), rows) if stop is not None else rows
         for completed, (ident, vector) in enumerate(
-            parallel_results(pool, lambda row: embed_row(row, provider), pending, workers), 1
+            parallel_results(pool, lambda row: embed_frame(row, provider), pending, workers), 1
         ):
             with db:
                 db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id=? AND vector IS NULL",
@@ -319,7 +309,9 @@ def embed_pending(database, provider, pool, workers, *, raw_only=False, progress
                 progress(completed)
 
 
-def seal(db, source, *, imported=False):
+def seal(db, source, *, imported=False, embedding_scope=ALL_EVIDENCE):
+    if embedding_scope not in {ALL_EVIDENCE, FRAME_ONLY}:
+        raise ValueError("未知的证据向量范围")
     if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
         raise ValueError("SQLite 证据库完整性检查失败")
     duration=source.duration_ms
@@ -336,22 +328,33 @@ def seal(db, source, *, imported=False):
             raise ValueError("证据未覆盖原片时间轴："+kind)
     digest=hashlib.sha256()
     groups=Counter()
+    vector_rows = 0
     for row in db.execute("SELECT id,kind,start_ms,end_ms,body,asset_path,source,source_ref,embedding_model,vector FROM evidence ORDER BY id"):
         ident,kind,start,end,body,path,_,_,model,vec=row
-        if not (0<=start<end<=duration) or (path and not Path(path).is_file()) or model!=EMBED_MODEL or len(vec or b"")!=PACK.size:
+        if not (0<=start<end<=duration) or (path and not Path(path).is_file()):
             raise ValueError("证据校验失败："+ident)
-        numbers=np.frombuffer(vec,dtype="<f4")
-        if not np.isfinite(numbers).all() or not numbers.any():
-            raise ValueError("无效证据向量："+ident)
+        if embedding_scope == ALL_EVIDENCE or kind == "frame":
+            if model != EMBED_MODEL or len(vec or b"") != PACK.size:
+                raise ValueError("证据缺少预期向量：" + ident)
+            numbers = np.frombuffer(vec, dtype="<f4")
+            if not np.isfinite(numbers).all() or not numbers.any():
+                raise ValueError("无效证据向量：" + ident)
+            vector_rows += 1
+        elif vec is not None or model is not None:
+            raise ValueError("非原画帧证据仍含向量：" + ident)
         groups[kind]+=1
         digest.update(json.dumps(row[:-1],ensure_ascii=False,separators=(",",":")).encode())
-        digest.update(vec)
+        if vec is not None:
+            digest.update(vec)
     for table in ("constituents","text_summaries","audio_review_details"):
         for row in db.execute(f"SELECT * FROM {table} ORDER BY 1,2"):
             digest.update(json.dumps(row,ensure_ascii=False,separators=(",",":")).encode())
     if not groups["event"]:
         raise ValueError("缺少事件证据")
-    return {"source_sha256":source.sha256,"index_sha256":digest.hexdigest(),"groups":dict(groups)}
+    if not groups["frame"]:
+        raise ValueError("缺少可检索的原画帧")
+    return {"source_sha256":source.sha256,"index_sha256":digest.hexdigest(),"groups":dict(groups),
+            "embedding_scope": embedding_scope, "vector_rows": vector_rows}
 
 
 class BuildState(TypedDict, total=False):
@@ -398,17 +401,18 @@ def build(root, folder, source, provider, progress):
 
     def report_vectors(finished, total):
         progress("STORY_EMBED", 55 + int(39 * finished / max(1, total)),
-                 f"写入多模态证据向量 {finished}/{total}")
+                 f"写入原画帧向量 {finished}/{total}")
 
-    def report_raw(_completed):
-        if chapters_ready.is_set():
-            with closing(sqlite3.connect(path)) as db:
-                report_vectors(*db.execute("SELECT count(embedding_model),count(*) FROM evidence").fetchone())
+    def vector_counts():
+        with closing(sqlite3.connect(path)) as db:
+            return db.execute("SELECT count(vector),count(*) FROM evidence WHERE kind='frame'").fetchone()
 
-    def raw_vectors(_state):
+    def frame_vectors(_state):
+        finished, total = vector_counts()
         try:
             with ThreadPoolExecutor(max_workers=encoders) as pool:
-                embed_pending(path, provider, pool, encoders, raw_only=True, stop=stop, progress=report_raw)
+                embed_pending(path, provider, pool, encoders, stop=stop,
+                              progress=lambda n: report_vectors(finished + n, total) if chapters_ready.is_set() else None)
         except Exception:
             stop.set()
             raise
@@ -434,18 +438,15 @@ def build(root, folder, source, provider, progress):
                 raise
         return {}
 
-    def remaining_vectors(_state):
-        with closing(sqlite3.connect(path)) as db:
-            finished, total = db.execute("SELECT count(embedding_model),count(*) FROM evidence").fetchone()
-        report_vectors(finished, total)
-        with ThreadPoolExecutor(max_workers=encoders) as pool:
-            embed_pending(path, provider, pool, encoders, progress=lambda n: report_vectors(finished + n, total))
-        return {}
-
     def audit(_state):
+        report_vectors(*vector_counts())
         with closing(sqlite3.connect(path)) as db, db:
-            checked = seal(db, source)
+            # A pre-upgrade checkpoint may already hold vectors for other evidence types.
+            db.execute("""UPDATE evidence SET vector=NULL,embedding_model=NULL,embedding_key=NULL
+                          WHERE kind<>'frame' AND (vector IS NOT NULL OR embedding_model IS NOT NULL OR embedding_key IS NOT NULL)""")
+            checked = seal(db, source, embedding_scope=FRAME_ONLY)
             values={"ready":"1","source_sha256":source.sha256,"duration_ms":str(source.duration_ms),"embedding_model":EMBED_MODEL,
+                    "embedding_scope": FRAME_ONLY,
                     "asr_engine":os.environ.get("STORY_ASR_ENGINE","seed").strip().lower() if source.has_audio else "none",
                     "source_path":str(source.path),"has_audio":str(int(source.has_audio)),"film_title":source.title,
                     "timeline_version":"2","video_start_ms":str(source.video_start_ms),"video_end_ms":str(source.picture_end)}
@@ -488,21 +489,20 @@ def build(root, folder, source, provider, progress):
     graph.add_node("sample", sample)
     graph.add_node("register", register)
     graph.add_node("derive_scenes", derive_scenes)
-    graph.add_node("remaining_vectors", remaining_vectors)
+    graph.add_node("frame_vectors", frame_vectors)
     graph.add_node("audit", audit)
     graph.add_edge(START, "dialogue")
     if workers == 1:
         graph.add_edge("dialogue", "sample")
         graph.add_edge("sample", "register")
-        graph.add_edge("derive_scenes", "remaining_vectors")
+        graph.add_edge("derive_scenes", "frame_vectors")
+        graph.add_edge("frame_vectors", "audit")
     else:
         graph.add_edge(START, "sample")
         graph.add_edge(["dialogue", "sample"], "register")
-        graph.add_node("raw_vectors", raw_vectors)
-        graph.add_edge("register", "raw_vectors")
-        graph.add_edge(["raw_vectors", "derive_scenes"], "remaining_vectors")
+        graph.add_edge("register", "frame_vectors")
+        graph.add_edge(["frame_vectors", "derive_scenes"], "audit")
     graph.add_edge("register", "derive_scenes")
-    graph.add_edge("remaining_vectors", "audit")
     graph.add_edge("audit", END)
     result = graph.compile(name="build_evidence").invoke({})
     return path, result["checked"]
