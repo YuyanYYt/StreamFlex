@@ -22,8 +22,15 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from ..causal.cloud import file_digest
+from .gap_checks import GapChecks
+from .review_location import fallback_target, locate_review
+from .evidence_context import (
+    DIRECT, OVERVIEW, RAW_TEXT, SUMMARIES, cached_read_target, focused_text, merge_findings,
+    normalized, original_line, pack_evidence, term_weight, terms, unread_directory, unsupported_findings,
+)
 from .provider import ArkError, PLAYBACK_FINAL_MODEL, PLAYBACK_GATE_MODEL, TEXT_COMPARISONS, final_effort
-from .presentation import VIEWER_STYLE, clean_prose, matches_viewer_language, read_answer, viewer_language
+from .presentation import VIEWER_STYLE, clean_prose, matches_viewer_language, read_answer, retain_verified_findings, viewer_language
+from .attribution import INSTRUCTIONS as ATTRIBUTION_INSTRUCTIONS
 from time import monotonic
 try:
     import numpy as np
@@ -33,9 +40,6 @@ except ImportError:
 
 FRAME_THRESHOLD = 0.30
 MAX_FRAME_SCENES = 5
-RAW_TEXT = {"asr", "subtitle", "turn", "ocr"}
-OVERVIEW = {"chapter", "scene"}
-DIRECT = RAW_TEXT | {"observation"}
 SOFT_SEARCH_ROUNDS = 2
 MAX_SEARCH_ROUNDS = 3
 MAX_REVIEW_WINDOWS = 2
@@ -47,22 +51,6 @@ def save(path, value):
     staged = path.with_suffix(path.suffix + ".part")
     staged.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
     staged.replace(path)
-
-
-def normalized(text):
-    return "".join(re.findall(r"[\w\u3400-\u9fff]+", str(text).casefold()))
-
-
-def terms(text):
-    # Same character-bigram and Latin-token representation as the original experiment.
-    result = set()
-    for part in re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", str(text).casefold()):
-        if part.isascii():
-            if len(part) >= 3:
-                result.add(part)
-        else:
-            result.update(part[i:i + 2] for i in range(max(1, len(part) - 1)))
-    return result
 
 
 def json_object(text, *, reject_arrays=False):
@@ -188,13 +176,16 @@ class Index:
         result = {}
         focus_terms = terms(focus)
         for parent in parents:
-            rows = [row for row in links.get(parent.id, []) if row.kind in RAW_TEXT and row.body]
-            captions = [row for row in rows if row.kind in {"subtitle", "ocr"}]
-            selected = [row for row in rows if row.kind != "asr" or "复听" in row.source
-                        or not any(c.start_ms < row.end_ms and c.end_ms > row.start_ms for c in captions)]
-            relevant = focus_terms | parent.words
-            selected.sort(key=lambda row: (-len(row.words & relevant), row.start_ms, row.end_ms, row.id))
-            result[parent.id] = sorted(selected[:24], key=lambda row: (row.start_ms, row.end_ms, row.id))
+            candidates = {r.id: r for r in links.get(parent.id, ()) if r.kind in RAW_TEXT and r.body}
+            passage = normalized(parent.body)
+            for kind in sorted(RAW_TEXT):
+                for row in self.overlapping(kind, parent.start_ms, parent.end_ms):
+                    if not row.body or row.id in candidates:
+                        continue
+                    words = normalized(row.body)
+                    if row.words & focus_terms or (len(words) >= 4 and words in passage):
+                        candidates[row.id] = row
+            result[parent.id] = sorted(candidates.values(), key=lambda r: (r.start_ms, r.end_ms, r.id))
         return result
 
     def overlapping(self, kind, start, end):
@@ -303,7 +294,7 @@ class Index:
         return sorted({r.id: r for r in inside}.values(), key=lambda r: (r.start_ms, r.end_ms, r.id))
 
     def center(self, ref, hint, at):
-        if isinstance(at, (int, float)) and ref.start_ms - 1000 <= at <= ref.end_ms + 1000:
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and ref.start_ms - 1000 <= at <= ref.end_ms + 1000:
             return max(0, min(self.duration - 1, round(at)))
         candidates = [r for r in self.raw if r.start_ms < ref.end_ms + 1500 and r.end_ms >= ref.start_ms - 1500]
         words = terms(hint)
@@ -338,21 +329,6 @@ def context_sources(hits, index):
         return (scenes[:4] + events[:4] + scenes[4:] + events[4:] + chapters)[:8]
     combined = scenes[:3] + events[:2] + visual + scenes[3:] + events[2:] + chapters
     return list({row.id: row for row in combined if row is not None}.values())[:8]
-
-
-def focused_text(text, query, limit):
-    if len(text) <= limit:
-        return text
-    pieces = [m.group(0) for m in re.finditer(r"[^。！？\n；]{1,220}[。！？；]?", text)]
-    wanted = terms(query)
-    best = sorted(range(len(pieces)), key=lambda i: (-len(wanted & terms(pieces[i])), i))
-    selected = []
-    used = 0
-    for i in best:
-        if used + len(pieces[i]) <= limit:
-            selected.append(i)
-            used += len(pieces[i])
-    return " … ".join(pieces[i] for i in sorted(selected)) or text[:limit]
 
 
 def ffmpeg():
@@ -406,15 +382,42 @@ def extract_media(original, directory, start, end, mode, frame_rows=()):
     return {"video": clip}, []
 
 
-def review_targets(index, entries, targets):
+def review_targets(index, entries, targets, *, user_times=(), origins=None, question=""):
     """Group targets by the actual media interval so concurrent readers never share an output."""
     specs = {}
-    for target in targets:
+    assigned = set()
+    def located(target):
+        row = entries[target["ref"]]
+        at = target.get("at_ms")
+        if getattr(row, "kind", None) not in SUMMARIES:
+            return False
+        return isinstance(at, (int, float)) and not isinstance(at, bool) and row.start_ms <= at <= row.end_ms
+
+    # A timed target takes precedence regardless of its position in the model's array.
+    for target in sorted(targets, key=lambda t: not located(t)):
         hint = str(target.get("hint", ""))
-        center = index.center(entries[target["ref"]], hint, target.get("at_ms"))
+        row = entries[target["ref"]]
         mode = target.get("mode")
         if mode not in {"frames", "audio", "video"}:
-            mode = "video" if entries[target["ref"]].kind == "clip" else "frames"
+            mode = "video" if row.kind == "clip" else "frames"
+        at = target.get("at_ms")
+        if getattr(row,"kind",None) in SUMMARIES and row.end_ms-row.start_ms>12000:
+            explicit = [t for t in user_times if row.start_ms - 1000 <= t <= row.end_ms + 1000]
+            if located(target) and (explicit or at not in (row.start_ms, row.end_ms)):
+                nearest = min(explicit, key=lambda t: abs(t - at), default=None)
+                center = nearest if nearest is not None and abs(nearest - at) <= 6000 else round(at)
+                assigned.add((center, mode))
+            elif explicit:
+                center = next((t for t in explicit if (t, mode) not in assigned), explicit[0])
+                assigned.add((center, mode))
+            else:
+                frame_scenes = [entries[r] for r,history in (origins or {}).items()
+                                if r in entries and any(o.get("phase")=="frame_scene" for o in history)]
+                center = locate_review(index,row,hint,mode,frame_scenes=frame_scenes,question=question)
+                if center is None:
+                    continue
+        else:
+            center = index.center(row,hint,at)
         left = min(max(0, center - 6000), max(0, index.duration - 12000))
         right = min(index.duration, left + 12000)
         if mode in {"frames", "video"}:
@@ -426,6 +429,37 @@ def review_targets(index, entries, targets):
         else:
             specs[key] = {**target, "hint": hint, "mode": mode, "left": left, "right": right}
     return list(specs.values())
+
+
+def source_observation(index, output, provider, model, question, target, *, gap=""):
+    """Read one located original-media window using the existing verification model."""
+    left, right, mode = target["left"], target["right"], target["mode"]
+    if right <= left:
+        raise ValueError("该时间段只有音轨")
+    target_dir = output / "original-media" / f"{target['ref']}-{left}-{right}-{mode}"
+    if mode == "audio" and index.meta.get("has_audio") == "0":
+        observation = Row(f"silent-{left}-{right}", "observation", left, right,
+                          "原片没有音轨。", "", "原片流信息", set())
+        return observation, {"mode": mode, "left": left, "right": right, "media": []}
+    media, times = extract_media(index.media, target_dir, left, right, mode, index.by_kind.get("frame", []))
+    prompt = (f"问题：{question}\n核验疑点：{target.get('hint') or gap}。"
+              f"本段原片绝对时间为 {left}–{right} 毫秒。按时间顺序记录可核实的原话或动作，分清行动人、对象、代词、否定和转述。"
+              "证据不足处保留未知；不可从画外声音单独推定说话人身份。只输出简短的核验记录。")
+    if times:
+        prompt += f"各张图片的原片时码（毫秒）：{times}。请连读相邻画面可见的字幕。"
+    begin = monotonic()
+    reply = provider.chat(model, prompt, stage="source_review", low=True, **media)
+    body = reply.get("text", "")
+    if not body.strip():
+        raise ValueError("source_review received an empty response")
+    duration = monotonic() - begin
+    source = f"{mode}:{reply.get('request_id','')}"
+    observation = Row(f"original-{left}-{right}-{mode}", "observation", left, right, body,
+                      str(target_dir), source, terms(body))
+    return observation, {"mode": mode, "left": left, "right": right, "anchor": target["ref"],
+                         "media": [str(x) for x in media["images"]] if times else [str(next(iter(media.values())))],
+                         "frame_times_ms": times, "request_id": reply.get("request_id"),
+                         "model": reply.get("model", model), "seconds": round(duration, 3)}
 
 
 def explicit_time(question):
@@ -443,7 +477,7 @@ class InvestigationState(TypedDict, total=False):
     result: dict
 
 
-def run(db_path, media_path, question, model, output_dir, provider, *, gate_model=None, pg_store=None, anchor_question=None, require_visual=False, require_audio=False, scope="whole", review_model=None):
+def run(db_path, media_path, question, model, output_dir, provider, *, gate_model=None, pg_store=None, anchor_question=None, require_visual=False, require_audio=False, scope="whole", review_model=None, source_handoff=None):
     """Run one independent question; write an audit trail and the original answer."""
     started = monotonic()
     review_model = review_model or "doubao-seed-2.1-lite"
@@ -464,6 +498,9 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
     current_question = anchor_question or question
     user_times = [t for t in dict.fromkeys(explicit_time(current_question)) if 0 <= t < index.duration]
     current_claims, gap = [], ""
+    gap_checks = GapChecks()
+    seen_material, requested_material = set(), {}
+    directory = {}
 
     def log(stage, **details):
         trace.append({"stage": stage, "at_seconds": round(monotonic() - started, 3), **details})
@@ -518,16 +555,30 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             for row in edge:
                 remember(row, {"phase": "requested_scene"})
             context = context_sources(batch, index)
-            parents = list({row.id: row for row in edge + [row for row, _ in batch] + context}.values())
+            visual_context = []
+            for row, score in batch:
+                if row.kind == "frame" and score["vector"]:
+                    scene = index.scene_for_frame(row)
+                    if scene is not None:
+                        visual_context.append(scene)
+                        remember(scene, {"phase":"frame_scene","anchor":row_refs[row.id],"cosine":score["cosine"]})
+            parents = list({row.id: row for row in edge + [row for row, _ in batch] + context + visual_context}.values())
             links = index.source_links(parents)
             for parent in parents:
                 anchor = remember(parent, {"phase": "scene_context"}) if parent.id not in row_refs else row_refs[parent.id]
                 for source in index.related_evidence(parent, links):
                     remember(source, {"phase": "retrieved_interval", "anchor": anchor})
-            direct_parents = list({row.id: row for row in edge + context if row.kind != "chapter"}.values())
+            direct_parents = [parent for parent in parents if parent.kind in SUMMARIES]
             for parent, sources in index.linked_dialogue(direct_parents, q, links=links).items():
                 for source in sources:
                     remember(source, {"phase": "linked_dialogue", "anchor": row_refs[parent]})
+            # A matching two-second clip or clipped caption often starts in the middle of a reply.
+            # Use the existing local read width and keep complete source rows crossing its boundary.
+            for row, score in batch:
+                if (score["keyword"] and row.kind in RAW_TEXT | {"clip"}) or (score["vector"] and row.kind=="frame"):
+                    for source in index.near(row.mid):
+                        if source.kind in RAW_TEXT:
+                            remember(source, {"phase": "hit_turn", "anchor": row_refs[row.id]})
             log("retrieval_hits", phase=phase, query=q, total=len(batch),
                 embedding_seconds=round(embed_dt, 3), rank_seconds=round(score_dt, 3),
                 vector=sum(s["vector"] for _, s in batch), keyword=sum(s["keyword"] for _, s in batch))
@@ -557,50 +608,17 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         dump()
         return len(added)
 
-    def pack(focus, limit, text_only=False):
-        cited = {ref for claim in current_claims for ref in claim.get("refs", [])}
-        words = terms(focus)
-        ranked = sorted(entries.items(), key=lambda item: (
-            item[0] in cited, item[1].kind == "observation",
-            any(o.get("phase") == "requested_scene" for o in origins[item[0]]),
-            any(o.get("phase") == "local_focus" for o in origins[item[0]]),
-            any(o.get("phase") == "linked_dialogue" for o in origins[item[0]]),
-            any(o.get("phase") == "local" for o in origins[item[0]]),
-            "复听" in item[1].source,
-            item[1].kind in DIRECT, len(words & item[1].words)), reverse=True)
-        # Reserve space for coarse leads so a raw-text-heavy search can still drill into another scene.
-        overviews = [(k, r) for k, r in ranked if r.kind in OVERVIEW]
-        remaining = [(k, r) for k, r in ranked if r.kind not in OVERVIEW]
-        if require_visual and not text_only:
-            # Leave the highest-ranked frame anchors visible even when nearby dialogue fills the prompt.
-            frame_hits = [(ref, row) for ref, row in remaining if row.kind == "frame"
-                          and any(origin.get("vector") for origin in origins[ref])]
-            frame_hits.sort(key=lambda item: -max(origin.get("cosine", -1) for origin in origins[item[0]]))
-            head = {ref for ref, _ in frame_hits[:MAX_FRAME_SCENES]}
-            remaining = frame_hits[:MAX_FRAME_SCENES] + [(ref, row) for ref, row in remaining if ref not in head]
-        remaining = overviews[:4] + remaining + overviews[4:]
-        lines, seen_text, used = [], set(), 0
-        for ref, r in remaining:
-            if text_only and r.kind not in RAW_TEXT and not (r.kind == "clip" and r.body):
-                continue
-            if not r.body and r.kind not in {"clip","frame"}:
-                continue
-            duplicate = (r.kind, r.start_ms, r.end_ms, r.source, r.body)
-            if duplicate in seen_text:
-                continue
-            seen_text.add(duplicate)
-            snippet = focused_text(r.body, focus, 1150 if r.kind in OVERVIEW else 700)
-            if r.kind == "asr":
-                label = "已复听原声" if "复听" in r.source else "原声自动转写"
-            else:
-                label = {"subtitle": "画面字幕OCR", "clip": "短片附同期转写", "event": "生成的事件提要",
-                         "scene": "生成的场景提要", "chapter": "生成的章节提要", "frame": "原画帧",
-                         "observation": "本次原片核验"}.get(r.kind, r.kind)
-            line = f"{ref} [{r.start_ms},{r.end_ms}] {r.kind}（{label}）{snippet or '原画素材，可按时码核验；尚未在线查看'}"
-            if used + len(line) <= limit:
-                lines.append(line)
-                used += len(line)
-        return "\n".join(lines)
+    transferred = []
+    for ident, source in (source_handoff or {}).items():
+        row = source if source.kind == "observation" else index.by_id.get(ident)
+        if row is not None:
+            transferred.append(remember(row, {"phase": "three_valves_source"}))
+
+    def pack(focus, limit, text_only=False, original_excerpts=None):
+        return pack_evidence(entries, origins, focus, current_claims, limit,
+                             idf=index.idf if isinstance(index.idf,dict) else {},
+                             visual=require_visual, text_only=text_only, requested=[*transferred, *requested_material],
+                             original_excerpts=original_excerpts)
 
     def model_call(name, prompt, stage, low, **media):
         begin = monotonic()
@@ -610,19 +628,24 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         return rep, monotonic() - begin
 
     def local_target(ref, hint, at):
-        row = entries[ref]
-        center = index.center(row, hint, at)
+        from_directory = ref in directory
+        if from_directory:
+            source_ref, center = cached_read_target(entries, directory[ref], hint, at, index.idf)
+        else:
+            source_ref = ref
+            center = index.center(entries[ref], hint, at)
         begin = monotonic()
         rows = index.near(center, radius=8000)
         words = terms(hint)
         matching = [r for r in rows if r.kind in RAW_TEXT and words & r.words]
-        matching.sort(key=lambda r: (-sum(index.idf[t] for t in sorted(words & r.words)), abs(r.mid - center), r.id))
-        focus_ids = {r.id for r in matching[:3]}
+        matching.sort(key=lambda r: (-term_weight(r.words, words, index.idf), abs(r.mid - center), r.id))
+        focus_ids = {r.id for r in matching}
         # A distinct aspect of an already-read turn can target a different original line.
-        key = (center // 500, tuple(sorted(focus_ids)))
-        if key in local_reads:
+        key = (center // 500, source_ref, tuple(sorted(focus_ids)))
+        if key in local_reads and not from_directory:
             return False
         local_reads.add(key)
+        requested_material[source_ref] = None
         before = set(entries)
         promoted = []
         for r in rows:
@@ -631,36 +654,18 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             if r.body and not any(o.get("phase") == phase or (phase == "local" and o.get("phase") == "local_focus") for o in orig):
                 promoted.append(r)
             remember(r, {"phase": phase, "anchor": ref, "center_ms": center, "hint": hint})
+            if r.kind in RAW_TEXT:
+                requested_material[row_refs[r.id]] = None
         timings["local_seconds"] += monotonic() - begin
         added = set(entries) - before
         focused = [row_refs[r.id] for r in promoted]
         new_clues.update(ref for ref in added | set(focused) if entries[ref].body)
         log("local", anchor=ref, focus=hint, center_ms=center, returned=[row_refs[r.id] for r in rows],
             promoted=focused, added=len(added))
-        return bool(added or promoted)
+        return bool(added or promoted or from_directory or entries[source_ref].kind in SUMMARIES)
 
     def review_one(target):
-        left, right, mode = target["left"], target["right"], target["mode"]
-        if right <= left:
-            raise ValueError("该时间段只有音轨")
-        target_dir = output / "original-media" / f"{target['ref']}-{left}-{right}-{mode}"
-        if mode == "audio" and index.meta.get("has_audio") == "0":
-            observation = Row(f"silent-{left}-{right}", "observation", left, right,
-                              "原片没有音轨。", "", "原片流信息", set())
-            return observation, {"mode": mode, "left": left, "right": right, "media": []}
-        media, times = extract_media(index.media, target_dir, left, right, mode, index.by_kind.get("frame", []))
-        prompt = (f"问题：{question}\n核验疑点：{target.get('hint') or gap}。"
-                  f"本段原片绝对时间为 {left}–{right} 毫秒。按时间顺序记录可核实的原话或动作，分清行动人、对象、代词、否定和转述。"
-                  "证据不足处保留未知；不可从画外声音单独推定说话人身份。只输出简短的核验记录。")
-        if times:
-            prompt += f"各张图片的原片时码（毫秒）：{times}。请连读相邻画面可见的字幕。"
-        rep, dt = model_call(review_model, prompt, "source_review", True, **media)
-        source = f"{mode}:{rep.get('request_id','')}"
-        obs = Row(f"original-{left}-{right}-{mode}", "observation", left, right, rep["text"], str(target_dir), source, terms(rep["text"]))
-        return obs, {"mode": mode, "left": left, "right": right, "anchor": target["ref"],
-                     "media": [str(x) for x in media["images"]] if times else [str(next(iter(media.values())))],
-                     "frame_times_ms": times,
-                     "request_id": rep.get("request_id"), "model": rep.get("model", review_model), "seconds": round(dt, 3)}
+        return source_observation(index, output, provider, review_model, question, target, gap=gap)
 
     save(output / "manifest.json", {"question": question, "model": model, "gate_model": gate_model,
          "database": str(index.path), "media": str(index.media), "source_sha256": index.sha, "duration_ms": index.duration,
@@ -676,7 +681,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         return value if isinstance(value, list) else []
 
     def judge(state):
-        nonlocal gap, current_claims, require_visual, require_audio
+        nonlocal gap, current_claims, require_visual, require_audio, directory
         decision_number = state["round"] + 1
         allowed = ["answer", "partial"]
         if searches < MAX_SEARCH_ROUNDS and "search" not in exhausted and (searches < SOFT_SEARCH_ROUNDS or new_clues):
@@ -686,17 +691,43 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                 allowed.append("local")
             if not review_attempted and "review" not in exhausted:
                 allowed.append("review")
+        context_started = monotonic()
+        originals = {}
+        material, submitted = pack(current_question + " " + gap, 14500, original_excerpts=originals)
+        visible = set(submitted)
+        seen_material.update(visible)
+        # Each call receives a fresh prompt. A row shown in an earlier call can
+        # still be missing from this one and must remain reachable through local.
+        directory, catalogue = unread_directory(entries, visible, current_question,
+                                                index.idf if isinstance(index.idf,dict) else {}, 14500)
+        save(output / f"judge-{decision_number}-delivery.json", {
+            "submitted": submitted, "unread": directory, "cached": len(entries),
+            "material_characters": len(material), "directory_characters": len(catalogue),
+            "material": material, "directory_text": catalogue,
+            "material_by_kind": dict(Counter(entries[r].kind for r in submitted)),
+        })
+        timings["gate_context_seconds"] += monotonic() - context_started
+        prior_facts = [{**c, "refs":[r for r in c["refs"] if r in visible]}
+                       for c in current_claims if c["status"] in {"direct","inferred"}]
         prompt = f"""你是影片证据核验助手。原题：{question}
 仅依据材料逐项判断观众所问的关键事实。区分外部事件、当事人自身可见的选择、事后表现，区分谁在转述、谁行动、为谁、向谁、意愿或已经发生。直接原话和帧优先，场景与章摘要用于定位，来源相同的摘要不能互相证实。不要填写题面以外臆测的原因或原话。
-从当事人的原话和实际行动推出的原因可以标为 inferred，并列出支持推断的全部来源。判断为什么变化时，分清起初态度、能解释变化的行动或对话、结果的旁证。用画面字幕和已复听原声确认相冲突的词句。
+从可观察的事实合理推出的解释标为 inferred，列出支撑该推断的原始材料。先后发生的事件，需要证据支持才能连成因果。
 关键原因已有直接或推断依据时选 answer，顺带缺失的细节不用补查。材料只有章节或半句但已知时段时优先 local 并指出原词或线索；仍缺另一场关键事件时选 search，以 1–2 个具体疑问补搜。已定位但人物、动作、听词或相邻画面仍难辨时选 review，按需要选 frames、video 或 audio。连续动作或先后顺序用 video 核对。剩下的依据可回答部分问题时选 partial，保留全部有依据的要点。
-返回单个 JSON，action 只能取 {allowed}。格式：{{"action":"answer","claims":[{{"item":"该要点对原题的意义","status":"direct","refs":["E1"]}}],"gap":"未解决的具体疑点，或可作答理由","queries":[],"targets":[{{"ref":"E1","hint":"要核实的具体线索","at_ms":null,"mode":"frames"}}]}}。status 三选一：direct、inferred、missing。refs 与 targets 只使用材料里已有的 E 编号。at_ms 仅在证据支持精确时间时填原片毫秒，宽区间可留空。第二轮后只有取得关联新线索才可开启额外补搜。
-同时提供 basis 字段。需看现场填 visual，须听辨声音本身填 audio，常规剧情和原话内容填 dialogue。
+返回单个 JSON，action 只能取 {allowed}。格式：{{"action":"answer","claims":[{{"item":"用自然语言写一个有依据的结论","status":"direct","importance":"core","refs":["E1"]}}],"gap":"未解决的具体疑点，或可作答理由","queries":[],"targets":[{{"ref":"E1","hint":"要核实的具体线索","at_ms":null,"mode":"frames"}}]}}。status 三选一：direct、inferred、missing。论据只引用已展开的 E 编号。local 的目标也可以填写目录 P 编号。at_ms 仅在证据支持精确时间时填原片毫秒，宽区间可留空。第二轮后只有取得关联新线索才可开启额外补搜。
+同时提供 basis 字段。需看现场填 visual，须听原声填 audio，音画都须核验填 audiovisual，常规剧情和原话内容填 dialogue。
 路由提示：须看原画={require_visual}，须听原声={require_audio}。证据仍须自行核实。
-额外填写 gap_priority（critical、optional 或 none）。若疑点可能改变核心结论，给出针对性的查证动作及对应 targets 或 queries；可定位且必须辨别原话或动作时优先 review。缺少旁枝细节可直接回答。
-已有补搜 {searches} 轮，通常到两轮就检查是否有清晰的新线索。历史查询：{sorted(queries_seen)}。已做的局部查证：{sorted(local_reads)}。已回看片段数：{reviews}。上轮意见：{gap}
+原始材料可按相邻时码连读。保留支撑核心结论的原句、对象和必要细节。概括与原句不一致时核对原句。
+同期来源有分歧且会改变核心结论时，核对前后语境，必要时听或看原片。
+已核实的要点：{json.dumps(prior_facts,ensure_ascii=False)}。每个新要点用一个面向观众的完整句子概括。保留已证实结论的 key，新增事实另列；发现反证，使用原 key 并写明 correction 和可以回查的新原始依据。
+逐项填写 importance。缺了就无法解释本题的独立理由填 core，可有可无的背景或旁证填 context。claims 里的 direct 和 inferred 只描述影片中的事实或推断；材料覆盖范围、仍未查到什么，放在 gap 中。
+填写 gap_priority（critical、optional 或 none）。为已有解释再找例子、补齐整段经过或证实一个猜测，不构成必查条件。请先检查已给的不同时间段是否合起来足以回答。
+已查问题：{json.dumps(gap_checks.history(),ensure_ascii=False)}。首次需要补查时用 issues 列出原题中相互独立的核心疑问，按顺序编号 G1、G2 等。issue 填本次查哪个。检索措辞、时段和手段可以改变，同一疑问沿用原编号。
+同一疑问已经查过，只有新原话或核验记录实质改变当前结论、且仍须继续补查时，才再选 search 或 local。此时填写 change={{"issue":"对应编号","before":"原判断","after":"由新证据得出的不同判断","ref":"本次展示的新原始证据编号","quote":"该证据中的连续原文"}}，并将此依据列入核心要点。新增条数、同一句的另一份转写、重复旁证和另一处目录都不算。没有这种变化就用已掌握的事实和合理推断作答，未确认的细节省略。只有看动作或听原声才能分辨核心结论时，选 review 并给出目标，即使文字补查没有进展也须核验。
+已有补搜 {searches} 轮。历史查询：{sorted(queries_seen)}。已局部补读 {len(local_reads)} 个目标，已回看片段数：{reviews}。上轮意见：{gap}
+还有已检索但未展开的材料。若核心依据不足且有关时段已在下面目录，选 local，targets 的 ref 填相应的 P 编号，hint 写需要的线索。P 编号只能定位，不能引用作证据。若核心依据已足够就直接作答。
+{catalogue}
 证据按原片绝对毫秒标注：
-{pack(question + " " + gap, 14500)}"""
+{material}"""
         rep, dt = model_call(gate_model, prompt, "gate", not default_comparison)
         timings["gate_seconds"] += dt
         try:
@@ -717,14 +748,24 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             log("gate_format_retry", original_request=rep.get("request_id"), request_id=retry.get("request_id"))
             rep = retry
         action = decision["action"]
-        require_visual = require_visual or decision.get("basis") == "visual"
-        require_audio = require_audio or decision.get("basis") == "audio"
-        current_claims = [{"item": str(c.get("item", "")), "status": str(c.get("status", "missing")),
-                           "refs": [r for r in list_field(c,"refs") if isinstance(r, str) and r in entries]}
-                          for c in list_field(decision,"claims") if isinstance(c, dict)]
+        require_visual = require_visual or decision.get("basis") in ("visual", "audiovisual")
+        require_audio = require_audio or decision.get("basis") in ("audio", "audiovisual")
+        incoming = [{"item":str(c.get("item","")).strip(),"status":str(c.get("status","missing")),
+                     "importance":"context" if c.get("importance") == "context" else "core",
+                     "key":c.get("key") if isinstance(c.get("key"),str) else None,
+                     "correction":c.get("correction") if isinstance(c.get("correction"),str) else "",
+                     "refs":[r for r in list_field(c,"refs") if isinstance(r,str) and r in visible]}
+                    for c in list_field(decision,"claims") if isinstance(c,dict) and c.get("item")]
+        current_claims = merge_findings(current_claims,incoming,entries)
         gap = str(decision.get("gap", ""))
+        priority = decision.get("gap_priority", "critical")
+        weak = unsupported_findings(current_claims, entries, priority)
+        if (action in {"local", "search"} and priority in {"none", "optional"} and not weak and
+                any(c.get("importance") == "core" for c in current_claims)):
+            action = "answer"
         targets = [t for t in list_field(decision,"targets") if isinstance(t, dict) and isinstance(t.get("ref"),str)
-                   and t["ref"] in entries][:MAX_REVIEW_WINDOWS]
+                   and (t["ref"] in visible or (t["ref"] in directory and
+                        (action in {"local","review"} or require_visual or require_audio)))][:MAX_REVIEW_WINDOWS]
         qs = [q.strip() for q in list_field(decision,"queries") if isinstance(q, str) and q.strip()][:2]
         # Do not finalize on chapter/scene paraphrases or on an uninspected frame alone.
         # Expand their actual source interval whenever the decision gives us a valid anchor.
@@ -736,22 +777,82 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             elif qs and "search" in allowed:
                 action = "search"
 
-        if (require_visual or require_audio) and "review" in allowed:
-            if action in {"answer", "partial"} or decision_number == 8:
+        # A read with no address or a repeat of the same query cannot add
+        # material. Use a grounded address or a fresh query in this decision.
+        if action == "local" and not targets:
+            targets = [{"ref":c["refs"][0], "hint":c["item"]} for c in weak if c["refs"]][:MAX_REVIEW_WINDOWS]
+            if not targets:
+                action = "search" if "search" in allowed else "partial"
+        if action == "search":
+            qs = [q for q in qs if normalized(q) and normalized(q) not in queries_seen]
+            if not qs and priority == "critical" and normalized(gap) and normalized(gap) not in queries_seen:
+                qs = [gap]
+            if not qs:
+                action = "local" if targets and "local" in allowed else "partial"
+
+        media_pending = (require_visual or require_audio) and "review" in allowed
+        if action == "answer" and not media_pending:
+            anchors = [{"ref": c["refs"][0], "hint": c["item"]} for c in weak if c["refs"]]
+            # A ready answer may include a secondary-source detail that the gate
+            # did not ground. Only force an expansion if it can show new originals.
+            # An explicit critical gap or a required media inspection keeps its route.
+            if (anchors and priority in {"none", "optional"} and
+                    all(c["status"] in {"direct", "inferred"} for c in weak) and
+                    any(c not in weak and c.get("importance") == "core" for c in current_claims)):
+                fresh = []
+                for target in anchors:
+                    center = index.center(entries[target["ref"]], target["hint"], None)
+                    if any(r.kind in RAW_TEXT and row_refs.get(r.id) not in seen_material
+                           for r in index.near(center, radius=8000)):
+                        fresh.append(target)
+                if not fresh:
+                    action = "partial"
+                anchors = fresh
+            if anchors and "local" in allowed:
+                action, targets = "local", anchors[:2]
+            elif action == "answer" and weak and "search" in allowed and any(c["item"] and normalized(c["item"]) not in queries_seen for c in weak):
+                action, qs = "search", [c["item"] for c in weak if c["item"]][:2]
+            elif weak or not current_claims:
+                action = "partial"
+                gap += "（部分要点没有可追溯的原始依据。）"
+        check = {}
+        if action in {"local", "search"} and not (media_pending and decision_number == 8):
+            check = gap_checks.check(decision, current_question, entries, originals, current_claims)
+            if check["reason"] == "no_new_decisive_evidence":
+                action = "partial"
+                qs = []
+        # A stalled text investigation can still require an actual media observation.
+        if media_pending or action == "review":
+            if action in {"answer", "partial", "review"} or decision_number == 8:
+                resolved = []
+                for target in targets:
+                    if target["ref"] in directory:
+                        source_ref, at = cached_read_target(entries, directory[target["ref"]],
+                                                            target.get("hint") or gap, target.get("at_ms"), index.idf)
+                        resolved.append({**target, "ref": source_ref, "at_ms": at})
+                    elif target["ref"] in visible:
+                        resolved.append(target)
+                targets = resolved
                 if not targets:
-                    anchors = [r for c in current_claims for r in c["refs"]]
                     if user_times and entries:
-                        anchors = [min(entries, key=lambda r: abs(entries[r].mid-user_times[0]))]
-                    elif require_visual and not anchors:
-                        visual_hits = [(origin["cosine"], ref) for ref, row in entries.items() if row.kind == "frame"
-                                       for origin in origins[ref] if origin.get("vector")]
-                        if visual_hits:
-                            anchors = [max(visual_hits, key=lambda hit: hit[0])[1]]
-                    if not anchors:
-                        anchors = [ref for ref, row in entries.items() if row.kind in {"clip","scene","frame","asr","subtitle"}]
-                    if anchors:
-                        targets = [{"ref": anchors[0], "hint": current_question,
-                                    "at_ms": user_times[0] if user_times else None}]
+                        targets = [
+                            {"ref": min(entries, key=lambda r: abs(entries[r].mid - t)),
+                             "hint": current_question, "at_ms": t}
+                            for t in dict.fromkeys(user_times)
+                        ][:MAX_REVIEW_WINDOWS]
+                    else:
+                        lead = fallback_target(entries, origins, current_claims, current_question,
+                                               index.idf if isinstance(index.idf, dict) else {},
+                                               audio=require_audio and not require_visual)
+                        if lead:
+                            targets = [lead]
+                        else:
+                            hits = [(o["cosine"], ref) for ref, row in entries.items() if row.kind == "frame"
+                                    for o in origins[ref] if o.get("vector")]
+                            ref = (max(hits)[1] if hits else next((r for r in submitted
+                                   if entries[r].kind in {"clip","scene","frame","asr","subtitle"}), None))
+                            if ref:
+                                targets = [{"ref": ref, "hint": current_question}]
                 if targets:
                     action = "review"
             if action == "review" and targets:
@@ -765,22 +866,15 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                         targets = [targets[0], {**targets[0], "mode": "frames"}]
                     else:
                         targets[0] = {**targets[0], "mode": "frames"}
-        if action == "answer":
-            weak = [c for c in current_claims if c["status"] not in {"direct", "inferred"} or not any(
-                entries[r].kind in DIRECT or (entries[r].kind == "clip" and entries[r].body) for r in c["refs"])]
-            anchors = [{"ref": c["refs"][0], "hint": c["item"]} for c in weak if c["refs"]]
-            if anchors and "local" in allowed:
-                action, targets = "local", anchors[:2]
-            elif weak and "search" in allowed and any(c["item"] and normalized(c["item"]) not in queries_seen for c in weak):
-                action, qs = "search", [c["item"] for c in weak if c["item"]][:2]
-            elif weak or not current_claims:
-                action = "partial"
-                gap += "（部分要点没有可追溯的原始依据。）"
-        log("gate", n=decision_number, requested=decision["action"], action=action, gap=gap, claims=current_claims,
-            allowed=allowed, queries=qs, targets=targets, usage=rep.get("usage", {}),
+        log("gate", n=decision_number, requested=decision["action"], action=action, gap=gap, gap_priority=priority, claims=current_claims,
+            allowed=allowed, queries=qs, targets=targets, input_refs=submitted, gap_check=check,
+            reported_change=decision.get("change"),
+            input_sha256=hashlib.sha256(prompt.encode()).hexdigest(), usage=rep.get("usage", {}),
             model=rep.get("model", gate_model), request_id=rep.get("request_id"), seconds=round(dt, 3))
-        return {"round": decision_number, "action": action, "targets": targets, "queries": qs,
-                "stop": action if action in {"answer", "partial"} else "decision_limit"}
+        stop = action if action in {"answer", "partial"} else "decision_limit"
+        if action == "partial" and check.get("reason") == "no_new_decisive_evidence":
+            stop = "no_new_decisive_evidence"
+        return {"round": decision_number, "action": action, "targets": targets, "queries": qs, "stop": stop}
 
     def supplemental(state):
         nonlocal gap, searches
@@ -803,6 +897,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
     def local_read(state):
         nonlocal gap
         targets = state["targets"]
+        requested_material.clear()
         expanded = [local_target(t["ref"], str(t.get("hint", "")) or gap, t.get("at_ms")) for t in targets]
         if any(expanded):
             exhausted.clear()
@@ -819,7 +914,11 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             exhausted.add("review")
             gap += "（本次没有可定位的原片时段，可先补搜。）"
             return {}
-        targets = review_targets(index, entries, targets)
+        targets = review_targets(index, entries, targets, user_times=user_times, origins=origins, question=current_question)
+        if not targets:
+            exhausted.add("review")
+            gap += "（宽时段内暂未定位到匹配的具体动作，请用已有原句或补查词定位。）"
+            return {}
         begin = monotonic()
         review_attempted = True
         observations = []
@@ -850,8 +949,12 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         text_only = (require_visual and not visual_refs) or (require_audio and not audio_refs)
         if text_only:
             stop = "partial"
-        direct_refs = {ref for ref, row in entries.items()
-                       if row.kind in (RAW_TEXT if text_only else DIRECT) or (row.kind == "clip" and row.body)}
+        context_started = monotonic()
+        material, submitted = pack(current_question, 24000, text_only=text_only)
+        save(output / "final-delivery.json", {"submitted": submitted, "cached": len(entries), "material": material,
+             "material_characters": len(material), "material_by_kind": dict(Counter(entries[r].kind for r in submitted))})
+        timings["final_context_seconds"] += monotonic() - context_started
+        direct_refs = {ref for ref in submitted if original_line(entries[ref])}
         supported_claims = [
             {**claim, "refs": [ref for ref in claim["refs"] if ref in direct_refs]}
             for claim in current_claims if claim["status"] in {"direct", "inferred"}
@@ -865,11 +968,15 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
 回答刚看过该影片的观众：{question}
 只用有原话、带对白的短片或原片核验记录支持的事实和推断。完整话轮优先于场景摘要。返回单个包含 answer_parts 的 JSON 对象。
 {visual_instruction}
+{ATTRIBUTION_INSTRUCTIONS}
 把能回答本轮问题的要点写成连贯正文，先写最能解释原因的证据，再接上推断。把原句或短动作绑定到它的来源，关联缺口不写进答复。
+逐项写出能回答本题的核心结论及依据。区分直接事实、转述和推断。上文仅用于理解指代。
+若较晚的原声或屏显记录了状态变化，用它与先前事件核对后再叙述因果。
 已找到可用于回答的要点：{claims}
+为每个 answer_parts 片段在 findings 字段填入这段实际表述的要点 key 列表；正文之外的元数据不会展示。用原话核对前后因果后再组织正文。若另有能解释本题的原始行为或话轮，可直接写入正文并引用。
 确无相关依据时，answer_parts 返回空数组。
 原片绝对毫秒的证据：
-{pack(current_question, 24000, text_only=text_only)}"""
+{material}"""
         final_start = monotonic()
         try:
             final, dt = model_call(model, prompt, "final", False, synthesis_effort=synthesis_effort)
@@ -888,6 +995,9 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                 raise ValueError("缺少正文")
             if answer.strip() and not matches_viewer_language(current_question, answer):
                 raise ValueError("答复语言与本轮问题不一致")
+            if answer.strip() and direct_refs.intersection(r for r in refs if isinstance(r, str)):
+                answer, refs, links = retain_verified_findings(response, answer, refs, links, supported_claims,
+                                                              entries, current_question)
         except (KeyError, ValueError) as exc:
             log("invalid_final_response", reason=str(exc))
             valid_response = False
@@ -911,7 +1021,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                 links = []
         timings["final_seconds"] = dt
         log("final", model=final.get("model", model), request_id=final.get("request_id"), seconds=round(dt, 3),
-            usage=final.get("usage", {}), stop=stop)
+            usage=final.get("usage", {}), stop=stop, input_refs=submitted, claims=supported_claims)
         result = {"question": question, "answer": answer, "links": links, "model": final.get("model", model),
                   "request_id": final.get("request_id"), "source_sha256": index.sha, "gate_model": gate_model,
                   "retrieval_backend": "PostgreSQL + pgvector" if pg_store is not None else "SQLite",

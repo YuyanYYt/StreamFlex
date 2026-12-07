@@ -72,14 +72,20 @@ export function mountNavigation(header, mode) {
     function measureHeaderPill() {
       const vwWin = window.innerWidth;
       const brandW = brandEl.offsetWidth;
-      const linksW = vwWin <= 680 ? 0 : Array.from(links.children).reduce((s, el) => s + el.offsetWidth, 0) + 20;
+      const linksW = vwWin <= 680
+        ? 0
+        : Math.max(
+            links.scrollWidth || 0,
+            links.offsetWidth || 0,
+            Array.from(links.children).reduce((s, el) => s + el.offsetWidth, 0) + Math.max(0, links.children.length - 1) * 16
+          );
       const rightW = rightEl.offsetWidth;
-      const pillW = Math.min(Math.ceil(brandW + linksW + rightW + 76), Math.floor(vwWin * 0.94));
+      const pillW = Math.min(Math.ceil(brandW + linksW + rightW + 88), Math.floor(vwWin * 0.96));
       const insetX = Math.max(12, (vwWin - pillW) * 0.5);
       const barPad = vwWin <= 680 ? 16 : 28;
       const shiftL = Math.max(0, (insetX + 18) - barPad);
-      const shiftR = Math.min(0, (vwWin - insetX - 10) - (vwWin - barPad));
-      const pillLinksCenter = ((insetX + 18 + brandW) + (vwWin - insetX - 10 - rightW)) * 0.5;
+      const shiftR = Math.min(0, (vwWin - insetX - 14) - (vwWin - barPad));
+      const pillLinksCenter = ((insetX + 18 + brandW) + (vwWin - insetX - 14 - rightW)) * 0.5;
       const barSlotCenter = ((28 + brandW + 24) + (vwWin - 28 - rightW - 24)) * 0.5;
       const shiftC = pillLinksCenter - barSlotCenter;
 
@@ -119,6 +125,15 @@ export function mountNavigation(header, mode) {
     updateHeaderState(true);
     document.fonts?.ready?.then(() => { if (!scope.signal.aborted) measureHeaderPill(); });
     scope.listen(window, 'resize', measureHeaderPill);
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (!scope.signal.aborted) measureHeaderPill();
+      });
+      ro.observe(brandEl);
+      ro.observe(links);
+      ro.observe(rightEl);
+      scope.signal.addEventListener('abort', () => ro.disconnect(), { once: true });
+    }
     if (mode === 'morph') {
       scope.listen(window, 'scroll', updateHeaderState, { passive: true });
     }

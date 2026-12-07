@@ -14,12 +14,12 @@
     <div class="admin-upload-layout">
       <aside class="admin-upload-sidebar">
         <section class="admin-subpanel">
-          <SectionHeader title="待发布内容" description="优先处理草稿和最近改动的视频。" />
+          <SectionHeader title="内容与草稿" description="优先处理草稿和最近改动的视频。" />
           <div class="admin-upload-sidebar__actions">
             <button class="primary-button" type="button" :disabled="editorBusy" @click="createNew">新建草稿</button>
           </div>
 
-          <div v-if="loadingLists" class="page-status">正在读取内容列表...</div>
+          <div v-if="loadingLists && !draftItems.length" class="page-status">正在读取内容列表...</div>
           <div v-else class="admin-activity-list">
             <button
               v-for="item in draftItems"
@@ -53,29 +53,6 @@
         </div>
 
         <form class="admin-form" @submit.prevent="saveMedia">
-          <div class="admin-upload-publish-bar">
-            <p>{{ form.status === 'PUBLISHED' ? '保存后，修改内容会同步展示到前台。' : '保存草稿不会展示到前台，点击「发布视频」即可发布。' }}</p>
-            <div class="admin-upload-publish-actions">
-              <button
-                :class="form.status === 'PUBLISHED' ? 'primary-button' : 'ghost-button'"
-                type="submit"
-                value="save"
-                :disabled="editorBusy"
-              >
-                {{ savingStatus && savingStatus !== 'PUBLISHED' ? '保存中...' : saveButtonLabel }}
-              </button>
-              <button
-                v-if="form.status !== 'PUBLISHED'"
-                class="primary-button"
-                type="submit"
-                value="publish"
-                :disabled="editorBusy"
-              >
-                {{ savingStatus === 'PUBLISHED' ? '发布中...' : '发布视频' }}
-              </button>
-            </div>
-          </div>
-
           <div class="admin-form__grid">
             <label class="admin-field">
               <span>标题</span>
@@ -352,6 +329,8 @@ const INDEX_STAGE_LABELS = {
   STORY_CLIP: '短片向量化',
   STORY_SCENE: '索引场景与事件',
   STORY_CHAPTER: '整理证据章节',
+  STORY_RELATIONS: '建立人物、事件与物品关系',
+  STORY_PUBLISH: '校验并发布剧情索引',
   AUDIO: '音轨概要',
   VISUAL: '多模态片段理解',
   FUSION: '融合生成摘要与章节',
@@ -425,7 +404,9 @@ async function loadReferenceLists() {
       page: 1,
       pageSize: 50
     })
-    draftItems.value = items
+    draftItems.value = [...items].sort(
+      (a, b) => (a.status === 'DRAFT' ? 0 : 1) - (b.status === 'DRAFT' ? 0 : 1)
+    )
   } catch (error) {
     toastStore.error('草稿列表加载失败')
   } finally {
@@ -828,29 +809,9 @@ function formatSize(size) {
 }
 
 .admin-upload-sidebar .admin-activity-list {
-  max-height: 32rem;
+  max-height: min(36rem, calc(100svh - 14rem));
   overflow-y: auto;
-}
-
-.admin-upload-publish-bar {
-  position: sticky;
-  top: 1rem;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 1rem;
-  border: 1px solid var(--studio-line);
-  border-radius: 2px;
-  background: var(--studio-paper);
-}
-
-.admin-upload-publish-bar p {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: 0.9rem;
+  overscroll-behavior: contain;
 }
 
 .admin-upload-publish-actions {
@@ -860,6 +821,8 @@ function formatSize(size) {
 }
 
 .admin-upload-sidebar {
+  position: sticky;
+  top: 1.25rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -921,8 +884,11 @@ function formatSize(size) {
     grid-template-columns: 1fr;
   }
 
+  .admin-upload-sidebar {
+    position: static;
+  }
+
   .admin-editor {
-    order: -1;
     min-width: 0;
   }
 }

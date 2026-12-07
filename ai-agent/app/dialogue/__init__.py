@@ -3,6 +3,7 @@ from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import io
+import logging
 from pathlib import Path
 import os
 from uuid import uuid4
@@ -15,12 +16,21 @@ import psycopg
 
 from ..causal import INDEX_NOT_READY, IndexNotReady, _database_settings, _source, _story_root
 from .fast import run
-from .ingest import build, LITE
+from .ingest import build, LITE, stage_entities
 from .provider import EMBED_MODEL, PLAYBACK_FINAL_MODEL, PLAYBACK_GATE_MODEL, TEXT_COMPARISONS, Provider
 from .presentation import bind_phrases, clean_prose, dialogue_phrase_span, phrase_ranges
+from .relation_ingest import assemble_relations
+from .relation_store import legacy_rows, pg_relations, read_graph, relation_inputs
 from .route import explicit_time, save
 from .schema import ALL_EVIDENCE, FRAME_ONLY
-from .store import PgStore, publish, reuse_frame_index
+from .store import PgStore, attach_relations, publish, reuse_frame_index
+from .story_relations import published_relations
+
+logger = logging.getLogger(__name__)
+
+
+def legacy_relation_path(root):
+    return os.getenv("STORY_RELATION_INDEX", str(root/"story-relations.sqlite3"))
 
 
 @contextmanager
@@ -38,8 +48,10 @@ def manifest(dsn, sha):
     except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         return None
     if row and row[1].get("ready") == "1" and row[1].get("embedding_model") == EMBED_MODEL:
+        relationships = row[1].get("relation_graph") or {}
         return {"source_sha256": sha, "evidence_version": row[0], "version_key": row[2],
-                "embedding_scope": row[1].get("embedding_scope", ALL_EVIDENCE)}
+                "embedding_scope": row[1].get("embedding_scope", ALL_EVIDENCE),
+                "relation_graph": relationships if relationships.get("entities", 0) > 0 else None}
     return None
 
 
@@ -79,25 +91,43 @@ def index_film(title, local_path, progress, *, force=False):
     def publish_version(state):
         if _source(local_path, title).sha256 != sha:
             raise ValueError("建库期间原片发生变化")
-        progress("STORY_PUBLISH", 97, "逐条校验向量并发布证据版本")
+        progress("STORY_PUBLISH", 97, "逐条校验并发布证据和关系版本")
         with film_lock(dsn, "publish:"+sha):
             receipt = publish(Path(state["database"]), state["checked"], dsn)
         save(Path(state["folder"])/"publication.json", receipt)
         return {"receipt": {"source_sha256": sha, "evidence_version": state["checked"]["index_sha256"]}}
 
     def reuse_version(state):
+        current = state["current"]
+        key = current["version_key"]
+        progress("STORY_RELATIONS", 92, "复用原有证据，检查人、事、物关系索引")
+        graph = read_graph(dsn, key) or legacy_rows(legacy_relation_path(root), sha, key)
+        if graph is None:
+            events, frames, observed, dialogue = relation_inputs(dsn, key)
+            folder = root/"dialogue-v2"/sha/"relation-backfill"/current["evidence_version"]
+            provider = Provider(folder/"build-requests.jsonl")
+            try:
+                workers = max(1, min(10, int(os.getenv("STORY_INDEX_WORKERS", "10"))))
+                layer = stage_entities(events, observed, provider, folder, workers, dialogue=dialogue)
+                graph = assemble_relations(events, frames, layer)
+            finally:
+                provider.close()
         if _source(local_path, title).sha256 != sha:
             raise ValueError("建库期间原片发生变化")
-        progress("STORY_PUBLISH", 97, "复用已入库的原画帧向量与全部原始证据")
+        progress("STORY_PUBLISH", 97, "发布已复用证据及关系索引")
         with film_lock(dsn, "publish:" + sha):
-            version = reuse_frame_index(source, state["current"], dsn)
+            if current["embedding_scope"] == FRAME_ONLY:
+                attach_relations(dsn, sha, key, graph)
+                version = current["evidence_version"]
+            else:
+                version = reuse_frame_index(source, current, dsn, relations=graph)
         return {"receipt": {"source_sha256": sha, "evidence_version": version}}
 
     def choose_version(state):
         current = state["current"]
         if force or not current:
             return "build_candidate"
-        return END if current["embedding_scope"] == FRAME_ONLY else "reuse_version"
+        return END if current["embedding_scope"] == FRAME_ONLY and current["relation_graph"] else "reuse_version"
 
     graph = StateGraph(PublicationState)
     graph.add_node("inspect_version", inspect_version)
@@ -113,22 +143,64 @@ def index_film(title, local_path, progress, *, force=False):
         return graph.compile(name="publish_film").invoke({})["receipt"]
 
 
+def _encode_jpeg(image):
+    image.thumbnail((320, 180))
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, "JPEG", quality=70)
+    return "data:image/jpeg;base64," + b64encode(buffer.getvalue()).decode("ascii")
+
+
 def _thumbnail(path):
     try:
         with Image.open(path) as image:
-            image.thumbnail((320, 180))
-            buffer = io.BytesIO()
-            image.convert("RGB").save(buffer, "JPEG", quality=70)
-            return "data:image/jpeg;base64," + b64encode(buffer.getvalue()).decode("ascii")
+            return _encode_jpeg(image)
     except OSError:
         return None
 
 
-def cards(dsn, key, media_id, ranges):
+def _video_thumbnail(video_path, target_ms):
+    if not video_path:
+        return None
+    try:
+        import subprocess
+        import imageio_ffmpeg
+        proc = subprocess.run(
+            [
+                imageio_ffmpeg.get_ffmpeg_exe(),
+                "-loglevel", "error",
+                "-ss", f"{max(0.0, target_ms / 1000.0):.3f}",
+                "-i", str(video_path),
+                "-frames:v", "1",
+                "-f", "image2pipe",
+                "-vcodec", "mjpeg",
+                "-",
+            ],
+            capture_output=True,
+            timeout=6,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            with Image.open(io.BytesIO(proc.stdout)) as image:
+                return _encode_jpeg(image)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _resolve_thumbnail(path, video_path, target_ms):
+    if path:
+        encoded = _thumbnail(path)
+        if encoded:
+            return encoded
+    return _video_thumbnail(video_path, target_ms)
+
+
+def cards(dsn, key, media_id, ranges, *, video_path=None):
     cards = []
     spans = {}
     dialogue_rows = {}
     thumbnails = []
+    thumb_jobs = {}
     with psycopg.connect(dsn) as conn, ThreadPoolExecutor(max_workers=4) as pool:
         for item in ranges:
             start,end=item["start_ms"],item["end_ms"]
@@ -145,13 +217,17 @@ def cards(dsn, key, media_id, ranges):
             if not positioned and (start,end) in spans:
                 spans[start,end]["refs"].append(item.get("ref",""))
                 continue
-            record=None
-            if len(cards)<4:
-                record=conn.execute("""SELECT asset_path FROM story_dialogue.film_evidence
-                       WHERE version_key=%s AND kind='frame' ORDER BY abs(start_ms::bigint-%s) LIMIT 1""",
-                       (key,(start+end)//2)).fetchone()
-            if record:
-                thumbnails.append((len(cards), pool.submit(_thumbnail, record[0])))
+            midpoint = (start + end) // 2
+            record = conn.execute("""SELECT asset_path FROM story_dialogue.film_evidence
+                       WHERE version_key=%s AND kind='frame' AND asset_path<>''
+                       ORDER BY abs(start_ms::bigint-%s) LIMIT 1""",
+                       (key, midpoint)).fetchone()
+            frame_path = record[0] if record else ""
+            if frame_path or video_path:
+                job_key = frame_path or f"@video:{midpoint // 1000}"
+                if job_key not in thumb_jobs:
+                    thumb_jobs[job_key] = pool.submit(_resolve_thumbnail, frame_path, video_path, midpoint)
+                thumbnails.append((len(cards), thumb_jobs[job_key]))
             title=item["title"]
             if not positioned and title.startswith("剧情对白 "):
                 line=conn.execute("""SELECT body FROM story_dialogue.film_evidence WHERE version_key=%s
@@ -206,19 +282,32 @@ def answer_film(media_id, title, local_path, question, *, anchor_seconds=None, l
             full_question = f"{mins:02d}:{secs:02d} {question}"
         provider = Provider(folder/"requests.jsonl")
         try:
+            store = PgStore(source.sha256, dsn, state["version"]["version_key"])
+            relations, relation_source = None, None
+            if not comparison_model:
+                if state["version"]["relation_graph"]:
+                    try:
+                        relations = pg_relations(dsn, store.key)
+                    except (psycopg.Error, KeyError, TypeError, ValueError):
+                        logger.warning("Published relation graph is unavailable for film %s", source.sha256[:12], exc_info=True)
+                if relations is None:
+                    relations = published_relations(legacy_relation_path(root), source.sha256, store.key)
+                    if relations is not None:
+                        relation_source = "sqlite_snapshot"
+                else:
+                    relation_source = "postgresql"
             result = run(folder/"local.sqlite3", local_path, full_question, comparison_model or PLAYBACK_FINAL_MODEL, folder, provider,
                          gate_model=comparison_model or PLAYBACK_GATE_MODEL, intent_model=LITE, review_model=LITE,
                          separate_judgment=comparison_model is None,
-                         pg_store=PgStore(source.sha256, dsn, state["version"]["version_key"]),
-                         latest_question=latest_question, anchor_question=anchor)
-            return {"result": result}
+                         pg_store=store, latest_question=latest_question, anchor_question=anchor, relations=relations)
+            return {"result": {**result, "relation_source": relation_source}}
         finally:
             provider.close()
 
     def link_to_player(state):
         result, version = state["result"], state["version"]
         ranges = phrase_ranges(result["answer"], result.get("links", []), result.get("citation_ranges", []))
-        citations = cards(dsn, version["version_key"], media_id, ranges)
+        citations = cards(dsn, version["version_key"], media_id, ranges, video_path=source.path)
         answer = bind_phrases(result["answer"], result.get("links", []), citations)
         result = {**result, "answer": answer, "citations": citations, "evidence_version": version["evidence_version"]}
         save(state["folder"]/"viewer-result.json", result)

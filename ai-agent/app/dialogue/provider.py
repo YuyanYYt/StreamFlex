@@ -31,7 +31,7 @@ DIMENSIONS = 2048
 FINAL_EFFORT = "high"
 PLAYBACK_FINAL_MODEL = "glm-5.4"
 PLAYBACK_GATE_MODEL = "doubao-seed-2.1-lite"
-INTENT_TIMEOUT_SECONDS = 1.8
+INTENT_TIMEOUT_SECONDS = 2.8
 INDEX_RETRY_AFTER_LIMIT = 90
 # All film builds in this process share the provider capacity. Online QA and
 # the embedding Retry-After waits do not hold these offline HTTP slots.
@@ -147,11 +147,30 @@ class ArkError(RuntimeError):
         super().__init__(f"{status} {code} {message} ({request_id})")
 
 
-def answer_format(stage):
+def answer_format(stage, *, explain_change=False):
     part = {"type":"object","properties":{"text":{"type":"string"},
             "ref":{"type":"string","description":"材料中的一个编号，无引用填空字符串"}},
             "required":["text","ref"],"additionalProperties":False}
+    if stage == "final":
+        part["properties"]["findings"] = {
+            "type": "array", "items": {"type": "string"},
+            "description": "这段文字实际解释的已核实要点 key，无对应要点时填空数组",
+        }
+        part["required"].append("findings")
     fields = {"answer_parts":{"type":"array","items":part}}
+    if stage == "valves_final":
+        if explain_change:
+            fields["answer_parts"]["description"] = "直接解释是什么经历影响了这个人。用自然句成文，分片只为绑定原话。"
+            fields["conduct_parts"] = {"type":"array","items":part,"description":
+                "正文的下一段：人物在转变过程中具体做过什么？若早先行为能说明其原有态度或内在动机，结合原句举例并说明推断；没有依据填空数组。"}
+            fields["outcome_parts"] = {"type":"array","items":part,"description":
+                "最后的正文：后来怎样表现出变化，有依据才写。避免把结果或评价重复写成原因。"}
+        fields["review"] = {"type":"object","properties":{
+            "mode":{"type":"string","enum":["none","frames","video","audio","audiovisual"]},
+            "ref":{"type":"string"},
+            "hint":{"type":"string"},
+            "at_ms":{"type":"integer"}},
+            "required":["mode","ref","hint","at_ms"],"additionalProperties":False}
     if stage == "fast_final":
         finding = {"type":"object","properties":{
             "kind":{"type":"string","enum":["cause","choice","background","outcome"]},
@@ -164,6 +183,26 @@ def answer_format(stage):
                       gap={"type":"string","description":"需查证的疑点，可直接回答时留空"})
     schema = {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
     return {"type":"json_schema","json_schema":{"name":stage,"strict":True,"schema":schema}}
+
+
+def relation_format(stage):
+    text = {"type": "string"}
+    entity = {"kind": {"type": "string", "enum": ["person", "object"]}, "name": text}
+
+    def object_schema(fields):
+        return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+    if stage == "index_relation_names":
+        entity["aliases"] = {"type": "array", "items": text}
+        fields = {"groups": {"type": "array", "items": object_schema(entity)}}
+    else:
+        entities = {"type": "array", "items": object_schema({**entity, "role": text})}
+        if stage == "index_relation_extract":
+            fields = {"events": {"type": "array", "items": object_schema({"event_id": text, "entities": entities})}}
+        else:
+            fields = {"description": text, "entities": entities}
+    schema = object_schema(fields)
+    return {"type": "json_schema", "json_schema": {"name": stage, "strict": True, "schema": schema}}
 
 
 class Provider:
@@ -192,6 +231,41 @@ class Provider:
             async with httpx.AsyncClient(headers=self.http.headers, follow_redirects=False) as client:
                 return await client.post(url, json=payload)
 
+    def _stream_reply(self, url, payload, started):
+        chunks = []
+        data = {}
+        finish_reason = None
+        with self.http.stream("POST", url, json=payload) as response:
+            if response.is_error:
+                response.read()
+                return response, None
+            for line in response.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                body = line[5:].strip()
+                if body == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(body)
+                except ValueError as exc:
+                    raise ArkError(response.status_code, "NonJSON", "Invalid Ark event stream") from exc
+                if not isinstance(chunk, dict):
+                    raise ArkError(response.status_code, "NonJSON", "Invalid Ark event stream")
+                if chunk.get("error") or not isinstance(chunk.get("choices", []), list):
+                    return response, chunk
+                for key in ("id", "model", "usage"):
+                    if chunk.get(key):
+                        data[key] = chunk[key]
+                for choice in chunk.get("choices", []):
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    content = (choice.get("delta") or {}).get("content")
+                    if isinstance(content, str) and content:
+                        if not chunks:
+                            data["first_content_seconds"] = time.monotonic() - started
+                        chunks.append(content)
+        data["choices"] = [{"message":{"content":"".join(chunks)}, "finish_reason":finish_reason}]
+        return response, data
+
     def _send(self, route, payload, stage):
         model = payload["model"]
         if not ((route == "chat/completions" and model in CHAT_ALLOWED)
@@ -212,6 +286,7 @@ class Provider:
             if route == "chat/completions":
                 entry["request_fields"] = sorted(payload)
             try:
+                data = None
                 with slot as generation:
                     started = time.monotonic()
                     url = BASE + "/" + route
@@ -220,6 +295,8 @@ class Provider:
                             response = asyncio.run(self._intent_request(url, payload))
                         except TimeoutError as exc:
                             raise ArkError(0, "IntentTimeout", "Intent classification deadline exceeded") from exc
+                    elif payload.get("stream"):
+                        response, data = self._stream_reply(url, payload, started)
                     else:
                         response = self.http.post(url, json=payload)
                 entry["status"] = response.status_code
@@ -227,10 +304,11 @@ class Provider:
                 retry_after = retry_after_seconds(response.headers.get("retry-after"))
                 if retry_after:
                     entry["retry_after_s"] = retry_after
-                try:
-                    data = response.json()
-                except ValueError:
-                    data = None
+                if data is None:
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        data = None
                 if not isinstance(data, dict):
                     raise ArkError(response.status_code, "NonJSON", "Unexpected Ark response", entry["request_id"], retry_after)
                 if response.is_error or "error" in data:
@@ -295,7 +373,8 @@ class Provider:
         (store / (query_id + ".f32")).write_bytes(struct.pack(f"<{DIMENSIONS}f", *vector))
         return vector
 
-    def chat(self, model, prompt, *, stage, images=(), video=None, audio=None, low=False, synthesis_effort=None):
+    def chat(self, model, prompt, *, stage, images=(), video=None, audio=None, low=False, synthesis_effort=None,
+             explain_change=False):
         if model not in CHAT_ALLOWED:
             raise ValueError(f"Disallowed model: {model}")
         parts = [{"type": "text", "text": prompt}]
@@ -309,17 +388,22 @@ class Provider:
                 "data": base64.b64encode(audio.read_bytes()).decode("ascii"), "format": audio.suffix.lstrip(".").lower()}})
         payload = {"model": model, "messages": [{"role": "user", "content": parts}]}
         if stage == "intent":
-            from .intent import QuestionIntent
+            from .intent import intent_schema
             payload["thinking"] = {"type": "disabled"}
             payload["response_format"] = {"type": "json_schema", "json_schema": {
-                "name": "question_intent", "strict": True, "schema": QuestionIntent.model_json_schema()}}
-        elif stage in ("fast_final", "final"):
+                "name": "question_intent", "strict": True, "schema": intent_schema()}}
+        elif stage in ("fast_final", "final", "valves_final"):
             effort = synthesis_effort or final_effort(model)
             if effort != "provider_default":
                 payload["reasoning_effort"] = effort
-            payload["response_format"] = answer_format(stage)
+            payload["response_format"] = answer_format(stage, explain_change=explain_change)
         elif low:
             payload["reasoning_effort"] = "low"
+        if stage in ("index_event", "index_relation_names", "index_relation_extract"):
+            payload["response_format"] = relation_format(stage)
+        streamed = stage in ("valves_final", "index_relation_names", "index_relation_extract")
+        if streamed:
+            payload.update(stream=True, stream_options={"include_usage": True})
         try:
             reply, req_id, seconds = self._send("chat/completions", payload, stage)
         except ArkError as exc:
@@ -336,7 +420,9 @@ class Provider:
         text = choice["message"].get("content") or ""
         if isinstance(text, list):
             text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
-        if not text.strip() or choice.get("finish_reason") in ("length", "content_filter"):
+        if (not text.strip() or choice.get("finish_reason") in ("length", "content_filter")
+                or (streamed and choice.get("finish_reason") != "stop")):
             raise ArkError(200, "Incomplete", "Reply content was empty or truncated", req_id)
         return {"text": text, "request_id": req_id, "model": reply["model"], "seconds": seconds,
-                "usage": reply.get("usage", {}), "finish_reason": choice.get("finish_reason")}
+                "usage": reply.get("usage", {}), "finish_reason": choice.get("finish_reason"),
+                "first_content_seconds": reply.get("first_content_seconds")}

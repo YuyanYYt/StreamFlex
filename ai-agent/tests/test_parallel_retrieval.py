@@ -221,3 +221,30 @@ class ParallelRetrievalTests(unittest.TestCase):
         self.assertEqual([card["title"] for card in cards], ["台词标题", "查看其他线索"])
         self.assertEqual([card["refs"] for card in cards], [["D001", "E2"], ["E1"]])
         self.assertEqual([card["thumbnail"] for card in cards], ["thumbnail:50.jpg", "thumbnail:350.jpg"])
+
+    def test_all_cards_beyond_fourth_receive_thumbnails_and_deduplicate_same_frame(self):
+        encoded_calls = []
+
+        def thumbnail(path):
+            encoded_calls.append(path)
+            return f"data:image/jpeg;base64,{path}"
+
+        connection = Mock()
+        connection.execute.side_effect = lambda sql, args: (
+            Mock(fetchone=lambda: (f"frame-{args[-1] // 10000}.jpg",))
+            if "kind='frame'" in sql
+            else Mock(fetchone=lambda: ("台词",))
+        )
+        client = Mock()
+        client.__enter__ = Mock(return_value=connection)
+        client.__exit__ = Mock(return_value=False)
+        items = [
+            {"start_ms": index * 5000, "end_ms": index * 5000 + 1000, "title": f"片段{index}", "ref": f"E{index}"}
+            for index in range(8)
+        ]
+        with patch.object(dialogue.psycopg, "connect", return_value=client), \
+                patch.object(dialogue, "_thumbnail", side_effect=thumbnail):
+            result = dialogue.cards("dsn", "version", "film", items)
+        self.assertEqual(len(result), 8)
+        self.assertTrue(all(card["thumbnail"] and card["thumbnail"].startswith("data:image/jpeg;base64,") for card in result))
+        self.assertEqual(len(encoded_calls), 4)

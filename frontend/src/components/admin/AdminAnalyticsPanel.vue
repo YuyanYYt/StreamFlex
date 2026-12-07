@@ -38,7 +38,7 @@
         <div v-if="adminStore.mediaAnalyticsLoading" class="page-status">正在加载单视频数据...</div>
 
         <template v-else-if="adminStore.mediaAnalytics">
-          <div class="info-grid">
+          <div class="info-grid admin-analytics-panel__kpis">
             <div class="info-tile">
               <span>视频标题</span>
               <strong>{{ adminStore.mediaAnalytics.title }}</strong>
@@ -288,7 +288,24 @@ function formatDateTime(value) {
   margin-top: 1rem;
 }
 
+.admin-analytics-panel__kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.admin-analytics-panel__kpis .info-tile strong {
+  font-family: var(--studio-display);
+  font-size: clamp(1.15rem, 1.8vw, 1.55rem);
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
 .info-tile--wide {
   grid-column: 1 / -1;
+}
+
+@media (max-width: 900px) {
+  .admin-analytics-panel__kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

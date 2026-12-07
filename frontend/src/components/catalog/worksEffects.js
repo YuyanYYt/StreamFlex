@@ -40,9 +40,10 @@ export function mountWorksEffects(root, meta) {
     scope.listen(arena, 'mousemove', e => {
       const rect = arena.getBoundingClientRect();
       tx = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      wake(arena);
     });
-    scope.listen(arena, 'mousedown', () => { thw = 1.15; });
-    scope.listen(window, 'mouseup', () => { thw = 0.16; });
+    scope.listen(arena, 'mousedown', () => { thw = 1.15; wake(arena); });
+    scope.listen(window, 'mouseup', () => { if (thw !== 0.16) { thw = 0.16; wake(arena); } });
     scope.listen(arena, 'touchstart', e => {
       if (e.touches[0]) {
         const rect = arena.getBoundingClientRect();
@@ -55,6 +56,7 @@ export function mountWorksEffects(root, meta) {
       if (e.touches[0]) {
         const rect = arena.getBoundingClientRect();
         tx = Math.max(0.05, Math.min(0.95, (e.touches[0].clientX - rect.left) / Math.max(1, rect.width)));
+        wake(arena);
       }
     }, { passive: true });
     scope.listen(arena, 'touchend', () => { thw = 0.16; wake(arena); });
@@ -117,7 +119,18 @@ export function mountWorksEffects(root, meta) {
         }
         lctx.restore();
       }
-      schedule(arena, drawSlicer);
+      const settled = Math.abs(tx - sx) <= 0.0005 && Math.abs(thw - shw) <= 0.0005;
+      if (settled) {
+        sx = tx;
+        shw = thw;
+        waiting.set(arena, drawSlicer);
+        if (!targets.has(arena)) {
+          targets.add(arena);
+          observer.observe(arena);
+        }
+      } else {
+        schedule(arena, drawSlicer);
+      }
     })();
   }
 
@@ -311,6 +324,11 @@ export function mountWorksEffects(root, meta) {
         sctx.arc(x + n.w, y + n.h * 0.5, 3, 0, Math.PI * 2);
         sctx.fill();
 
+        sctx.save();
+        sctx.beginPath();
+        sctx.roundRect(x + 4, y, n.w - 10, n.h, 6);
+        sctx.clip();
+
         sctx.fillStyle = '#F4F2EE';
         sctx.font = '600 10.5px "JetBrains Mono", monospace';
         sctx.fillText(n.title, x + 12, y + 20);
@@ -318,6 +336,7 @@ export function mountWorksEffects(root, meta) {
         sctx.fillStyle = 'rgba(244, 242, 238, 0.5)';
         sctx.font = '400 9.5px "JetBrains Mono", monospace';
         sctx.fillText(n.sub, x + 12, y + 35);
+        sctx.restore();
       });
 
       schedule(spatialCanvas, renderSpatial);
@@ -331,7 +350,7 @@ export function mountWorksEffects(root, meta) {
   const glyphHud = root.querySelector('#glyph-hud-readout');
   if (glyphCanvas?.getContext('2d')) {
     const gctx = glyphCanvas.getContext('2d');
-    const glyphs = [' ', '.', ':', '+', 'c', '9', 'o', 'f', '█'];
+    const glyphs = [' ', '.', ':', '+', 'S', 'F', 'L', 'X', '█'];
     let gx = 0.55, gy = 0.48;
     let tgx = 0.55, tgy = 0.48;
     let isInside = false;

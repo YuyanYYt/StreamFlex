@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS constituents(parent_id TEXT,child_id TEXT,PRIMARY KEY
 CREATE TABLE IF NOT EXISTS embed_claims(embedding_key TEXT PRIMARY KEY, process_id INTEGER NOT NULL, touched REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio_review_details(evidence_id TEXT PRIMARY KEY,clarity TEXT NOT NULL,uncertainty TEXT,model TEXT NOT NULL,request_id TEXT NOT NULL,payload_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS text_summaries(id TEXT PRIMARY KEY,model TEXT NOT NULL,request_id TEXT NOT NULL,body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS event_observations(event_id TEXT PRIMARY KEY,mentions TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS embed_cache(embedding_key TEXT PRIMARY KEY,vector BLOB NOT NULL CHECK(length(vector)=8192));
 """
 

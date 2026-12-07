@@ -48,6 +48,7 @@ let resize, motion, frame
 // The original damped clipping planes are also controllable by keyboard.
 function render() {
   cancelAnimationFrame(frame)
+  if (!arena.value || !reality.value || !percent.value || !laser.value || !motion) return
   const w = arena.value.clientWidth, h = arena.value.clientHeight
   if (!w || !h) return
   const settled = motion.matches || (Math.abs(tx - sx) + Math.abs(thw - shw) < .0004)
@@ -85,8 +86,9 @@ function render() {
 
 function moveBy(step) { tx = Math.max(.05, Math.min(.95, tx + step)); render() }
 function point(event) {
+  if (!arena.value) return
   const bounds = arena.value.getBoundingClientRect()
-  tx = Math.max(.05, Math.min(.95, (event.clientX - bounds.left) / bounds.width))
+  tx = Math.max(.05, Math.min(.95, (event.clientX - bounds.left) / Math.max(1, bounds.width)))
   render()
 }
 function hold(event) {

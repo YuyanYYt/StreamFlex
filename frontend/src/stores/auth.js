@@ -120,6 +120,10 @@ export const useAuthStore = defineStore('auth', {
           this.setError('这个入口仅支持管理员账号登录')
           return null
         }
+        if (!requireAdmin && data.user?.admin) {
+          this.setError('管理员账号请前往后台独立入口登录')
+          return null
+        }
         this.setSession(data.token, data.user)
         return data
       } catch (error) {

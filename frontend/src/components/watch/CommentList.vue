@@ -2,7 +2,7 @@
   <div class="comment-list">
     <article v-for="thread in threads" :key="thread.id" class="comment-item">
       <div class="comment-item__avatar">
-        {{ thread.nickname.slice(0, 1) }}
+        {{ (thread.nickname || '?').slice(0, 1) }}
       </div>
       <div class="comment-item__body">
         <div class="comment-item__header">
@@ -96,7 +96,10 @@
             class="comment-composer__input comment-reply-composer__input"
             data-testid="comment-reply-input"
             maxlength="400"
-            :placeholder="`回复 @${replyTarget.nickname}`"
+            :aria-label="`回复 @${replyTarget.nickname || '用户'}`"
+            :placeholder="`回复 @${replyTarget.nickname || '用户'}`"
+            @keydown.meta.enter.prevent="submitReply"
+            @keydown.ctrl.enter.prevent="submitReply"
           ></textarea>
           <div class="comment-composer__footer">
             <button class="ghost-button" type="button" @click="cancelReply">取消</button>
@@ -114,7 +117,7 @@
     </article>
     <div v-if="!threads.length" class="empty-state empty-state--compact">
       <h3>还没有评论</h3>
-
+      <p>成为第一位留下观影记录的观众。</p>
     </div>
   </div>
 </template>
@@ -225,37 +228,38 @@ function submitReply() {
 .comment-item__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: 0.5rem;
 }
 
 .comment-replies {
   display: grid;
   gap: 0.75rem;
-  margin-top: 0.9rem;
-  padding: 0.9rem 1rem;
-  border-radius: 16px;
-  background: rgba(15, 23, 42, 0.04);
+  margin-top: 0.85rem;
+  padding: 0.85rem 1rem;
+  border-left: 2px solid var(--line-strong);
+  border-radius: 0 6px 6px 0;
+  background: var(--paper-elevated);
 }
 
 .comment-reply + .comment-reply {
   padding-top: 0.75rem;
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  border-top: 1px dashed var(--line);
 }
 
 .comment-reply p {
-  margin: 0.4rem 0 0.6rem;
-  line-height: 1.7;
+  margin: 0.35rem 0 0.55rem;
+  line-height: 1.68;
 }
 
 .comment-reply__target {
-  color: var(--primary-soft);
-  font-weight: 700;
+  color: var(--green-deep);
+  font-weight: 650;
 }
 
 .comment-reply .comment-action {
-  min-height: 2rem;
-  padding: 0.3rem 0.7rem;
-  font-size: 0.86rem;
+  min-height: 1.9rem;
+  padding: 0.28rem 0.65rem;
+  font-size: 0.73rem;
 }
 
 .comment-reply-composer {

@@ -17,6 +17,12 @@ export const useProfileStore = defineStore('profile', {
     saveError: ''
   }),
   actions: {
+    reset() {
+      this.profile = null
+      this.favorites = []
+      this.history = []
+      this.saveError = ''
+    },
     async fetchProfile() {
       this.loading = true
       try {
@@ -74,6 +80,9 @@ export const useProfileStore = defineStore('profile', {
         await http.delete(`/users/me/history/${mediaId}`)
         this.applyHistory(this.history.filter((item) => item.mediaId !== mediaId))
         toastStore.success('已删除这条观看记录', '记录已更新')
+      } catch (error) {
+        toastStore.error(error.response?.data?.message || '删除观看记录失败，请稍后再试')
+        throw error
       } finally {
         this.removingHistoryIds = this.removingHistoryIds.filter((id) => id !== mediaId)
       }
@@ -85,6 +94,9 @@ export const useProfileStore = defineStore('profile', {
         await http.delete('/users/me/history')
         this.applyHistory([])
         toastStore.success('观看记录已清空', '记录已更新')
+      } catch (error) {
+        toastStore.error(error.response?.data?.message || '清空观看记录失败，请稍后再试')
+        throw error
       } finally {
         this.clearingHistory = false
       }

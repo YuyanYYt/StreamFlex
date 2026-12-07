@@ -139,7 +139,15 @@ function formatDate(value) {
 .admin-trend-chart__bar--completions { background: var(--trend-neutral, #555751); }
 .admin-trend-chart__dot--unique,
 .admin-trend-chart__bar--unique {
-  background: repeating-linear-gradient(-45deg, var(--trend-neutral, #555751) 0 1px, transparent 1px 3px);
+  background: rgba(197, 196, 191, 0.45);
+  border: 1px solid var(--trend-neutral, #7c7b74);
+}
+.admin-trend-chart .empty-state {
+  border-color: var(--trend-line, var(--studio-line));
+  color: var(--text-soft);
+}
+.admin-trend-chart .empty-state h3 {
+  color: inherit;
 }
 .admin-trend-chart__body {
   display: grid;

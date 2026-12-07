@@ -1,6 +1,7 @@
 <template>
   <div ref="root" class="film-works">
     <section class="works-hero">
+      <ProjectorDustField variant="dark" :density="50" />
       <div class="ambient-type-wall" aria-hidden="true"></div>
       <div class="sec-wrap">
         <div class="eyebrow-mono">STREAMFLEX // {{ label }}</div>
@@ -12,13 +13,13 @@
             <RouterLink v-for="link in links" :key="link.to" :to="link.to" class="filter-pill" active-class="is-active">{{ link.label }}</RouterLink>
           </div>
           </slot>
-          <a href="#film-archive-index" class="filter-pill" @click.prevent="scrollToIndex">浏览全部片目 ↓</a>
+          <a v-if="!compact" href="#film-archive-index" class="filter-pill" @click.prevent="scrollToIndex">浏览全部片目 ↓</a>
           <span class="filter-status">SHOWING {{ items.length }} / {{ total }} TITLES</span>
         </div>
       </div>
     </section>
     <section v-if="hero" class="flagship-section">
-      <div class="sec-wrap flagship-card">
+      <div class="sec-wrap flagship-card" data-scroll-reveal>
         <div class="case-meta-bar">
           <span class="case-meta-id">FILM 01 // {{ hero.type === 'series' ? 'SERIES' : 'CINEMA' }} · {{ hero.year }}</span>
           <div class="metric-pills"><span v-for="item in [hero.quality, hero.region, hero.duration].filter(Boolean)" :key="item" class="metric-pill">{{ item }}</span></div>
@@ -48,9 +49,9 @@
     <section class="paper-works-section">
       <div class="sec-wrap">
         <template v-if="features.length">
-          <div class="paper-sec-head"><h2>Featured Screenings</h2><span>精选片目 // INTERACTIVE PREVIEWS</span></div>
+          <div class="paper-sec-head" data-scroll-reveal><h2>Featured Screenings</h2><span>精选片目 // INTERACTIVE PREVIEWS</span></div>
           <div class="deep-dive-stack">
-            <article v-for="(film,index) in features" :key="film.id" class="deep-dive-card">
+            <article v-for="(film,index) in features" :key="film.id" class="deep-dive-card" data-scroll-reveal>
               <div class="deep-dive-info">
                 <header class="dd-header"><small>FILM 0{{ index + 2 }} // {{ film.year }} · {{ film.region }}</small><h3><RouterLink :to="watchLink(film)">{{ film.title }}</RouterLink></h3><p class="dd-lead">{{ film.description }}</p></header>
                 <div class="dd-triad">
@@ -75,21 +76,44 @@
           <slot name="search" />
           <slot name="toolbar" />
           <slot v-if="layout === 'grid'" name="grid" />
-          <div v-if="layout !== 'grid' && items.length" class="archive-table-wrap" tabindex="0" aria-label="影片条目表">
-            <table class="archive-table"><thead><tr><th>YEAR</th><th>ID</th><th>影片</th><th>类型</th><th>画质 / 评分</th><th>查看</th></tr></thead>
+          <div
+            v-if="layout !== 'grid' && items.length"
+            class="archive-table-wrap"
+            tabindex="0"
+            aria-label="影片条目表"
+            @pointermove="trackRowPointer"
+            @pointerleave="hoveredRow = -1"
+          >
+            <table class="archive-table"><thead @pointerenter="hoveredRow = -1"><tr><th>YEAR</th><th>ID</th><th>影片</th><th>类型</th><th>画质 / 评分</th><th>查看</th></tr></thead>
               <tbody>
                 <template v-for="(film, index) in items" :key="film.id">
-                  <tr class="archive-row" :class="{ 'is-open': opened === film.id }" @click="toggle(film.id)">
-                    <td class="col-mono">{{ film.year }}</td><td class="col-id">{{ String(index+1).padStart(2,'0') }}</td><td class="col-project">{{ film.title }}</td><td><span class="domain-tag">{{ film.genres?.[0] || '未分类' }}</span></td><td class="col-mono">{{ film.quality }} · {{ film.rating }}</td>
-                    <td><button type="button" class="inspect-btn" :aria-expanded="opened === film.id" :aria-label="(opened === film.id ? '收起' : '展开') + film.title">{{ opened === film.id ? 'CLOSE −' : 'INSPECT +' }}</button></td>
+                  <tr
+                    class="archive-row"
+                    :class="{ 'is-open': opened === film.id }"
+                    @pointerenter="hoveredRow = index"
+                    @click="toggle(film.id)"
+                  >
+                    <td class="col-mono">{{ film.year }}</td>
+                    <td class="col-id">{{ String(index+1).padStart(2,'0') }}</td>
+                    <td class="col-project">
+                      <span>{{ film.title }}</span>
+                      <span v-if="film.vipOnly" class="row-vip-tag">PRO</span>
+                    </td>
+                    <td><span class="domain-tag">{{ film.genres?.[0] || '未分类' }}</span></td>
+                    <td class="col-mono">{{ [film.quality, film.rating != null ? `${Number(film.rating).toFixed(1)} 分` : ''].filter(Boolean).join(' · ') }}</td>
+                    <td class="col-actions">
+                      <RouterLink :to="watchLink(film)" class="play-row-link" @click.stop>播放 ↗</RouterLink>
+                      <button type="button" class="inspect-btn" :aria-expanded="opened === film.id" :aria-label="(opened === film.id ? '收起' : '展开') + film.title">{{ opened === film.id ? 'CLOSE −' : 'INSPECT +' }}</button>
+                    </td>
                   </tr>
-                  <tr v-if="opened === film.id" class="archive-detail-row is-open"><td colspan="6"><div class="archive-accordion-box">
+                  <tr v-if="opened === film.id" class="archive-detail-row is-open" @pointerenter="hoveredRow = -1"><td colspan="6"><div class="archive-accordion-box">
                     <div class="acc-item"><small>剧情简介</small><p>{{ film.description }}</p></div><div class="acc-item"><small>地区 / 时长</small><p>{{ film.region }} · {{ film.duration }}</p></div><div class="acc-item"><small>放映室</small><p><RouterLink :to="watchLink(film)">播放《{{ film.title }}》 ↗</RouterLink></p></div>
                   </div></td></tr>
                 </template>
               </tbody>
             </table>
           </div>
+          <HoverPreviewPlate v-if="layout !== 'grid'" :items="items" :active-index="hoveredRow" :pointer-x="rowPointer.x" :pointer-y="rowPointer.y" />
           <div v-if="!items.length && !loading" class="empty-state">暂时没有匹配的片目。</div>
           <slot name="status" />
         </section>
@@ -103,6 +127,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { mountTypeWall } from '../gallery/originalWall'
 import { isDemoPoster } from '../gallery/posters'
+import HoverPreviewPlate from '../motion/HoverPreviewPlate.vue'
+import ProjectorDustField from '../motion/ProjectorDustField.vue'
+import { useScrollReveal } from '@/composables/useScrollReveal'
 import oasisUrl from '@/assets/gallery/oasis.jpg'
 import { mountWorksEffects } from './worksEffects'
 import './works.css'
@@ -111,13 +138,19 @@ const props = defineProps({
   title: {type: String, required: true}, heading: {type: String, required: true},
   label: {type: String, default: 'MOVING IMAGE ARCHIVE'}, description: {type: String, default: ''},
   items: {type: Array, default: () => []}, total: {type: Number, default: 0},
-  layout: {type: String, default: 'list'}, loading: Boolean
+  layout: {type: String, default: 'list'}, loading: Boolean, compact: Boolean
 })
 const route = useRoute()
 const links = [{to:'/Flex/movies', label:'电影'}, {to:'/Flex/series', label:'剧集'}, {to:'/Flex/hotlist', label:'热榜'}]
 const root = ref(null), indexEl = ref(null), opened = ref('')
-const hero = computed(() => props.items[0])
-const features = computed(() => props.items.slice(1,3))
+useScrollReveal(root, () => props.items.length)
+const hoveredRow = ref(-1)
+const rowPointer = ref({ x: 0, y: 0 })
+function trackRowPointer(event) {
+  rowPointer.value = { x: event.clientX, y: event.clientY }
+}
+const hero = computed(() => props.compact ? null : props.items[0])
+const features = computed(() => props.compact ? [] : props.items.slice(1,3))
 const usesPlate = film => !film.posterUrl || isDemoPoster(film.posterUrl)
 const poster = film => usesPlate(film) ? oasisUrl : film.posterUrl
 const watchLink = film => ({name:'watch', params:{id:film.id}})
@@ -144,5 +177,36 @@ onBeforeUnmount(() => stopWall?.())
 .film-works .acc-item a { text-decoration: underline; }
 .film-works .archive-table { min-width: 660px; }
 .film-works .archive-table-wrap { overflow-x: auto; }
+.film-works .row-vip-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  font: 600 10px/1.3 var(--font-mono);
+  color: var(--green-deep);
+  vertical-align: middle;
+}
+.film-works .col-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  white-space: nowrap;
+}
+.film-works .play-row-link {
+  padding: 5px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  font: 600 10.5px/1.2 var(--font-mono);
+  color: var(--ink);
+  background: var(--paper-elevated);
+  transition: background .16s ease, color .16s ease, border-color .16s ease;
+}
+.film-works .play-row-link:hover {
+  background: var(--dark-room);
+  border-color: var(--dark-room);
+  color: var(--paper);
+}
 @media (max-width: 650px) { .film-works .works-hero { padding: 110px 20px 38px; } .film-works .flagship-section, .film-works .paper-works-section { padding-inline: 20px; } .film-works .slicer-arena { height: 340px; } .film-works .preview-hud { flex-wrap: wrap; } .film-works .flagship-title-row, .film-works .paper-sec-head { flex-wrap: wrap; } .film-works .arena-big-title { font-size: 46px; } }
 </style>

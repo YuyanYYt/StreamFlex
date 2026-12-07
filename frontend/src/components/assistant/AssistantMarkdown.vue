@@ -88,13 +88,21 @@ function handleWheel(event) {
 }
 
 .assistant-markdown :deep(.assistant-markdown__clip) {
-  font-weight: 700;
-  text-decoration: underline;
-  text-decoration-color: #7e9e81;
+  display: inline-block;
+  padding: 0.04em 0.42em;
+  margin-inline: 0.06em;
+  border: 1px solid rgba(22, 163, 74, 0.32);
+  border-radius: 3px;
+  background: rgba(34, 197, 94, 0.11);
+  color: #14532d;
+  font-weight: 650;
+  text-decoration: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .assistant-markdown :deep(.assistant-markdown__clip:hover) {
-  text-decoration-color: currentColor;
+  border-color: rgba(22, 163, 74, 0.65);
+  background: rgba(34, 197, 94, 0.2);
 }
 
 .assistant-markdown :deep(code) {

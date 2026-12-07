@@ -1,12 +1,12 @@
-// Timed captions often leave a short pause between two lines of the same exchange.
-const MAX_GAP_SECONDS = 1
+// Compare on the source millisecond timeline, before rounding times for display.
+const MIN_SEPARATE_GAP_MS = 30_000
 
 export function citationCards(citations) {
   const sortedCitations = [...citations].sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
   const cards = []
   for (const citation of sortedCitations) {
     const previous = cards.at(-1)
-    if (!previous || citation.startSeconds - previous.endSeconds > MAX_GAP_SECONDS) {
+    if (!previous || Math.round((citation.startSeconds - previous.endSeconds) * 1000) >= MIN_SEPARATE_GAP_MS) {
       cards.push({
         id: citation.id,
         startSeconds: citation.startSeconds,

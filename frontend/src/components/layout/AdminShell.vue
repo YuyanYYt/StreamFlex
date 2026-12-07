@@ -32,14 +32,12 @@
     <main class="studio-main">
       <slot />
     </main>
-    <ToastViewport />
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import ToastViewport from '@/components/shared/ToastViewport.vue'
 import { useAuthStore } from '@/stores/auth'
 import '@/components/admin/studio.css'
 

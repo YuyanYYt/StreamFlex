@@ -111,6 +111,7 @@ const routes = [
         meta: {
           title: '运营后台 - 视频库',
           adminSection: 'media',
+          inPlaceParams: true,
           workspaceTitle: '视频库管理',
           workspaceDescription: '统一维护视频标题、分类、状态、排序权重和发布时间，不再进入用户观看页。'
         }
@@ -122,6 +123,7 @@ const routes = [
         meta: {
           title: '运营后台 - 上传中心',
           adminSection: 'uploads',
+          inPlaceParams: true,
           workspaceTitle: '上传中心',
           workspaceDescription: '集中上传封面和视频，读取文件元数据并创建草稿或直接发布。'
         }
@@ -133,6 +135,7 @@ const routes = [
         meta: {
           title: '运营后台 - 数据分析',
           adminSection: 'analytics',
+          inPlaceParams: true,
           workspaceTitle: '单视频与全局分析',
           workspaceDescription: '聚焦播放量、完播率、收藏、评论和最近播放时间，帮助判断内容表现。'
         }
@@ -155,6 +158,7 @@ const routes = [
         meta: {
           title: '运营后台 - 评论管理',
           adminSection: 'comments',
+          inPlaceParams: true,
           workspaceTitle: '评论管理',
           workspaceDescription: '选择视频后进入独立评论审核页，保留筛选、隐藏、恢复和删除能力。'
         }
@@ -183,6 +187,7 @@ const router = createRouter({
   history: createWebHistory(),
   scrollBehavior(to, from, saved) {
     if (saved) return { ...saved, behavior: 'instant' }
+    if (to.name && to.name === from.name && to.meta.inPlaceParams) return false
     if (to.path !== from.path) return { top: 0, behavior: 'instant' }
   },
   routes

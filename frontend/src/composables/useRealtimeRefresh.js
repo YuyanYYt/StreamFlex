@@ -1,4 +1,4 @@
-import { onBeforeUnmount } from 'vue'
+import { getCurrentScope, onBeforeUnmount, onScopeDispose } from 'vue'
 import { useRealtimeStore } from '@/stores/realtime'
 
 export const REALTIME_EVENTS = {
@@ -41,6 +41,9 @@ export function matchesUser(event, userId) {
 
 export function debounceRefresh(callback, delay = 180) {
   let timer
+  if (getCurrentScope()) {
+    onScopeDispose(() => clearTimeout(timer))
+  }
   return (...args) => {
     clearTimeout(timer)
     timer = setTimeout(() => {

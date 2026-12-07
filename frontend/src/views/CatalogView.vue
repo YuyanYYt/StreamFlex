@@ -2,9 +2,21 @@
   <WorksArchive
     :title="heroTitle" :heading="heading" :description="heroDescription" :total="catalogStore.total"
     :items="catalogStore.loading ? [] : catalogStore.items" :layout="displayView" :loading="catalogStore.loading"
+    :compact="!mediaType || hasActiveFilters"
   >
     <template #header-controls>
-      <CatalogFilters :filters="catalogStore.filters" :genres="catalogStore.availableGenres" :years="catalogStore.availableYears" :regions="catalogStore.availableRegions" @change="updateQuery" @reset="resetFilters" />
+      <div class="catalog-header-controls">
+        <AppSearch
+          v-if="!mediaType"
+          v-model="searchDraft"
+          class="catalog-inline-search"
+          variant="dark"
+          suggest
+          placeholder="搜索片名、演员、类型或画面台词线索…"
+          @submit="(keyword) => updateQuery({ keyword })"
+        />
+        <CatalogFilters :filters="catalogStore.filters" :genres="catalogStore.availableGenres" :years="catalogStore.availableYears" :regions="catalogStore.availableRegions" @change="updateQuery" @reset="resetFilters" />
+      </div>
     </template>
     <template #search><SemanticMatches :query="semanticQuery" :items="semanticItems" /></template>
     <template #toolbar>
@@ -27,6 +39,7 @@ import { useRoute, useRouter } from 'vue-router'
 import CatalogFilters from '@/components/catalog/CatalogFilters.vue'
 import CatalogToolbar from '@/components/catalog/CatalogToolbar.vue'
 import SemanticMatches from '@/components/catalog/SemanticMatches.vue'
+import AppSearch from '@/components/layout/AppSearch.vue'
 import { searchByContent } from '@/api/search'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import WorksArchive from '@/components/catalog/WorksArchive.vue'
@@ -46,14 +59,22 @@ const catalogStore = useCatalogStore()
 const sentinel = ref(null)
 const semanticQuery = ref('')
 const semanticItems = ref([])
+const searchDraft = ref(route.query.keyword?.toString() || '')
 let observer
 
 const heroTitle = computed(() => ({ movie: '电影片库', series: '剧集片库' })[props.mediaType] || '站内搜索')
 const heading = computed(() => ({ movie: 'Cinema & Moving Images.', series: 'Series & Serial Worlds.' })[props.mediaType] || 'Search the Archive.')
 const displayView = computed(() => route.query.view === 'grid' ? 'grid' : 'list')
+const hasActiveFilters = computed(() => Boolean(
+  route.query.keyword || route.query.genre || route.query.year || route.query.region
+))
 const heroDescription = computed(() => {
   const keyword = route.query.keyword?.toString().trim()
-  return keyword ? `“${keyword}” 的搜索结果` : heroTitle.value
+  return keyword ? `“${keyword}” 的搜索结果` : (!props.mediaType ? '输入片名、类型或台词细节，直接检索影片与画面时间点。' : heroTitle.value)
+})
+
+watch(() => route.query.keyword, (value) => {
+  searchDraft.value = value?.toString() || ''
 })
 
 const dataQueryKey = computed(() => JSON.stringify({
@@ -136,12 +157,14 @@ function reconnectObserver() {
   }
 
   observer = new IntersectionObserver(
-    (entries) => {
+    async (entries) => {
       const [entry] = entries
       if (!entry?.isIntersecting) {
         return
       }
-      catalogStore.fetchCatalog({ append: true })
+      await catalogStore.fetchCatalog({ append: true })
+      await nextTick()
+      reconnectObserver()
     },
     {
       rootMargin: '220px 0px'
@@ -189,3 +212,16 @@ function resetFilters() {
   })
 }
 </script>
+
+<style scoped>
+.catalog-header-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 1 auto;
+  min-width: min(100%, 320px);
+}
+.catalog-inline-search {
+  max-width: 520px;
+}
+</style>

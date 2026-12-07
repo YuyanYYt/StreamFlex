@@ -1,5 +1,5 @@
 <template>
-  <div class="page-stack screening-page">
+  <div ref="pageRef" class="page-stack screening-page">
     <div v-if="watchStore.loading" class="page-status" role="status">正在加载影片…</div>
     <template v-else-if="watchStore.detail">
       <VideoPlayerPanel
@@ -7,6 +7,7 @@
         :is-authenticated="authStore.isAuthenticated"
         :viewer-id="authStore.user?.id || ''"
         :toggling-like="watchStore.togglingLike"
+        :toggling-favorite="watchStore.togglingFavorite"
         :start-seconds="startSeconds"
         :seek-request="watchStore.seekRequest"
         :outline="outline"
@@ -18,7 +19,7 @@
         @login="goLogin"
       />
 
-      <section id="film-discussion" class="screening-section">
+      <section id="film-discussion" class="screening-section" data-scroll-reveal>
         <SectionHeader
           title="评论区"
           :description="`${watchStore.detail.commentsCount} 条评论`"
@@ -59,13 +60,15 @@
         />
       </section>
 
-      <section v-if="watchStore.detail.recommendations?.length" class="screening-section">
-        <SectionHeader title="相关推荐" />
+      <section v-if="watchStore.detail.recommendations?.length" id="film-recommendations" class="screening-section" data-scroll-reveal>
+        <SectionHeader title="相关推荐" description="继续留在这个影像世界里探索。" />
         <MediaGrid :items="watchStore.detail.recommendations" />
       </section>
     </template>
     <section v-else-if="loadError" class="screening-section screening-error" role="alert">
+      <span class="screening-error__eyebrow">SCREENING ROOM // UNAVAILABLE</span>
       <h1>{{ loadError }}</h1>
+      <p>请检查网络连接，或返回片库浏览其他正在放映的内容。</p>
       <div class="tag-row">
         <button class="primary-button" type="button" @click="loadMedia(route.params.id)">重新加载</button>
         <RouterLink class="ghost-button" to="/Flex/movies">返回片库</RouterLink>
@@ -82,6 +85,7 @@ import CommentList from '@/components/watch/CommentList.vue'
 import VideoPlayerPanel from '@/components/watch/VideoPlayerPanel.vue'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
+import { useScrollReveal } from '@/composables/useScrollReveal'
 import {
   REALTIME_EVENTS,
   debounceRefresh,
@@ -99,7 +103,9 @@ const authStore = useAuthStore()
 const watchStore = useWatchStore()
 const profileStore = useProfileStore()
 const toastStore = useToastStore()
+const pageRef = ref(null)
 const loadError = ref('')
+useScrollReveal(pageRef, () => watchStore.detail?.media?.id)
 const commentDraftKey = computed(() => JSON.stringify([authStore.user?.id, route.params.id]))
 const outline = computed(() => {
   const current = watchStore.outline
@@ -264,6 +270,8 @@ async function deleteComment(comment) {
   } catch (error) {
     if (error.response?.status === 401) {
       goLogin()
+    } else {
+      toastStore.error(error.response?.data?.message || '删除评论失败，请稍后再试')
     }
   }
 }
@@ -274,6 +282,8 @@ async function toggleCommentLike(comment) {
   } catch (error) {
     if (error.response?.status === 401) {
       goLogin()
+    } else {
+      toastStore.error('评论点赞失败，请稍后再试')
     }
   }
 }
@@ -284,8 +294,16 @@ async function toggleFavorite() {
     return
   }
 
-  await watchStore.toggleFavorite(route.params.id, !watchStore.detail.favorited)
-  await profileStore.fetchFavorites().catch(() => {})
+  try {
+    await watchStore.toggleFavorite(route.params.id, !watchStore.detail.favorited)
+    await profileStore.fetchFavorites().catch(() => {})
+  } catch (error) {
+    if (error.response?.status === 401) {
+      goLogin()
+    } else {
+      toastStore.error('收藏操作失败，请稍后再试')
+    }
+  }
 }
 
 function promoteVip() {

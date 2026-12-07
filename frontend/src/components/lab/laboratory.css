@@ -1074,7 +1074,7 @@
     }
 
     .pw-card:hover {
-      border-color: rgba(255, 162, 92, 0.42);
+      border-color: rgba(34, 197, 94, 0.42);
     }
 
     .pw-card-head {
@@ -1225,7 +1225,7 @@
       border-radius: 999px;
       background: #FFFFFF;
       color: #111216;
-      font-family: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", sans-serif;
+      font-family: var(--font-body);
       font-size: 14px;
       font-weight: 500;
       letter-spacing: -0.01em;
@@ -1244,7 +1244,7 @@
     }
 
     .pw-pill-btn:focus-visible {
-      outline: 2px solid #FFB25C;
+      outline: 2px solid var(--green);
       outline-offset: 2px;
     }
 
@@ -1319,7 +1319,7 @@
 
     .pw-shell--switch[data-state="1"] .pw-rocker-knob {
       transform: translateX(38px);
-      background: #FFB25C;
+      background: var(--green);
     }
 
     /* Style 04 Console bottom full-width pill */
@@ -1362,7 +1362,7 @@
     }
 
     .pw-shell--disc[data-state="1"] .pw-disc-btn {
-      background: #FF8E3C;
+      background: var(--green);
       color: #111216;
     }
 

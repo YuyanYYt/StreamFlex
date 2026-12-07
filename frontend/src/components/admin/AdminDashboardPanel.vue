@@ -9,6 +9,10 @@
     </SectionHeader>
 
     <div v-if="adminStore.dashboardLoading && !adminStore.dashboard" class="page-status">正在加载后台数据...</div>
+    <div v-else-if="loadError && !adminStore.dashboard" class="empty-state empty-state--compact" role="alert">
+      <h3>{{ loadError }}</h3>
+      <p><button class="ghost-button" type="button" @click="loadDashboard">重试加载</button></p>
+    </div>
 
     <template v-else-if="adminStore.dashboard">
       <div class="admin-stats-grid studio-stats">
@@ -41,7 +45,7 @@
               class="admin-media-row"
             >
               <div class="admin-media-row__poster-frame">
-                <img :src="item.posterUrl" :alt="item.title" class="admin-media-row__poster">
+                <img :src="archivePoster(item)" :alt="item.title" class="admin-media-row__poster" loading="lazy" decoding="async">
               </div>
               <div class="admin-media-row__body">
                 <h3>{{ item.title }}</h3>
@@ -64,7 +68,7 @@
               class="admin-media-row"
             >
               <div class="admin-media-row__poster-frame">
-                <img :src="item.posterUrl" :alt="item.title" class="admin-media-row__poster">
+                <img :src="archivePoster(item)" :alt="item.title" class="admin-media-row__poster" loading="lazy" decoding="async">
               </div>
               <div class="admin-media-row__body">
                 <h3>{{ item.title }}</h3>
@@ -117,6 +121,7 @@
 </template>
 
 <script setup>
+import { archivePoster } from '@/components/gallery/posters'
 import { computed, onMounted, ref } from 'vue'
 import ExperimentCanvas from '@/components/lab/ExperimentCanvas.vue'
 import { experimentDefaults } from '@/components/lab/experimentRenderers'
@@ -127,6 +132,7 @@ import { useAdminStore } from '@/stores/admin'
 
 const adminStore = useAdminStore()
 const activeMetric = ref(-1)
+const loadError = ref('')
 const plates = Array.from({ length: 6 }, (_, i) => {
   const id = 'exp-0' + (i + 1)
   return { id, params: experimentDefaults(id) }
@@ -162,7 +168,10 @@ useRealtimeRefresh((event) => {
 })
 
 function loadDashboard() {
-  adminStore.fetchDashboard().catch(() => {})
+  loadError.value = ''
+  adminStore.fetchDashboard().catch(() => {
+    loadError.value = '后台概览数据加载失败'
+  })
 }
 
 function typeLabel(value) {
@@ -191,8 +200,9 @@ function formatDateTime(value) {
 </script>
 
 <style scoped>
-.studio-shell .studio-stats { gap: 10px; }
-.studio-shell .studio-stat { position: relative; overflow: hidden; isolation: isolate; background: #16171a; border: 1px solid #393b3f; border-radius: 10px; color: #f3f1ec; min-height: 152px; }
+.studio-shell .studio-stats { gap: 10px; padding: 0; background: transparent; }
+.studio-shell .studio-stat { position: relative; overflow: hidden; isolation: isolate; background: #16171a; border: 1px solid #393b3f; border-radius: 10px; color: #f3f1ec; min-height: 152px; transition: border-color .18s ease; }
+.studio-shell .studio-stat:hover { border-color: rgba(34, 197, 94, 0.45); }
 .studio-stat__plate { position: absolute; inset: 0 0 0 auto; width: 62%; z-index: -1; opacity: .65; mask-image: linear-gradient(90deg, transparent, #000 80%); }
 .studio-stat__plate canvas { display: block; width: 100%; height: 100%; }
 .studio-shell .studio-stat > span, .studio-shell .studio-stat > small { z-index: 1; position: relative; color: #e2dfd8; }

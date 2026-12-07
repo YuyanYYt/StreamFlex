@@ -1060,11 +1060,13 @@ export function mountExhibits(root, films) {
       const SCHEME_KEY = 'fo9c-lab-paradigm-v4';
       const VALID_SCHEMES = ['aristide', 'bezel', 'canvas', 'wheel'];
       const schemeBtns = Array.from(root.querySelectorAll('[data-lab-opt]'));
-      let currentScheme = 'aristide';
-      try {
-        const saved = localStorage.getItem(SCHEME_KEY);
-        if (VALID_SCHEMES.includes(saved)) currentScheme = saved;
-      } catch {}
+      let currentScheme = root.getAttribute('data-lab-scheme') || 'bezel';
+      if (schemeBtns.length) {
+        try {
+          const saved = localStorage.getItem(SCHEME_KEY);
+          if (VALID_SCHEMES.includes(saved)) currentScheme = saved;
+        } catch {}
+      }
 
       function applyScheme(mode) {
         currentScheme = VALID_SCHEMES.includes(mode) ? mode : 'aristide';

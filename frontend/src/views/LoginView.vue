@@ -22,8 +22,15 @@ async function submit(payload) {
       email: payload.email,
       password: payload.password
     })
+    if (!data) {
+      return
+    }
 
-    router.push(route.query.redirect?.toString() || (data.user?.admin ? '/Flex/admin' : '/Flex'))
+    const rawRedirect = route.query.redirect?.toString() || ''
+    const safeRedirect = rawRedirect.startsWith('/Flex') && !rawRedirect.startsWith('/Flex/admin')
+      ? rawRedirect
+      : '/Flex'
+    router.push(safeRedirect)
   } catch (error) {
     // The store already exposes a user-facing error message for the form.
   }

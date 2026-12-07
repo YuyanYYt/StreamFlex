@@ -186,7 +186,8 @@
       border-bottom: 1px solid var(--line);
     }
 
-    .note-row:hover {
+    .note-row:hover,
+    .note-row:focus-visible {
       background: var(--paper-elevated);
       padding-left: 28px;
     }
@@ -239,7 +240,8 @@
       transition: opacity 0.2s ease, transform 0.2s ease;
     }
 
-    .note-row:hover .note-row-cursor {
+    .note-row:hover .note-row-cursor,
+    .note-row:focus-visible .note-row-cursor {
       opacity: 1;
       transform: translateX(0);
     }

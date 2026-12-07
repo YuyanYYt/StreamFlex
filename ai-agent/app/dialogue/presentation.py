@@ -102,6 +102,38 @@ def read_answer(data, *, direct_refs=()):
     return "".join(text), list(dict.fromkeys(refs)), links
 
 
+def retain_verified_findings(response, answer, refs, links, claims, entries, question):
+    """Deliver a grounded core point omitted from structured prose without another model call."""
+    parts = response.get("answer_parts")
+    if not isinstance(parts, list) or not any(isinstance(p.get("findings"), list) for p in parts):
+        return answer, refs, links
+    covered = {key for part in parts if part.get("text", "").strip() and isinstance(part.get("findings"), list)
+               for key in part["findings"] if isinstance(key, str)}
+    for claim in claims:
+        if claim.get("importance") == "context" or claim["key"] in covered or not claim["refs"]:
+            continue
+        point = clean_prose(claim["item"]).strip().rstrip("。.!！")
+        if not point or point in answer or not matches_viewer_language(question, point):
+            continue
+        if answer.strip() and answer[-1] not in "。！？.!?\n":
+            answer += "。"
+        if answer.strip():
+            answer += "\n"
+        if claim["status"] == "inferred" and HAN.search(question) and not re.search(r"推断|看得出|可见|可能|看来|推测", point):
+            answer += "从这些情节来看，"
+        start = len(answer)
+        answer += point + ("。" if HAN.search(question) else ".")
+        matches = [(SequenceMatcher(None, point, entries[r].body, autojunk=False).find_longest_match(), r)
+                   for r in claim["refs"]]
+        match, ref = max(matches, key=lambda pair: pair[0].size)
+        phrase = point[match.a:match.a + match.size].strip()
+        if match.size >= 3 and short_anchor(phrase):
+            links.append({"ref": ref, "phrase": phrase, "offset": start + point.index(phrase)})
+            if ref not in refs:
+                refs.append(ref)
+    return answer, refs, links
+
+
 def phrase_ranges(answer, links, ranges):
     """Preserve each clickable occurrence even when two phrases cite the same evidence."""
     by_ref = {item["ref"]: item for item in ranges if item.get("ref")}

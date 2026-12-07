@@ -48,7 +48,7 @@
         <span>邮箱</span>
         <input :value="profile.user.email" type="email" readonly>
       </label>
-      <label class="profile-form__field">
+      <label class="profile-form__field profile-form__field--full">
         <span>手机号</span>
         <input
           v-model="form.phone"
@@ -199,12 +199,13 @@ function submit() {
 </script>
 
 <style scoped>
-.profile-form__avatar-card { padding: 16px 0; border-block: 1px solid #c5c5bb; border-radius: 0; background: transparent; }
-.profile-form__avatar-preview { border-radius: 50%; background: #222425; }
+.profile-form__avatar-card { padding: 16px 0; border-block: 1px solid var(--line); border-radius: 0; background: transparent; }
+.profile-form__avatar-preview { border-radius: 50%; border: 1px solid var(--line-strong); background: var(--dark-room); }
 .profile-form__avatar-content p { font-size: 12px; }
 .profile-form__avatar-actions .ghost-button { min-height: 34px; font-size: 13px; padding: 6px 12px; }
-.profile-form__field span { font-size: 13px; color: #454640; }
-.profile-form__field input { border-radius: 2px; border-color: #bdbcb1; background: #faf9f6; }
-.profile-form__field input[readonly] { background: #e7e6df; }
-.profile-form__field input:focus-visible { outline: 2px solid #168343; outline-offset: 2px; }
+.profile-form__field--full { grid-column: 1 / -1; }
+.profile-form__field span { font-size: 13px; color: var(--ink); }
+.profile-form__field input { border-radius: 4px; border-color: var(--line-strong); background: var(--paper-elevated); }
+.profile-form__field input[readonly] { background: var(--paper-card); color: var(--muted); }
+.profile-form__field input:focus { border-color: var(--green-deep); box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.16); }
 </style>

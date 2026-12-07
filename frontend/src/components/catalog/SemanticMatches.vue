@@ -16,8 +16,8 @@
           query: item.endSeconds > item.startSeconds ? { t: Math.floor(item.startSeconds) } : {}
         }"
       >
-        <span class="rank-list__index">{{ index + 1 }}</span>
-        <img :src="archivePoster(item.media)" :alt="item.media.title" class="rank-list__poster">
+        <span class="rank-list__index">{{ String(index + 1).padStart(2, '0') }}</span>
+        <img :src="archivePoster(item.media)" :alt="item.media.title" class="rank-list__poster" loading="lazy" decoding="async">
         <div class="rank-list__body">
           <h3>{{ item.media.title }}</h3>
           <p>
@@ -51,12 +51,13 @@ defineProps({
 </script>
 
 <style scoped>
-.semantic-matches { margin-bottom: 28px; padding: clamp(16px,2vw,28px); border: 1px solid #bbbcb3; border-left: 3px solid #168343; border-radius: 0; background: #faf9f6; box-shadow: none; }
+.semantic-matches { margin-bottom: 28px; padding: clamp(16px,2vw,28px); border: 1px solid var(--line-strong); border-left: 3px solid var(--green-deep); border-radius: 4px; background: var(--paper-elevated); box-shadow: none; backdrop-filter: none; }
 .semantic-matches .rank-list { gap: 0; }
-.semantic-matches__item { display: grid; grid-template-columns: 1.25rem 3.75rem minmax(0,1fr) auto; gap: 10px; padding: 12px 0; border-top: 1px solid #d6d4cb; border-radius: 0; background: transparent; color: inherit; }
-.semantic-matches__item:hover { background: #eeede7; }
-.rank-list__index, .rank-list__score { width: auto; height: auto; color: #454842; background: none; font: 600 12px var(--font-mono,monospace); }
-.rank-list__poster { width: 100%; height: auto; aspect-ratio: 1.5; border-radius: 2px; }
-.semantic-matches__item p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; font-size: 12px; }
-@media (max-width: 540px) { .semantic-matches__item { grid-template-columns: 2.8rem minmax(0,1fr) auto; } .rank-list__index { display: none; } }
+.semantic-matches__item { display: grid; grid-template-columns: 1.5rem 4rem minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 12px 10px; border-top: 1px solid var(--line); border-radius: 0; background: transparent; color: inherit; transition: background .16s ease; }
+.semantic-matches__item:last-child { border-bottom: 1px solid var(--line); }
+.semantic-matches__item:hover, .semantic-matches__item:focus-visible { background: var(--paper-card); }
+.rank-list__index, .rank-list__score { width: auto; height: auto; color: var(--green-deep); background: none; font: 600 12px var(--font-mono,monospace); font-variant-numeric: tabular-nums; }
+.rank-list__poster { width: 100%; height: auto; aspect-ratio: 16/9; object-fit: cover; border-radius: 2px; background: #202225; }
+.semantic-matches__item p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; font-size: 12.5px; color: var(--muted); }
+@media (max-width: 540px) { .semantic-matches__item { grid-template-columns: 3.2rem minmax(0,1fr) auto; } .rank-list__index { display: none; } }
 </style>

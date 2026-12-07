@@ -220,12 +220,13 @@
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--muted);
-  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toc-link:hover {
   color: var(--ink);
   background: rgba(17, 18, 20, 0.04);
+  transform: translateX(3px);
 }
 
 .toc-link.is-active {
@@ -233,6 +234,7 @@
   font-weight: 600;
   border-left-color: var(--green-deep);
   background: var(--paper-elevated);
+  transform: translateX(3px);
 }
 
 .toc-idx {
@@ -298,7 +300,7 @@
 .breakdown-col { min-width:0; }
 .breakdown-col p { margin:0; overflow-wrap:anywhere; }
 .breakdown-col small { margin:0 0 6px; }
-.film-paper { width: min(100%, calc(1380px + 2 * var(--film-gutter))); margin:0 auto; padding:clamp(32px,5.5vw,76px) var(--film-gutter) 0; color:var(--ink); background:var(--paper); }
+.film-paper { width: min(100%, 1580px); margin: 0 auto; padding: clamp(32px,5vw,72px) clamp(18px,3.2vw,48px) 0; color: var(--ink); background: var(--paper); }
 .reader-grid { grid-template-columns:minmax(165px,230px) minmax(0,1fr); }
 .reader-toc { top:85px; max-height:calc(100svh - 110px); overflow-y:auto; scrollbar-width:thin; }
 .toc-list button { background:transparent; text-align:start; border-top:0; border-right:0; border-bottom:0; cursor:pointer; font:inherit; font-size:12.5px; }
@@ -312,9 +314,9 @@
 .film-data dd { margin:0; }
 .film-paper .watch-panel__actions { margin:18px 0 0; }
 .film-paper .article-meta { margin:0 0 11px; }
-.poster-sheet { margin:20px 0 0; }
-.poster-sheet summary { width:fit-content; cursor:pointer; font:600 12px/1.4 var(--font-mono); padding:10px 14px; border-radius:999px; border:1px solid var(--line-dark-strong); }
-.poster-sheet summary:hover { background:var(--paper); color:var(--ink); }
+.poster-sheet { margin: 16px 0 0; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.poster-sheet summary { width: fit-content; cursor: pointer; font: 600 11px/1.4 var(--font-mono); letter-spacing: 0.05em; color: rgba(244, 242, 238, 0.72); padding: 7px 13px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.16); transition: background 0.18s ease, color 0.18s ease; }
+.poster-sheet summary:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
 .poster-sheet[open] summary { margin-bottom:15px; }
 @media(max-width:780px) {
   .reader-grid { grid-template-columns:1fr; gap:26px; }

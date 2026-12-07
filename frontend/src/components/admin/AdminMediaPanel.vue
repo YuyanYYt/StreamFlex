@@ -71,9 +71,10 @@
             v-for="item in adminStore.mediaPage.items"
             :key="item.id"
             class="admin-media-row admin-media-panel__row"
+            :class="{ 'is-editing': editingId === item.id }"
           >
             <div class="admin-media-row__poster-frame">
-              <img :src="item.posterUrl" :alt="item.title" class="admin-media-row__poster">
+              <img :src="archivePoster(item)" :alt="item.title" class="admin-media-row__poster" loading="lazy" decoding="async">
             </div>
             <div class="admin-media-row__body">
               <div class="admin-media-row__heading">
@@ -141,7 +142,7 @@
         </template>
       </div>
 
-      <div class="admin-editor">
+      <div ref="editorRef" class="admin-editor admin-media-panel__editor">
         <div class="admin-editor__header">
           <div>
             <span class="page-hero__badge">{{ editingId ? '资料编辑' : '等待选择' }}</span>
@@ -274,7 +275,8 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue'
+import { archivePoster } from '@/components/gallery/posters'
+import { nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
@@ -287,6 +289,7 @@ const route = useRoute()
 const router = useRouter()
 
 const editingId = ref('')
+const editorRef = ref(null)
 const filters = reactive({
   keyword: '',
   type: '',
@@ -454,6 +457,9 @@ function applyMediaToForm(item) {
 function editMedia(item) {
   applyMediaToForm(item)
   router.replace({ name: 'admin-media', params: { mediaId: item.id } })
+  if (window.matchMedia('(max-width: 1150px)').matches) {
+    nextTick(() => editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
 }
 
 function goUploads(mediaId = '') {
@@ -600,6 +606,18 @@ function formatFromLocalInput(value) {
 
 .admin-media-panel__row {
   align-items: start;
+  transition: background .16s ease;
+}
+
+.admin-media-panel__row.is-editing {
+  background: #e7efe4;
+  box-shadow: inset 3px 0 #1f7343;
+  padding-inline: .65rem;
+}
+
+.admin-media-panel__editor {
+  position: sticky;
+  top: 1.25rem;
 }
 
 .admin-media-panel__row .admin-media-row__poster-frame {
@@ -617,9 +635,12 @@ function formatFromLocalInput(value) {
   background: #514c46;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1150px) {
   .admin-library-layout {
     grid-template-columns: 1fr;
+  }
+  .admin-media-panel__editor {
+    position: static;
   }
 }
 </style>

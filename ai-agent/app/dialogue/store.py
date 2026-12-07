@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .provider import DIMENSIONS, EMBED_MODEL
+from .relation_store import SCHEMA as RELATION_SCHEMA, write_relations
 from .schema import ALL_EVIDENCE, FRAME_ONLY
 
 
@@ -69,7 +70,7 @@ def prepare_publication(pg):
     pg.execute("SELECT pg_advisory_xact_lock(hashtext('streamflex:dialogue:schema'))")
     pg.execute("CREATE SCHEMA IF NOT EXISTS story_dialogue")
     pg.execute("SET LOCAL search_path TO story_dialogue, public")
-    pg.execute(SCHEMA)
+    pg.execute(SCHEMA + RELATION_SCHEMA)
     old_constraints = pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='film_evidence'::regclass
         AND attname IN ('embedding','embedding_model') AND attnotnull""").fetchone()
     if old_constraints:
@@ -120,13 +121,17 @@ def publish(sqlite_path, seal, dsn):
             with pg.cursor().copy("COPY evidence_link (version_key,parent_id,child_id) FROM STDIN") as writer:
                 for parent, child in local.execute("SELECT parent_id,child_id FROM constituents"):
                     writer.write_row((key, parent, child))
+            observations = {}
+            if local.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_observations'").fetchone():
+                observations = dict(local.execute("SELECT event_id,mentions FROM event_observations"))
             with pg.cursor().copy("COPY evidence_derivation (version_key,id,model,request_id,details) FROM STDIN") as writer:
                 for id_, model, req, clarity, uncertainty, payload in local.execute(
                         "SELECT evidence_id,model,request_id,clarity,uncertainty,payload_json FROM audio_review_details"):
                     details = {"clarity": clarity, "uncertainty": uncertainty, "source_evidence": json.loads(payload)}
                     writer.write_row((key,id_,model,req,json.dumps(details,ensure_ascii=False)))
                 for id_,model,req in local.execute("SELECT id,model,request_id FROM text_summaries"):
-                    writer.write_row((key,id_,model,req,"{}"))
+                    details = {"entity_mentions": json.loads(observations[id_])} if id_ in observations else {}
+                    writer.write_row((key,id_,model,req,json.dumps(details,ensure_ascii=False)))
             pg.execute("ANALYZE film_evidence")
         vector_rows = verify_version(pg, key, seal["groups"], scope)
         # Confirm byte-identical vectors across all embedded rows with a binary pgvector round trip.
@@ -143,14 +148,25 @@ def publish(sqlite_path, seal, dsn):
         source_derivations = local.execute("SELECT (SELECT count(*) FROM audio_review_details)+(SELECT count(*) FROM text_summaries)").fetchone()[0]
         if vector_rows != seal["vector_rows"] or links != source_links or derivations != source_derivations:
             raise RuntimeError("PostgreSQL publication failed vector or source count verification")
+        graph = write_relations(pg, key, seal["relations"]) if "relations" in seal else None
         activate(pg, sha, key)
         version = pg.execute("SELECT extversion FROM pg_extension WHERE extname='vector'").fetchone()[0]
     return {"database": "story_dialogue", "extension": "pgvector", "version": version, "dimensions": DIMENSIONS,
             "rows": sum(seal["groups"].values()), "source_links": links, "derivation_records": derivations, "evidence_sha256": seal["index_sha256"],
-            "embedding_scope": scope, "vector_rows": vector_rows, "vectors_byte_verified": True}
+            "embedding_scope": scope, "vector_rows": vector_rows, "vectors_byte_verified": True, "relation_graph": graph}
 
 
-def reuse_frame_index(source, current, dsn):
+def attach_relations(dsn, sha, key, graph):
+    """Backfill relations for an already published version without rebuilding any evidence."""
+    with psycopg.connect(dsn) as pg:
+        prepare_publication(pg)
+        current = pg.execute("SELECT version_key FROM current_version WHERE source_sha256=%s FOR UPDATE", (sha,)).fetchone()
+        if current != (key,):
+            raise ValueError("补建图谱期间证据版本发生变化")
+        return write_relations(pg, key, graph)
+
+
+def reuse_frame_index(source, current, dsn, *, relations=None):
     """Publish a new version from already-verified evidence, keeping the old version readable."""
     sha = source.sha256
     previous = current["version_key"]
@@ -163,6 +179,7 @@ def reuse_frame_index(source, current, dsn):
         if not row or row[0].get("ready") != "1" or row[0].get("embedding_model") != EMBED_MODEL:
             raise ValueError("The reusable evidence version is no longer current")
         meta = {**row[0], "embedding_scope": FRAME_ONLY, "source_path": str(source.path)}
+        meta.pop("relation_graph", None)
         groups = dict(pg.execute("SELECT kind,count(*) FROM film_evidence WHERE version_key=%s GROUP BY kind", (previous,)))
         exists = pg.execute("SELECT 1 FROM film_version WHERE version_key=%s", (key,)).fetchone()
         if not exists:
@@ -190,6 +207,8 @@ def reuse_frame_index(source, current, dsn):
                                           FROM {table} WHERE version_key IN (%s,%s)""", (previous, key, previous, key)).fetchone()
             if before != after:
                 raise RuntimeError(f"Reused {table} differs in count from the published source")
+        if relations is not None:
+            write_relations(pg, key, relations)
         activate(pg, sha, key)
     return digest
 

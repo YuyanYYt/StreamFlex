@@ -7,13 +7,14 @@
       <div v-if="$slots.actions" class="archive-heading__actions"><slot name="actions" /></div>
     </div>
     <div v-if="media" class="archive-heading__frame">
-      <img :src="media.posterUrl" :alt="media.title">
+      <img :src="archivePoster(media)" :alt="media.title" loading="lazy" decoding="async">
     </div>
     <div v-else-if="dark" class="archive-heading__optics" aria-hidden="true"><i></i></div>
   </header>
 </template>
 
 <script setup>
+import { archivePoster } from '@/components/gallery/posters'
 defineProps({
   title: { type: String, required: true },
   description: { type: String, default: '' },

@@ -435,6 +435,7 @@ function renderExp04(ctx, w, h, t, dt, exp) {
 }
 
 let textMask;
+let fontLoadRequested = false;
 function ensureTextMask() {
   if (textMask) return textMask;
   const mw = 220, mh = 120;
@@ -449,7 +450,8 @@ function ensureTextMask() {
   mctx.textBaseline = 'middle';
   mctx.fillText('FLEX', mw * 0.5, mh * 0.52);
   textMask = mctx.getImageData(0, 0, mw, mh);
-  if (document.fonts && !document.fonts.check(font, 'FLEX')) {
+  if (!fontLoadRequested && document.fonts && !document.fonts.check(font, 'FLEX')) {
+    fontLoadRequested = true;
     document.fonts.load(font, 'FLEX').then(() => { textMask = null; }).catch(() => {});
   }
   return textMask;

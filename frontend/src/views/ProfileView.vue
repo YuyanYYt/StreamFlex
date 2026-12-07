@@ -24,11 +24,15 @@
         <FavoritesPanel v-else :favorites="profileStore.favorites" />
     </div>
   </NotesDirectory>
+  <div v-else-if="loadError" class="empty-state profile-load-error" role="alert">
+    <h3>{{ loadError }}</h3>
+    <div class="profile-load-error__actions"><button class="primary-button" type="button" @click="loadAll">重试</button></div>
+  </div>
   <div v-else class="page-status">正在同步你的个人数据...</div>
 </template>
 
 <script setup>
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProfileEditPanel from '@/components/profile/ProfileEditPanel.vue'
 import NotesDirectory from '@/components/profile/NotesDirectory.vue'
@@ -48,6 +52,7 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const profileStore = useProfileStore()
+const loadError = ref('')
 const activeTab = computed(() => {
   if (route.query.tab === 'favorites') {
     return 'favorites'
@@ -58,10 +63,17 @@ const activeTab = computed(() => {
   return 'overview'
 })
 
-onMounted(async () => {
-  await profileStore.fetchProfile()
-  await Promise.all([profileStore.fetchFavorites(), profileStore.fetchHistory()])
-})
+async function loadAll() {
+  try {
+    loadError.value = ''
+    await profileStore.fetchProfile()
+    await Promise.all([profileStore.fetchFavorites(), profileStore.fetchHistory()])
+  } catch (error) {
+    loadError.value = '个人数据暂时无法同步'
+  }
+}
+
+onMounted(loadAll)
 
 const refreshProfile = debounceRefresh(() => {
   profileStore.fetchProfile().catch(() => {})
@@ -86,12 +98,16 @@ useRealtimeRefresh((event) => {
 watch(
   () => route.query.tab,
   async (tab) => {
-    if (tab === 'favorites') {
-      await profileStore.fetchFavorites()
-      return
-    }
+    try {
+      if (tab === 'favorites') {
+        await profileStore.fetchFavorites()
+        return
+      }
 
-    await profileStore.fetchHistory()
+      await profileStore.fetchHistory()
+    } catch {
+      // keep existing cached tab state if background sync fails
+    }
   }
 )
 
@@ -112,6 +128,7 @@ async function saveProfile(payload) {
 }
 
 function logout() {
+  profileStore.reset()
   authStore.logout()
   router.push('/Flex')
 }
@@ -119,6 +136,8 @@ function logout() {
 
 <style scoped>
 .profile-layout__content { min-width: 0; }
-.profile-layout__content :deep(.content-card) { min-height: auto; padding: 0; background: transparent; border: none; box-shadow: none; border-radius: 0; }
+.profile-layout__content :deep(.content-card) { min-height: auto; padding: 0; background: transparent; border: none; box-shadow: none; border-radius: 0; backdrop-filter: none; }
 .profile-layout__content :deep(.profile-overview) { gap: clamp(30px,4vw,56px); }
+.profile-load-error { max-width: 1380px; width: calc(100% - 2 * var(--folio-gutter)); margin: calc(var(--header-height) + 2.75rem) auto 4rem; }
+.profile-load-error__actions { margin-top: 14px; }
 </style>

@@ -22,9 +22,10 @@
     <div id="hero-spacer"></div>
     <div class="body-curtain" id="body-curtain">
       <section id="worlds" class="seam-dark-room">
+        <ProjectorDustField variant="dark" :density="62" />
         <div class="ambient-type-wall" aria-hidden="true"></div>
         <div class="sec-wrap">
-          <div v-if="data?.hero" class="preface-block" id="js-preface-block">
+          <div v-if="data?.hero" class="preface-block" id="js-preface-block" data-scroll-reveal>
             <div class="preface-v1">
               <div class="preface-v1-lead-wrap">
                 <span class="pf-monograph-kicker">01</span>
@@ -36,7 +37,7 @@
               </div>
             </div>
           </div>
-          <div v-if="popular.length" class="works-block">
+          <div v-if="popular.length" class="works-block" data-scroll-reveal>
             <div class="sec-head"><h2>Selected Films</h2><RouterLink to="/Flex/sections/popular" class="sec-action-link">{{ en ? 'ALL SELECTIONS' : '全部热门推荐' }} →</RouterLink></div>
             <div class="accordion-strip">
               <RouterLink v-for="(film,i) in popular" :key="film.id" class="shutter-blade" :class="{ active: i === blade }" :to="watchLink(film)" @focus="blade = i" @mouseenter="blade = i">
@@ -53,16 +54,34 @@
         </div>
       </section>
       <div class="section-boundary"><canvas class="boundary-canvas" data-from="#16171A" data-to="#F3F1EC"></canvas></div>
+      <KineticMarquee
+        theme="paper"
+        :items="['NEW RELEASES', '4K HDR MASTERING', 'MULTIMODAL STORY AI', 'OPTICAL EXHIBITION', 'MOVING IMAGE ARCHIVE']"
+      />
       <section id="notes" class="paper-room">
+        <ProjectorDustField variant="paper" :density="38" :beam="false" />
         <div class="sec-wrap">
-          <div class="sec-head"><h2>New Releases</h2><RouterLink class="sec-action-link" to="/Flex/sections/latest">{{ en ? 'ALL RELEASES' : '全部新片' }} →</RouterLink></div>
-          <div class="notes-table">
-            <RouterLink v-for="film in latest" :key="film.id" :to="watchLink(film)" class="note-row">
+          <div class="sec-head" data-scroll-reveal><h2>New Releases</h2><RouterLink class="sec-action-link" to="/Flex/sections/latest">{{ en ? 'ALL RELEASES' : '全部新片' }} →</RouterLink></div>
+          <div
+            class="notes-table"
+            data-scroll-reveal
+            @pointermove="trackPreviewPointer"
+            @pointerleave="previewIdx = -1"
+          >
+            <RouterLink
+              v-for="(film, idx) in latest"
+              :key="film.id"
+              :to="watchLink(film)"
+              class="note-row"
+              data-cursor="play"
+              @pointerenter="previewIdx = idx"
+            >
               <span class="note-date">{{ film.year }}</span><span class="note-cat">{{ (film.genres || []).join(' / ') }}</span>
               <span class="note-title-wrap"><span class="note-cursor">█</span><span>{{ film.title }}</span></span>
               <span class="note-read">{{ film.duration || film.quality }} →</span>
             </RouterLink>
           </div>
+          <HoverPreviewPlate :items="latest" :active-index="previewIdx" :pointer-x="previewPos.x" :pointer-y="previewPos.y" />
           <SeriesExhibit v-if="series.length" :key="exhibitKey" :films="series" />
         </div>
       </section>
@@ -76,12 +95,22 @@ import http from '@/api/http'
 import oasisUrl from '@/assets/gallery/oasis.jpg'
 import { isDemoPoster } from '@/components/gallery/posters'
 import SeriesExhibit from '@/components/gallery/SeriesExhibit.vue'
+import HoverPreviewPlate from '@/components/motion/HoverPreviewPlate.vue'
+import KineticMarquee from '@/components/motion/KineticMarquee.vue'
+import ProjectorDustField from '@/components/motion/ProjectorDustField.vue'
 import { mountOriginalHero } from '@/components/gallery/originalHero'
 import { mountTypeWall } from '@/components/gallery/originalWall'
 import { language } from '@/components/gallery/language'
 import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
+import { useScrollReveal } from '@/composables/useScrollReveal'
 import '@/components/gallery/home.css'
 const root = ref(null), data = ref(null), failed = ref(false), blade = ref(0), reveal = ref(0)
+useScrollReveal(root, () => data.value?.hero?.id)
+const previewIdx = ref(-1)
+const previewPos = ref({ x: 0, y: 0 })
+function trackPreviewPointer(event) {
+  previewPos.value = { x: event.clientX, y: event.clientY }
+}
 const en = computed(() => language.value === 'en')
 const section = id => computed(() => data.value?.sections?.find(s => s.id === id)?.items || [])
 const popular = section('popular'), latest = section('latest'), series = section('series')

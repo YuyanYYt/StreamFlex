@@ -16,6 +16,127 @@ def evidence(ident, kind, start, end, text, source):
 
 
 class DialogueRouteTests(unittest.TestCase):
+    def test_unusable_read_target_uses_a_new_query_or_finishes_without_an_empty_judgment(self):
+        line = evidence("s1", "subtitle", 2000, 3000, "修表铺周四开门", "字幕")
+        detail = evidence("s2", "subtitle", 5000, 6500, "值班人已经签过字", "字幕")
+        score = {"vector":False, "keyword":True, "weighted_terms":1, "cosine":-1}
+        question = "修表铺的值班安排是什么？"
+        next_query = "谁在表上签了字？"
+        for queries, gap, needs_search in (([next_query], "还需查签字情况", True), ([question], "", False)):
+            with self.subTest(queries=queries), TemporaryDirectory() as folder:
+                index = Mock(sha="archive", duration=10000, rows=[line, detail], idf={}, meta={}, by_kind={})
+                index.source_links.return_value = {}
+                index.related_evidence.return_value = []
+                index.linked_dialogue.return_value = {}
+                index.near.return_value = []
+                ready = {"item":"修表铺周四开门", "status":"direct", "importance":"core", "refs":["E1"]}
+                calls = [{"action":"local", "claims":[ready], "gap_priority":"critical", "gap":gap,
+                          "queries":queries, "targets":[{"ref":"P999999", "hint":"签字人"}]}]
+                if needs_search:
+                    calls.append({"action":"answer", "gap_priority":"none", "claims":[ready]})
+                calls.append({"answer_parts":[{"text":"修表铺周四开门。","ref":"E1","findings":["K1"]}]})
+                provider = Mock()
+                provider.chat.side_effect = [{"text":json.dumps(reply)} for reply in calls]
+                with patch.object(route, "Index", return_value=index), patch.object(
+                        route, "retrieve", side_effect=[([(line,score)],0,0), ([(detail,score)],0,0)]) as retrieve:
+                    result = route.run(None,None,question,FINAL_MODEL,folder,provider,gate_model=LITE)
+                self.assertEqual([c.args[1] for c in retrieve.call_args_list], [question, next_query] if needs_search else [question])
+                self.assertEqual([c.kwargs["stage"] for c in provider.chat.call_args_list],
+                                 ["gate","gate","final"] if needs_search else ["gate","final"])
+                self.assertIn("周四开门", result["answer"])
+
+    def test_ready_reply_expands_only_when_the_unresolved_fact_needs_new_evidence(self):
+        line = evidence("line","subtitle",1000,2500,"资料已由馆员交还","字幕")
+        summary = evidence("summary","chapter",0,120000,"交接单曾经更正","概要")
+        extra = evidence("extra","asr",71000,74000,"签收人后来亲自更正了交接单","原声")
+        for secondary, priority, expected in (("context", "optional", 1), ("core", "critical", 2)):
+            with self.subTest(secondary=secondary), TemporaryDirectory() as folder:
+                index = Mock(sha="v",duration=160000,meta={},idf={},by_kind={}, rows=[line,summary,extra])
+                index.source_links.return_value = {}
+                index.linked_dialogue.return_value = {}
+                index.related_evidence.return_value = []
+                index.center.return_value = extra.mid
+                index.near.side_effect = lambda center,radius=6000: [extra] if radius==8000 else []
+                seq = [
+                    {"action":"answer","gap_priority":priority,"claims":[
+                        {"item":"资料已经归还", "status":"direct", "importance":"core", "refs":["E1"]},
+                        {"item":"签收人更正了交接单", "status":"direct", "importance":secondary, "refs":["E2"]}]}
+                ]
+                if expected == 2:
+                    seq.append({"action":"answer","gap_priority":"none","claims":[
+                        {"item":"签收人更正了交接单","status":"direct","importance":"core","refs":["E3"]}]})
+                seq.append({"answer_parts":[{"text":"资料已经归还。","ref":"E1","findings":["K1"]}]})
+                provider = Mock()
+                provider.chat.side_effect = [{"text":json.dumps(x)} for x in seq]
+                scores = {"keyword":True,"vector":False,"weighted_terms":1,"cosine":-1}
+                with patch.object(route,"Index",return_value=index), patch.object(
+                        route,"retrieve",return_value=([(line,scores),(summary,scores)],0,0)):
+                    route.run(None,None,"资料后来怎样了？",FINAL_MODEL,folder,provider,gate_model=LITE)
+                calls=[call.kwargs["stage"] for call in provider.chat.call_args_list]
+                self.assertEqual(calls, ["gate"] * expected + ["final"])
+                final=json.loads((Path(folder)/"trace.json").read_text())[-1]
+                self.assertEqual(any(c["item"]=="签收人更正了交接单" for c in final["claims"]), expected==2)
+
+    def test_gap_can_read_a_cached_overflow_page_without_another_search(self):
+        chapter = evidence("archive", "chapter", 0, 4000000, "渡船服务登记簿", "章节")
+        rows = [evidence(f"r{i}", "subtitle", i*10000, i*10000+1200,
+                         f"tag{i:04d} " + "例行清点码头物资，登记交接时间。" * 6, "字幕")
+                for i in range(320)]
+        for row in rows:
+            row.words = route.terms(row.body)
+        index = Mock(sha="archive", duration=4000000, rows=[chapter, *rows], idf={}, meta={}, by_kind={})
+        index.source_links.return_value = {}
+        index.related_evidence.return_value = rows
+        index.linked_dialogue.return_value = {}
+        index.near.side_effect = lambda center, radius=6000: [r for r in rows if abs(r.mid-center) < radius]
+        score = {"vector": False, "keyword": True, "weighted_terms": 1, "cosine": -1}
+        opened = {}
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            def reply(model, prompt, *, stage, **kwargs):
+                if stage == "gate" and not opened:
+                    page = json.loads((directory/"judge-1-delivery.json").read_text())
+                    key, refs = next((k, v) for k, v in page["unread"].items() if v)
+                    ref = refs[-1]
+                    cached = json.loads((directory/"evidence-cache.json").read_text())[ref]
+                    self.assertNotIn(ref, page["submitted"])
+                    self.assertIn(key, prompt)
+                    opened.update(ref=ref, key=key, body=cached["body"], first=set(page["submitted"]))
+                    value = {"action": "local", "gap_priority": "critical",
+                             "issues":["核对本班交接的记录","核对另一班的签收记录"], "issue":"G1", "targets": [
+                        {"ref": key, "hint": cached["body"].split()[0], "at_ms": cached["start_ms"]}],
+                        "claims": [{"item":"目录不能证明内容", "status":"direct", "refs":[key]}]}
+                elif stage == "gate" and "folded" not in opened:
+                    page = json.loads((directory/"judge-2-delivery.json").read_text())
+                    self.assertIn(opened["ref"], page["submitted"])
+                    self.assertIn(opened["body"], page["material"])
+                    moved = opened["first"].difference(page["submitted"])
+                    self.assertTrue(moved)
+                    current_locations = {r: key for key, refs in page["unread"].items() for r in refs}
+                    self.assertTrue(moved.issubset(current_locations))
+                    ref = min(moved)
+                    cached = json.loads((directory/"evidence-cache.json").read_text())[ref]
+                    opened["folded"] = ref
+                    value = {"action":"local", "gap_priority":"critical", "issue":"G2", "targets":[
+                        {"ref":current_locations[ref],"at_ms":cached["start_ms"],"hint":cached["body"].split()[0]}]}
+                elif stage == "gate":
+                    page = json.loads((directory/"judge-3-delivery.json").read_text())
+                    self.assertIn(opened["folded"], page["submitted"])
+                    value = {"action":"answer", "gap_priority":"none", "claims":[
+                        {"item":"交接时间已登记", "status":"direct", "importance":"core", "refs":[opened["folded"]]}]}
+                else:
+                    self.assertEqual(stage, "final")
+                    value = {"answer_parts":[{"text":"交接时间已登记。", "ref":opened["folded"],"findings":["K2"]}]}
+                return {"text": json.dumps(value)}
+            provider = Mock()
+            provider.chat.side_effect = reply
+            with patch.object(route, "Index", return_value=index), patch.object(
+                    route, "retrieve", return_value=([(chapter,score)], 0, 0)) as retrieve:
+                result = route.run(None, None, "渡口的记录怎么说？", FINAL_MODEL, folder, provider, gate_model=LITE)
+            self.assertEqual(retrieve.call_count, 1)
+            self.assertEqual([c.kwargs["stage"] for c in provider.chat.call_args_list], ["gate","gate","gate","final"])
+            self.assertEqual([c["ref"] for c in result["citation_ranges"]], [opened["folded"]])
+
     def dialogue_intent(self, evidence="dialogue", scope="whole"):
         intent = QuestionIntent(evidence=evidence, scope=scope, attitude_change=False)
         return self.enterContext(patch.object(fast, "classify", return_value=(intent, "intent-request")))

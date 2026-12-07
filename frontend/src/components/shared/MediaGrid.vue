@@ -40,12 +40,12 @@ function resolveProgress(mediaId) {
 </script>
 
 <style scoped>
-.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%,210px), 1fr)); gap: clamp(22px,3vw,42px) clamp(12px,1.8vw,26px); }
+.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%,248px), 1fr)); gap: clamp(22px,2.8vw,38px) clamp(14px,1.8vw,26px); }
 .media-grid--list { grid-template-columns: minmax(0,1fr); gap: 0; }
 @media (max-width: 660px) {
   .media-grid--grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
-@media (max-width: 325px) {
+@media (max-width: 340px) {
   .media-grid--grid { grid-template-columns: minmax(0,1fr); }
 }
 </style>

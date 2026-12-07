@@ -8,12 +8,14 @@
       @enter="(element, done) => enter(element, done)"
       @leave="(element, done) => leave(element, done)"
       @after-enter="afterEnter"
+      @enter-cancelled="afterEnter"
     >
       <div
         :key="routeKey(route)"
         class="route-transition-frame"
         :class="`route-transition-frame--${scope}`"
         :data-route-transition-scope="scope"
+        :data-fixed-stage="route.name === 'home' || route.name === 'optical-lab' ? 'true' : undefined"
       >
         <component :is="Component" />
       </div>
@@ -33,14 +35,18 @@ const props = defineProps({
 })
 
 const STAGGER_SELECTOR = [
-  '.page-hero',
+  '.works-hero',
+  '.member-hero',
+  '.notes-hero-head',
+  '.note-row',
   '.content-card',
   '.media-card',
-  '.ranking-card',
   '.history-card',
-  '.auth-card',
+  '.account-form-panel',
+  '.studio-access__card',
   '.admin-panel',
   '.admin-subpanel',
+  '.studio-stat',
   '.admin-media-row',
   '.admin-comment-media-card',
   '.admin-upload-card',
@@ -103,6 +109,10 @@ function routeKey(route) {
     return route.matched.find((record) => record.name === 'admin')?.path || route.path
   }
 
+  if (props.scope === 'admin-page' || route.meta.inPlaceParams) {
+    return String(route.name || route.path)
+  }
+
   return route.meta.inPlaceQuery ? route.path : route.fullPath
 }
 
@@ -117,7 +127,9 @@ function beforeEnter(element) {
   remove(element)
   remove(getStaggerTargets(element))
   element.style.opacity = '0'
-  element.style.transform = `translate3d(${config.enterOffsetX}px, ${config.enterOffsetY}px, 0) scale(${config.startScale})`
+  element.style.transform = element.dataset.fixedStage === 'true'
+    ? ''
+    : `translate3d(${config.enterOffsetX}px, ${config.enterOffsetY}px, 0) scale(${config.startScale})`
 }
 
 function enter(element, done) {
@@ -127,6 +139,16 @@ function enter(element, done) {
   }
 
   const config = resolveConfig()
+  if (element.dataset.fixedStage === 'true') {
+    animate(element, {
+      opacity: 1,
+      duration: 320,
+      ease: 'outCubic',
+      onComplete: done
+    })
+    return
+  }
+
   const targets = getStaggerTargets(element)
 
   targets.forEach((target) => {
@@ -163,6 +185,16 @@ function leave(element, done) {
 
   const config = resolveConfig()
   remove(element)
+  if (element.dataset.fixedStage === 'true') {
+    animate(element, {
+      opacity: 0,
+      duration: 200,
+      ease: 'inCubic',
+      onComplete: done
+    })
+    return
+  }
+
   animate(element, {
     opacity: 0,
     x: config.leaveOffsetX,

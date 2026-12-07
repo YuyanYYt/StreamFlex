@@ -26,7 +26,6 @@ export function mountOriginalHero(root) {
         kind: 'hands',
         title: 'first_contact',
         metricKey: 'gap',
-        labHref: './lab.html#exp-01',
         src: handsUrl,
         params: {
           restScale: 1.28,
@@ -49,7 +48,6 @@ export function mountOriginalHero(root) {
         kind: 'monolith',
         title: 'oasis_monolith',
         metricKey: 'elev',
-        labHref: './lab.html#exp-03',
         src: oasisUrl,
         params: {
           restScale: 1.06,
@@ -72,7 +70,6 @@ export function mountOriginalHero(root) {
         kind: 'torus',
         title: 'torus_field',
         metricKey: 'phase',
-        labHref: './lab.html#exp-02',
         src: null,
         params: {
           restScale: 1.00,
@@ -388,7 +385,7 @@ export function mountOriginalHero(root) {
     const FRAME_STREAM =
       "StreamFlex // Motion pictures and stories in light. Frame after frame. // ";
     const HEAVY_GLYPHS = ['█', '▓', '#', '@', '%', '&', '#', '▓'];
-    const SYNTAX_CHARS = ['{', '}', '(', ')', ';', '=', '+', '*', '/', '0', '1', 'f', 'o', '9', 'c'];
+    const SYNTAX_CHARS = ['{', '}', '(', ')', ';', '=', '+', '*', '/', '0', '1', 'S', 'F', 'L', 'X'];
     const LIGHT_TICKS = [':', '-', '~', '·', '.'];
 
     const CW = HERO_ENGINE_CONFIG.cellWidth;

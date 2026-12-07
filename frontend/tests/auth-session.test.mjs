@@ -67,3 +67,19 @@ test('admin sign-in validates the returned role before changing either saved ses
   assert.equal(readToken('admin'), 'original-admin')
   assert.ok(auth.error)
 })
+
+test('viewer sign-in rejects admin accounts without mutating either saved session', async t => {
+  const browser = browserSession(t)
+  browser.location.pathname = '/Flex/login'
+  setActivePinia(createPinia())
+  writeToken('user', 'original-viewer')
+  writeToken('admin', 'original-admin')
+  http.defaults.adapter = async config => ({
+    config, status: 200, headers: {}, data: { token: 'new-admin', user: { id: 'u-admin', admin: true } }
+  })
+  const auth = useAuthStore()
+  assert.equal(await auth.login({}), null)
+  assert.equal(readToken('user'), 'original-viewer')
+  assert.equal(readToken('admin'), 'original-admin')
+  assert.ok(auth.error)
+})

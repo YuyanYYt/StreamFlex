@@ -33,7 +33,10 @@ class StoryRegressionTests(unittest.TestCase):
             self.assertGreater(source.duration_ms,3600)
             transcript = [{"text":"晚一点","start":2.0,"end":2.5}]
             provider=Mock()
-            provider.chat.return_value={"text":"场景","model":"fixture","request_id":"receipt"}
+            provider.chat.side_effect = lambda *_args, stage, **_kwargs: {
+                "text": json.dumps({"description": "事件", "entities": []}) if stage == "index_event" else "场景",
+                "model": "fixture", "request_id": "receipt",
+            }
             provider.embed.return_value=[0.125]*2048
             folder=root/"build"
             with patch.dict("os.environ",STORY_ASR_ENGINE="seed"), patch.object(ingest,"subtitles",return_value=[]), \

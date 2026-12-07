@@ -25,6 +25,7 @@ from ..causal.media import Media, intervals
 from .alignment import adjacent_pair, differences
 from .captions import group_samples, normalize
 from .provider import DIMENSIONS, EMBED_MODEL, data_url
+from .relation_ingest import EntityLayer, assemble_relations, event_observation, prepare_entity_layer
 from .route import json_object, save
 from .schema import ALL_EVIDENCE, FRAME_ONLY, SCHEMA
 
@@ -130,9 +131,14 @@ def generated(db, ident, kind, start, end, provider, model, prompt, path, childr
         return existing[0]
     reply = provider.chat(model, prompt, stage="index_"+kind, low=True, video=path)
     body = reply["text"].strip()
+    if kind == "event":
+        body, mentions = event_observation(body)
     with db:
         save_row(db, ident, kind, start, end, body, path if kind=="scene" else "", reply["model"], ident)
         db.execute("INSERT INTO text_summaries VALUES(?,?,?,?)", (ident,reply["model"],reply["request_id"],body))
+        if kind == "event":
+            observed = [(entity_kind, name, role) for (entity_kind, name), role in mentions.items()]
+            db.execute("INSERT INTO event_observations VALUES(?,?)", (ident, json.dumps(observed, ensure_ascii=False)))
         link(db, ident, children)
     return body
 
@@ -254,10 +260,16 @@ def generate_windows(database, source, media, provider, progress, pool, workers,
             refs = [row[0] for row in rows] + [row[0] for row in overlap(connection, ("frame",), start, end)]
             path = media.cut(film, start, end, index=True).video
             text = "\n".join(row[1] for row in rows)
+            dialogue = "\n".join(f"{'原声' if ident.startswith(('asr:', 'listen:')) else '字幕'}：{body}" for ident, body in rows)
             scene = generated(connection, f"scene:{start}", "scene", start, end, provider, LITE,
                               "按先后概述原画中可见的人物与行动，标出不确定的说话人。同期文字：\n" + text, path, refs)
             generated(connection, f"event:{start}", "event", start, end, provider, EVENT_MODEL,
-                      "提取本段可核实的事件、行动人和对象，保留关键原词。同期场景记录：\n" + scene,
+                      "提取本段可核实的事件、行动人和对象，保留关键原词及详细经过。"
+                      "在 entities 中单列有依据的人物及关键物品，保留该段实际使用的称呼和作用。"
+                      "证据不足以辨认的身份和泛称略过，标题和检索词不作实体。"
+                      '输出 JSON {"description":"详细事件正文","entities":[{"kind":"person 或 object",'
+                      '"name":"原称","role":"此事件中的可核实作用"}]}。\n同期场景记录：\n' + scene
+                      + "\n同期字幕和原声转写：\n" + dialogue,
                       path, [f"scene:{start}", *refs])
 
     plans = source.picture_windows(27000, 24000)
@@ -346,7 +358,10 @@ def seal(db, source, *, imported=False, embedding_scope=ALL_EVIDENCE):
         digest.update(json.dumps(row[:-1],ensure_ascii=False,separators=(",",":")).encode())
         if vec is not None:
             digest.update(vec)
-    for table in ("constituents","text_summaries","audio_review_details"):
+    tables = ["constituents", "text_summaries", "audio_review_details"]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_observations'").fetchone():
+        tables.append("event_observations")
+    for table in tables:
         for row in db.execute(f"SELECT * FROM {table} ORDER BY 1,2"):
             digest.update(json.dumps(row,ensure_ascii=False,separators=(",",":")).encode())
     if not groups["event"]:
@@ -362,7 +377,19 @@ class BuildState(TypedDict, total=False):
     captions: list
     words: list
     assets: list
+    entity_layer: EntityLayer
     checked: dict
+
+
+def stage_events(db):
+    return tuple(db.execute("SELECT id,start_ms,end_ms,body,vector FROM evidence WHERE kind='event' ORDER BY start_ms,end_ms,id"))
+
+
+def stage_entities(events, observations, provider, folder, workers, *, dialogue=()):
+    folder.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return prepare_entity_layer(events, observations, provider, LITE, folder / "relation-cache.sqlite3",
+                                    lambda job, pending: parallel_results(pool, job, pending, workers), dialogue=dialogue)
 
 
 def build(root, folder, source, provider, progress):
@@ -438,13 +465,30 @@ def build(root, folder, source, provider, progress):
                 raise
         return {}
 
-    def audit(_state):
+    def relation_entities(_state):
+        try:
+            with closing(sqlite3.connect(path, timeout=30)) as db:
+                events = stage_events(db)
+                observed = {event: json.loads(raw) for event, raw in db.execute("SELECT * FROM event_observations")}
+                dialogue = ()
+                if len(observed) < len(events):
+                    dialogue = tuple(db.execute("""SELECT start_ms,end_ms,body FROM evidence
+                        WHERE kind IN ('subtitle','asr') ORDER BY start_ms,end_ms,id"""))
+            return {"entity_layer": stage_entities(events, observed, provider, folder, encoders, dialogue=dialogue)}
+        except Exception:
+            stop.set()
+            raise
+
+    def audit(state):
         report_vectors(*vector_counts())
+        progress("STORY_RELATIONS", 95, "校验人、事、物关系及事件代表向量")
         with closing(sqlite3.connect(path)) as db, db:
             # A pre-upgrade checkpoint may already hold vectors for other evidence types.
             db.execute("""UPDATE evidence SET vector=NULL,embedding_model=NULL,embedding_key=NULL
                           WHERE kind<>'frame' AND (vector IS NOT NULL OR embedding_model IS NOT NULL OR embedding_key IS NOT NULL)""")
             checked = seal(db, source, embedding_scope=FRAME_ONLY)
+            frames = tuple(db.execute("SELECT start_ms,vector FROM evidence WHERE kind='frame' ORDER BY start_ms,id"))
+            checked["relations"] = assemble_relations(stage_events(db), frames, state["entity_layer"])
             values={"ready":"1","source_sha256":source.sha256,"duration_ms":str(source.duration_ms),"embedding_model":EMBED_MODEL,
                     "embedding_scope": FRAME_ONLY,
                     "asr_engine":os.environ.get("STORY_ASR_ENGINE","seed").strip().lower() if source.has_audio else "none",
@@ -470,9 +514,15 @@ def build(root, folder, source, provider, progress):
     semantics = StateGraph(BuildState)
     semantics.add_node("scene_events", scenes)
     semantics.add_node("chapters", chapters)
+    semantics.add_node("relation_entities", relation_entities)
     semantics.add_edge(START, "scene_events")
     semantics.add_edge("scene_events", "chapters")
-    semantics.add_edge("chapters", END)
+    if workers == 1:
+        semantics.add_edge("chapters", "relation_entities")
+        semantics.add_edge("relation_entities", END)
+    else:
+        semantics.add_edge("scene_events", "relation_entities")
+        semantics.add_edge(["chapters", "relation_entities"], END)
 
     graph = StateGraph(BuildState)
     # Only return the new outputs from nested graphs: parallel siblings own disjoint fields.
@@ -482,8 +532,7 @@ def build(root, folder, source, provider, progress):
         return {"words": dialogue_graph.invoke({})["words"]}
 
     def derive_scenes(_state):
-        semantics_graph.invoke({})
-        return {}
+        return {"entity_layer": semantics_graph.invoke({})["entity_layer"]}
 
     graph.add_node("dialogue", prepare_dialogue)
     graph.add_node("sample", sample)

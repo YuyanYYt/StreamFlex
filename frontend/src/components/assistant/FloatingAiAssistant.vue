@@ -17,15 +17,28 @@
               <p class="floating-ai__eyebrow"><span></span> STREAMFLEX / AI</p>
               <h2 id="streamflex-assistant-title">{{ currentMediaId ? '剧情助手' : '找片助手' }}</h2>
             </div>
-            <button
-              ref="closeRef"
-              class="floating-ai__close"
-              type="button"
-              aria-label="收起聊天助手"
-              @click="closePanel"
-            >
-              <i class="fa-solid fa-xmark"></i>
-            </button>
+            <div class="floating-ai__header-tools">
+              <button
+                v-if="currentMessages.length > 1"
+                class="floating-ai__reset"
+                type="button"
+                aria-label="清空当前对话"
+                title="清空当前对话"
+                :disabled="isCurrentContextLoading"
+                @click="resetCurrentConversation"
+              >
+                <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+              </button>
+              <button
+                ref="closeRef"
+                class="floating-ai__close"
+                type="button"
+                aria-label="收起聊天助手"
+                @click="closePanel"
+              >
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
           </header>
 
           <div ref="scrollBodyRef" class="floating-ai__body">
@@ -72,7 +85,7 @@
                         <i class="fa-solid fa-play"></i>
                       </span>
                       <span class="floating-ai__clip-details">
-                        <strong>{{ citation.title }}</strong>
+                        <strong :title="citation.title">{{ citation.title }}</strong>
                         <small>{{ clipTime(citation) }}</small>
                       </span>
                     </button>
@@ -216,6 +229,7 @@ const pointerState = {
   originY: 0
 }
 const suppressClickUntil = ref(0)
+const storedAnchor = ref(null)
 
 const currentMediaId = computed(() => (
   route.name === 'watch' && route.params.id ? String(route.params.id) : ''
@@ -365,7 +379,8 @@ watch(isOpen, async (open) => {
 
 onMounted(() => {
   syncViewport()
-  bubblePosition.value = clampPosition(readStoredPosition() ?? defaultBubblePosition())
+  storedAnchor.value = readStoredAnchor()
+  bubblePosition.value = clampPosition(resolveAnchoredPosition(storedAnchor.value))
   window.addEventListener('resize', handleResize)
   window.addEventListener('keydown', handleKeydown)
 })
@@ -445,6 +460,13 @@ async function submitMessage() {
 function jumpTo(seconds) {
   watchStore.requestSeek(seconds)
   if (window.matchMedia('(max-width: 550px)').matches) closePanel()
+}
+
+function resetCurrentConversation() {
+  const key = currentContextKey.value
+  delete conversations.value[key]
+  clearErrorForContext(key)
+  ensureConversation()
 }
 
 function clipTime({ startSeconds, endSeconds }) {
@@ -530,8 +552,7 @@ function closePanel() {
 
 function handleResize() {
   syncViewport()
-  bubblePosition.value = clampPosition(bubblePosition.value)
-  persistPosition()
+  bubblePosition.value = clampPosition(resolveAnchoredPosition(storedAnchor.value))
   if (isOpen.value) {
     nextTick(() => {
       measurePanel()
@@ -666,10 +687,32 @@ function defaultBubblePosition() {
 }
 
 function persistPosition() {
-  localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(bubblePosition.value))
+  const { width, height } = viewport.value
+  const { x, y } = bubblePosition.value
+  const fromRight = x + BUBBLE_SIZE / 2 >= width / 2
+  const fromBottom = y + BUBBLE_SIZE / 2 >= height / 2
+  const anchor = {
+    version: 2,
+    sideX: fromRight ? 'right' : 'left',
+    offsetX: fromRight ? Math.max(VIEWPORT_MARGIN, width - BUBBLE_SIZE - x) : x,
+    sideY: fromBottom ? 'bottom' : 'top',
+    offsetY: fromBottom ? Math.max(VIEWPORT_MARGIN, height - BUBBLE_SIZE - y) : y
+  }
+  storedAnchor.value = anchor
+  localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(anchor))
 }
 
-function readStoredPosition() {
+function resolveAnchoredPosition(anchor) {
+  if (!anchor) {
+    return defaultBubblePosition()
+  }
+  const { width, height } = viewport.value
+  const x = anchor.sideX === 'right' ? width - BUBBLE_SIZE - anchor.offsetX : anchor.offsetX
+  const y = anchor.sideY === 'bottom' ? height - BUBBLE_SIZE - anchor.offsetY : anchor.offsetY
+  return { x, y }
+}
+
+function readStoredAnchor() {
   try {
     const value = localStorage.getItem(POSITION_STORAGE_KEY)
     if (!value) {
@@ -677,7 +720,7 @@ function readStoredPosition() {
     }
 
     const parsed = JSON.parse(value)
-    if (typeof parsed?.x !== 'number' || typeof parsed?.y !== 'number') {
+    if (parsed?.version !== 2 || typeof parsed.offsetX !== 'number' || typeof parsed.offsetY !== 'number') {
       return null
     }
 

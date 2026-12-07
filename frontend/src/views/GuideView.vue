@@ -59,7 +59,10 @@
             <span class="spec-num">{{ tool.label }}</span><h3>{{ tool.title }} ↗</h3><p>{{ tool.description }}</p>
           </RouterLink>
         </div>
-        <div v-if="failed" role="status">片单暂时无法加载。<button type="button" class="md-chip" @click="load">重新加载</button></div>
+        <div v-if="failed" class="guide-error-box" role="status">
+          <span>片单暂时无法加载。</span>
+          <button type="button" class="md-chip" @click="load">重新加载</button>
+        </div>
         <div v-if="selectedMovie" class="diet-wrapper">
           <header class="dark-sec-head"><div><span class="kicker">热门推荐</span><h2>Screening Wall.</h2></div></header>
           <div class="diet-strip" role="group" aria-label="选片墙">
@@ -152,4 +155,19 @@ onBeforeUnmount(() => { stopGuide?.(); stopWall?.(); controller.abort() })
 .guide-lens :deep(.lens-display-title) { font-size: clamp(36px,6vw,90px); }
 .guide-lens :deep(.split-control-strip) { padding: 12px 18px; }
 .diet-kind, .diet-title, .diet-sub { display: block; }
+.about-dark-room { border-bottom: 1px solid var(--line-dark); }
+.guide-error-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 22px;
+  margin-bottom: 48px;
+  border: 1px solid var(--line-dark);
+  border-radius: 10px;
+  background: #1b1d22;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: rgba(244, 242, 238, 0.85);
+}
 </style>

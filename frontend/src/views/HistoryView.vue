@@ -29,7 +29,7 @@
             <div class="history-card__topline">
               <div>
                 <p class="history-card__eyebrow">{{ item.media.year }} · {{ item.media.region }}</p>
-                <h2>{{ item.media.title }}</h2>
+                <h2><RouterLink :to="`/Flex/watch/${item.media.id}`">{{ item.media.title }}</RouterLink></h2>
               </div>
               <span class="status-pill">{{ Math.round(item.progressPercent) }}% 已观看</span>
             </div>
@@ -57,6 +57,9 @@
       <div v-else class="empty-state">
         <h3>还没有观看记录</h3>
         <p>从首页或片库开始播放内容后，这里会自动保存你的进度。</p>
+        <div class="history-empty-action">
+          <RouterLink to="/Flex/movies" class="primary-button">探索电影片库</RouterLink>
+        </div>
       </div>
     </section>
   </NotesDirectory>
@@ -75,15 +78,21 @@ import {
 } from '@/composables/useRealtimeRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
+import { useToastStore } from '@/stores/toast'
 
 const authStore = useAuthStore()
 const profileStore = useProfileStore()
+const toastStore = useToastStore()
 const refreshHistory = debounceRefresh(() => {
   profileStore.fetchHistory().catch(() => {})
 })
 
 onMounted(async () => {
-  await profileStore.fetchHistory()
+  try {
+    await profileStore.fetchHistory()
+  } catch {
+    toastStore.error('观看记录暂时无法加载，请稍后重试')
+  }
 })
 
 useRealtimeRefresh((event) => {
@@ -98,7 +107,11 @@ async function removeHistory(mediaId) {
     return
   }
 
-  await profileStore.removeHistory(mediaId)
+  try {
+    await profileStore.removeHistory(mediaId)
+  } catch {
+    // profileStore.removeHistory already displays toast feedback
+  }
 }
 
 async function clearAllHistory() {
@@ -107,7 +120,11 @@ async function clearAllHistory() {
     return
   }
 
-  await profileStore.clearHistory()
+  try {
+    await profileStore.clearHistory()
+  } catch {
+    // profileStore.clearHistory already displays toast feedback
+  }
 }
 
 function formatDate(value) {
@@ -124,17 +141,22 @@ function formatDate(value) {
 <style scoped>
 .journal-clear { justify-self: start; align-self: flex-start; font-size: 12px; }
 .history-list { gap: 0; }
-.history-card { grid-template-columns: minmax(160px,23%) minmax(0,1fr); padding: clamp(14px,2.2vw,30px) 0; border-radius: 0; border-top: 1px solid #c7c6be; gap: clamp(16px,2.8vw,40px); background: transparent; }
-.history-card__poster { border-radius: 3px; align-self: center; }
+.history-card { grid-template-columns: minmax(168px,24%) minmax(0,1fr); padding: clamp(16px,2.4vw,30px) 0; border-radius: 0; border-top: 1px solid var(--line); gap: clamp(16px,2.8vw,38px); background: transparent; }
+.history-card:last-child { border-bottom: 1px solid var(--line); }
+.history-card__poster { border-radius: 4px; border: 1px solid var(--line); align-self: center; background: #202225; }
+.history-card__poster img { transition: transform .45s cubic-bezier(.22,1,.36,1); }
+.history-card__poster:hover img { transform: scale(1.04); }
 .history-card__progress { height: 3px; }
 .history-card__progress span { background: #22c55e; }
 .history-card__body { gap: 7px; }
-.history-card__eyebrow, .history-card__meta { font: 12px/1.65 var(--font-mono,ui-monospace,monospace); color: #62605a; }
-.history-card__description { font-size: 14px; }
-.history-card__topline h2 { font-size: clamp(18px,2.1vw,28px); }
-.history-card__topline .status-pill { padding: 4px 9px; border: 1px solid #bdbdb0; color: #314338; background: transparent; font-size: 11px; white-space: nowrap; }
-.history-card__actions { margin-top: 3px; gap: 8px; }
-.history-card__actions > * { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+.history-card__eyebrow, .history-card__meta { font: 12px/1.6 var(--font-mono,ui-monospace,monospace); color: var(--muted); font-variant-numeric: tabular-nums; }
+.history-card__description { font-size: 14px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.history-card__topline h2 { font-family: var(--font-display); font-size: clamp(18px,2.1vw,26px); font-weight: 650; letter-spacing: -0.025em; }
+.history-card__topline h2 a:hover { color: var(--green-deep); text-decoration: underline; text-underline-offset: 3px; }
+.history-card__topline .status-pill { padding: 4px 10px; border: 1px solid var(--line-strong); color: var(--green-deep); background: var(--paper-elevated); font-size: 11px; white-space: nowrap; }
+.history-card__actions { margin-top: 4px; gap: 8px; }
+.history-card__actions > * { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+.history-empty-action { margin-top: 16px; }
 @media (max-width: 640px) {
   .history-card { grid-template-columns: minmax(0,1fr); }
   .history-card__topline { flex-flow: row wrap; }

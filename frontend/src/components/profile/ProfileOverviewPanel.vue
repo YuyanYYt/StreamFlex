@@ -13,7 +13,10 @@
         </div>
         <div class="info-tile">
           <span>会员状态</span>
-          <strong>{{ profile.user.vipActive ? 'Pro 已开通' : '未开通' }}</strong>
+          <strong>
+            {{ profile.user.vipActive ? 'Pro 已开通' : '未开通' }}
+            <RouterLink v-if="!profile.user.vipActive" to="/Flex/vip" class="overview-vip-link">了解 Pro ↗</RouterLink>
+          </strong>
         </div>
         <div class="info-tile">
           <span>互动数据</span>
@@ -35,6 +38,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
 import MediaGrid from '@/components/shared/MediaGrid.vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 
@@ -60,9 +64,14 @@ const progressMap = computed(() =>
 </script>
 
 <style scoped>
-.info-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 20px; }
-.info-tile { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 18px 0; border: 0; border-top: 1px solid #c8c7bf; border-radius: 0; background: transparent; }
-.info-tile span { color: #62605a; font-size: 12px; }
-.info-tile strong { color: #18191a; font: 600 15px/1.6 var(--font-mono,ui-monospace,monospace); overflow-wrap: anywhere; }
-@media (max-width: 620px) { .info-grid { grid-template-columns: minmax(0,1fr); } }
+.info-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 24px; border-bottom: 1px solid var(--line); }
+.info-tile { min-width: 0; display: grid; align-content: start; gap: 6px; padding: 18px 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; }
+.info-tile:nth-child(-n+2) { border-top: 0; padding-top: 4px; }
+.info-tile span { color: var(--muted); font: 600 11px/1.3 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
+.info-tile strong { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; color: var(--ink); font: 600 15px/1.6 var(--font-mono,ui-monospace,monospace); overflow-wrap: anywhere; }
+.overview-vip-link { font-size: 12px; color: var(--green-deep); text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 620px) {
+  .info-grid { grid-template-columns: minmax(0,1fr); }
+  .info-tile:nth-child(2) { border-top: 1px solid var(--line); padding-top: 18px; }
+}
 </style>

@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -188,6 +189,9 @@ class ParallelIngestTests(unittest.TestCase):
                         scene_tasks.wait(timeout=10)
                     if stage == "index_event":
                         self.assertIn(f"index_scene:{tag}", prompt)
+                        if tag == "scene-0":
+                            self.assertIn("字幕：同期字幕", prompt)
+                            self.assertIn("原声：同期原声", prompt)
                         with lock:
                             events.add(tag)
                     if stage == "index_chapter":
@@ -196,7 +200,10 @@ class ParallelIngestTests(unittest.TestCase):
                             chapter_tasks.wait(timeout=10)
                         with lock:
                             completed_chapters.append(stage)
-                    return {"text": f"{stage}:{tag}", "model": "fixture", "request_id": f"{stage}:{tag}"}
+                    body = f"{stage}:{tag}"
+                    if stage == "index_event":
+                        body = json.dumps({"description": body, "entities": []})
+                    return {"text": body, "model": "fixture", "request_id": f"{stage}:{tag}"}
 
                 def embed(_parts, *, stage):
                     self.assertEqual(stage, "index_embed_frame")
@@ -228,7 +235,9 @@ class ParallelIngestTests(unittest.TestCase):
                     total = seal["groups"]["frame"]
                     self.assertEqual(seal["vector_rows"], total)
                     self.assertEqual(provider.embed.call_count, total)
-                    self.assertEqual(messages[-1], ("STORY_EMBED", 94, f"写入原画帧向量 {total}/{total}"))
+                    self.assertEqual(messages[-2], ("STORY_EMBED", 94, f"写入原画帧向量 {total}/{total}"))
+                    self.assertEqual(messages[-1][:2], ("STORY_RELATIONS", 95))
+                    self.assertEqual(len(seal["relations"].events), len(windows))
                     if workers == 1:
                         with closing(sqlite3.connect(path)) as db, db:
                             db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id='caption:0'",

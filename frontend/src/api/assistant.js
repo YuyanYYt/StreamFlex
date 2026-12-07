@@ -9,3 +9,8 @@ export async function chatWithStoryAi(payload, signal) {
   const { data } = await http.post('/story-ai/chat', payload, { signal, timeout: 1830000 })
   return data
 }
+
+export async function fetchStoryLiveTrace(params, signal) {
+  const { data } = await http.get('/story-ai/live-trace', { params, signal, timeout: 2500 })
+  return data
+}

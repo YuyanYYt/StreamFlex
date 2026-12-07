@@ -19,7 +19,11 @@ onMounted(() => {
 async function submit(payload) {
   try {
     await authStore.register(payload)
-    router.push(route.query.redirect?.toString() || '/Flex')
+    const rawRedirect = route.query.redirect?.toString() || ''
+    const safeRedirect = rawRedirect.startsWith('/Flex') && !rawRedirect.startsWith('/Flex/admin')
+      ? rawRedirect
+      : '/Flex'
+    router.push(safeRedirect)
   } catch (error) {
     // The store already exposes a user-facing error message for the form.
   }

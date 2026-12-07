@@ -9,9 +9,11 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from .intent import QuestionIntent, classify
+from .relation_clues import normalize_kinship_query
 from .provider import ArkError, final_effort
 from .presentation import VIEWER_STYLE, clean_prose, matches_viewer_language, read_answer, viewer_language
 from .route import Index, context_sources, json_object, normalized, retrieve, run as evidence_loop, save
+from .three_valves import answer as answer_with_relations
 
 
 MAX_DIALOGUE_CHARACTERS = 22000
@@ -20,6 +22,7 @@ MAX_DIALOGUE_CHARACTERS = 22000
 class AnswerState(TypedDict, total=False):
     intent: QuestionIntent
     intent_seconds: float
+    intent_error: str
     fallback_reason: str
     index: Index
     dialogue: str
@@ -113,7 +116,7 @@ def collect_dialogue(index):
 
 
 def run(db_path,media_path,question,model,output_dir,provider,*,gate_model,pg_store,latest_question=None,anchor_question=None,
-        intent_model=None, review_model=None, separate_judgment=False):
+        intent_model=None, review_model=None, separate_judgment=False, relations=None):
     start = monotonic()
     out = Path(output_dir)
     out.mkdir(parents=True,exist_ok=True)
@@ -122,22 +125,30 @@ def run(db_path,media_path,question,model,output_dir,provider,*,gate_model,pg_st
         trace.append(dict(stage=stage,at_seconds=round(monotonic()-start,3),**details))
         save(out/"trace.json",trace)
     current_question = anchor_question or latest_question or question
+    source_handoff = {}
 
     def route_intent(_state):
         begin = monotonic()
+        error = ""
+        lookup = normalize_kinship_query(current_question, relations)
+        context = question[:-len(current_question)] + lookup if current_question and question.endswith(current_question) else question
         try:
-            intent, request_id = classify(provider, intent_model or gate_model, current_question, question)
+            intent, request_id = classify(provider, intent_model or gate_model, lookup, context)
         except (ValueError, ArkError) as exc:
             if isinstance(exc, ArkError) and exc.status not in {0,429,500,502,503,504} and exc.code not in {
                     "Incomplete", "IntentFormatUnsupported"}:
                 raise
             intent = QuestionIntent(evidence="uncertain", scope="whole", attitude_change=False)
             request_id = getattr(exc, "request_id", None)
-            record("invalid_intent", error=getattr(exc, "code", type(exc).__name__))
+            error = getattr(exc, "code", type(exc).__name__)
+            record("invalid_intent", error=error)
         seconds = round(monotonic() - begin, 3)
-        record("intent", **intent.model_dump(), request_id=request_id, seconds=seconds)
+        fields = intent.model_dump()
+        if error:
+            fields["attitude_change"] = None
+        record("intent", **fields, request_id=request_id, seconds=seconds)
         reason = {"visual": "需辨认原画", "audio": "需核验原声", "audiovisual": "需核验音画", "uncertain": "需逐项判断证据"}.get(intent.evidence, "")
-        return {"intent": intent, "intent_seconds": seconds, "fallback_reason": reason}
+        return {"intent": intent, "intent_seconds": seconds, "intent_error": error, "fallback_reason": reason}
 
     def deep(state):
         reason = state["fallback_reason"]
@@ -147,10 +158,20 @@ def run(db_path,media_path,question,model,output_dir,provider,*,gate_model,pg_st
                                gate_model=gate_model, pg_store=pg_store, anchor_question=current_question,
                                require_visual=intent.evidence in {"visual","audiovisual"},
                                require_audio=intent.evidence in {"audio","audiovisual"},
-                               scope=intent.scope, review_model=review_model)
+                               scope=intent.scope, review_model=review_model, source_handoff=source_handoff)
         result["branch"] = "full_evidence_loop"
         if not separate_judgment:
             result["fallback_reason"] = reason
+        return {"result": result}
+
+    def three_valves(state):
+        index = Index(db_path, media_path, pg_store=pg_store)
+        result = answer_with_relations(index, out, provider, model, review_model or gate_model,
+                                       state["intent"], relations, question, current_question,
+                                       latest_question or current_question, record, intent_error=state["intent_error"],
+                                       handoff=source_handoff)
+        if result is None:
+            return {"fallback_reason": "仍需逐项补证或核验原片"}
         return {"result": result}
 
     def read_dialogue(_state):
@@ -299,7 +320,12 @@ def run(db_path,media_path,question,model,output_dir,provider,*,gate_model,pg_st
     graph.add_node("investigate", deep)
     graph.add_node("deliver", deliver)
     graph.add_edge(START, "classify")
-    if separate_judgment:
+    if separate_judgment and relations is not None:
+        graph.add_node("three_valves", three_valves)
+        graph.add_edge("classify", "three_valves")
+        graph.add_conditional_edges("three_valves", lambda state: "result" in state,
+                                    {True: "deliver", False: "investigate"})
+    elif separate_judgment:
         graph.add_edge("classify", "investigate")
     else:
         for name, node in (("read_dialogue", read_dialogue), ("prepare_prompt", prepare),

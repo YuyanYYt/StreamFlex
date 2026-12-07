@@ -3,24 +3,32 @@
     <div class="sec-wrap">
       <div class="ft-v3-stage" data-ft-stage>
         <canvas class="ft-fluid-canvas" data-ft-fluid aria-hidden="true"></canvas>
-        <div class="ft-amp-bg"><button type="button" class="ft-sig-amp" data-ft-amp aria-label="播放流体签名动画">&amp;</button></div>
+        <div class="ft-amp-bg"><button type="button" class="ft-sig-amp" data-ft-amp :aria-label="en ? 'Play fluid signature animation' : '播放流体签名动画'">&amp;</button></div>
         <div class="ft-v3-pole-top">
-          <button type="button" class="ft-sig-pole" data-ft-pole-l aria-label="点亮胶片签名">Film<span class="ft-pole-dot">.</span><span class="ft-pole-ext">01</span></button>
+          <button type="button" class="ft-sig-pole" data-ft-pole-l :aria-label="en ? 'Illuminate film signature' : '点亮胶片签名'">Film<span class="ft-pole-dot">.</span><span class="ft-pole-ext">01</span></button>
         </div>
         <div class="ft-v3-aside-r">
           <RouterLink to="/Flex/profile" class="ft-email">{{ en ? 'My archive' : '我的档案' }} ↗</RouterLink>
-          <div class="ft-inline-nav"><RouterLink class="ft-link" to="/Flex/about">Guide</RouterLink><RouterLink class="ft-link" to="/Flex/history">History</RouterLink><RouterLink class="ft-link" to="/Flex/admin">Studio</RouterLink></div>
+          <div class="ft-inline-nav">
+            <RouterLink class="ft-link" to="/Flex/about">{{ en ? 'Guide' : '指南' }}</RouterLink>
+            <RouterLink class="ft-link" to="/Flex/history">{{ en ? 'History' : '记录' }}</RouterLink>
+            <RouterLink class="ft-link" to="/Flex/admin">{{ en ? 'Studio' : '管理端' }}</RouterLink>
+          </div>
         </div>
         <div class="ft-v3-aside-l">
           <p class="ft-lead">{{ en ? 'Explore the film library, watch a series, or return to a saved frame.' : '浏览电影和剧集，或从上次停留的画面继续。' }}</p>
-          <nav class="ft-inline-nav" aria-label="页脚导航">
-            <RouterLink class="ft-link" to="/Flex/movies">Films</RouterLink><RouterLink class="ft-link" to="/Flex/series">Series</RouterLink><RouterLink class="ft-link" to="/Flex/lab">Lab</RouterLink><RouterLink class="ft-link" to="/Flex/hotlist">Charts</RouterLink><RouterLink class="ft-link" to="/Flex/vip">Members</RouterLink>
+          <nav class="ft-inline-nav" :aria-label="en ? 'Footer navigation' : '页脚导航'">
+            <RouterLink class="ft-link" to="/Flex/movies">{{ en ? 'Films' : '电影' }}</RouterLink>
+            <RouterLink class="ft-link" to="/Flex/series">{{ en ? 'Series' : '剧集' }}</RouterLink>
+            <RouterLink class="ft-link" to="/Flex/lab">{{ en ? 'Lab' : '实验室' }}</RouterLink>
+            <RouterLink class="ft-link" to="/Flex/hotlist">{{ en ? 'Charts' : '热榜' }}</RouterLink>
+            <RouterLink class="ft-link" to="/Flex/vip">{{ en ? 'Members' : '会员' }}</RouterLink>
           </nav>
         </div>
-        <div class="ft-v3-pole-bot"><button type="button" class="ft-sig-pole" data-ft-pole-r aria-label="点亮影像签名">Stream<span class="ft-pole-dot">.</span><span class="ft-pole-ext">fx</span></button></div>
+        <div class="ft-v3-pole-bot"><button type="button" class="ft-sig-pole" data-ft-pole-r :aria-label="en ? 'Illuminate stream signature' : '点亮影像签名'">Stream<span class="ft-pole-dot">.</span><span class="ft-pole-ext">fx</span></button></div>
       </div>
-      <div class="ft-k-colophon"><span>StreamFlex · Moving Image Archive</span>
-        <div class="ft-colophon-right"><a class="ft-icp-link" href="https://github.com/fo9c/fo9c.me" target="_blank" rel="noreferrer">Visual source · fo9c ↗</a></div>
+      <div class="ft-k-colophon"><span>{{ en ? 'StreamFlex · Moving Image Archive' : 'StreamFlex · 动态影像档案馆' }}</span>
+        <div class="ft-colophon-right"><a class="ft-icp-link" href="https://github.com/fo9c/fo9c.me" target="_blank" rel="noreferrer">{{ en ? 'Visual source · fo9c ↗' : '视觉灵感 · fo9c ↗' }}</a></div>
       </div>
     </div>
   </footer>

@@ -54,14 +54,17 @@
 
     <template v-else>
       <div class="admin-table">
-        <article v-for="user in adminStore.usersPage.items" :key="user.id" class="admin-table__row">
-          <div class="admin-table__main">
-            <h3>
-              {{ user.nickname }}
-              <span v-if="user.admin" class="status-pill status-pill--vip">管理员</span>
-              <span v-if="user.disabled" class="status-pill admin-users-panel__pill--danger">已停用</span>
-            </h3>
-            <p>{{ user.email }}</p>
+        <article v-for="user in adminStore.usersPage.items" :key="user.id" class="admin-table__row admin-users-panel__row">
+          <div class="admin-users-panel__identity">
+            <span class="admin-users-panel__avatar" aria-hidden="true">{{ (user.nickname || '?').slice(0, 1) }}</span>
+            <div class="admin-table__main">
+              <h3>
+                {{ user.nickname }}
+                <span v-if="user.admin" class="status-pill status-pill--admin">管理员</span>
+                <span v-if="user.disabled" class="status-pill status-pill--danger">已停用</span>
+              </h3>
+              <p>{{ user.email }}</p>
+            </div>
           </div>
 
           <div class="admin-table__meta">
@@ -90,7 +93,7 @@
             <button
               class="ghost-button"
               type="button"
-              :disabled="adminStore.updatingUserStatusIds.includes(user.id) || user.id === 'u-admin'"
+              :disabled="adminStore.updatingUserStatusIds.includes(user.id) || user.id === 'u-admin' || user.id === authStore.user?.id"
               @click="toggleDisabled(user)"
             >
               {{ adminStore.updatingUserStatusIds.includes(user.id)
@@ -124,9 +127,11 @@ import { onMounted, reactive } from 'vue'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
 import { useAdminStore } from '@/stores/admin'
+import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 
 const adminStore = useAdminStore()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
 
 const filters = reactive({
@@ -214,9 +219,30 @@ async function toggleDisabled(user) {
 .admin-users-panel__filters {
   flex-wrap: wrap;
 }
-
-.status-pill.admin-users-panel__pill--danger {
-  color: #fff;
-  background: #514c46;
+.admin-users-panel__identity {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+}
+.admin-users-panel__avatar {
+  width: 2.35rem;
+  height: 2.35rem;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: var(--studio-dark);
+  color: #f3f1ec;
+  font: 700 0.85rem/1 var(--studio-mono);
+}
+.admin-users-panel__identity .admin-table__main {
+  align-items: flex-start;
+}
+.admin-users-panel__identity h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
 }
 </style>

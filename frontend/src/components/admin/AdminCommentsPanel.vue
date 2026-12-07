@@ -54,7 +54,7 @@
     <template v-else-if="selectedMediaId">
       <article class="admin-comment-media-card admin-comment-media-card--detail">
         <div class="admin-comment-media-card__poster">
-          <img v-if="selectedVideo?.posterUrl" :src="selectedVideo.posterUrl" :alt="selectedVideo.title">
+          <img v-if="selectedVideo" :src="archivePoster(selectedVideo)" :alt="selectedVideo.title" loading="lazy" decoding="async">
           <i v-else class="fa-regular fa-circle-play"></i>
         </div>
         <div class="admin-comment-media-card__body">
@@ -66,15 +66,24 @@
       </article>
 
       <div class="admin-table admin-table--comments admin-comments-panel__detail-list">
-        <article v-for="comment in adminStore.commentsPage.items" :key="comment.id" class="admin-table__row">
+        <article
+          v-for="comment in adminStore.commentsPage.items"
+          :key="comment.id"
+          class="admin-table__row"
+          :class="{ 'admin-table__row--hidden': comment.status === 'HIDDEN' }"
+        >
           <div class="admin-table__main">
-            <h3>{{ comment.nickname }}</h3>
+            <h3>
+              {{ comment.nickname }}
+              <span class="status-pill" :class="comment.status === 'HIDDEN' ? 'status-pill--danger' : 'status-pill--vip'">
+                {{ statusLabel(comment.status) }}
+              </span>
+            </h3>
             <p>{{ comment.content }}</p>
           </div>
 
           <div class="admin-table__meta">
             <span>{{ comment.likeCount }} 点赞</span>
-            <span>{{ statusLabel(comment.status) }}</span>
             <span>{{ formatDateTime(comment.createdAt) }}</span>
           </div>
 
@@ -135,8 +144,7 @@
           @keydown.space.prevent="openMedia(video)"
         >
           <div class="admin-comment-media-card__poster">
-            <img v-if="video.posterUrl" :src="video.posterUrl" :alt="video.title">
-            <i v-else class="fa-regular fa-circle-play"></i>
+            <img :src="archivePoster(video)" :alt="video.title" loading="lazy" decoding="async">
           </div>
           <div class="admin-comment-media-card__body">
             <h3>{{ video.title }}</h3>
@@ -162,6 +170,7 @@
 </template>
 
 <script setup>
+import { archivePoster } from '@/components/gallery/posters'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
@@ -519,6 +528,20 @@ function formatDateTime(value) {
 
 .admin-table--comments .admin-table__row {
   background: transparent;
+}
+.admin-table--comments .admin-table__main {
+  align-items: flex-start;
+}
+.admin-table--comments .admin-table__main h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.admin-table--comments .admin-table__row--hidden {
+  padding-inline: 0.65rem;
+  background: rgba(139, 53, 45, 0.05);
+  box-shadow: inset 3px 0 #8b352d;
 }
 
 @media (max-width: 760px) {

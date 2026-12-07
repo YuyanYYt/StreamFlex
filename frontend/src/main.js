@@ -37,7 +37,18 @@ router.afterEach((to) => {
 })
 
 window.addEventListener('streamflex:unauthorized', (event) => {
-  authStore.handleUnauthorized(event.detail?.audience)
+  const audience = event.detail?.audience
+  authStore.handleUnauthorized(audience)
+  const current = router.currentRoute.value
+  const currentAudience = resolveAuthAudience(current.path)
+  if (audience && audience !== currentAudience) {
+    return
+  }
+  if (current.meta.requiresAdmin && current.name !== 'admin-login') {
+    router.replace({ name: 'admin-login', query: { redirect: current.fullPath } })
+  } else if (current.meta.requiresAuth && !current.meta.requiresAdmin && current.name !== 'login') {
+    router.replace({ name: 'login', query: { redirect: current.fullPath } })
+  }
 })
 
 app.mount('#app')

@@ -17,21 +17,25 @@ test('adjacent lines share one timeline card while all inline links keep their p
   ]
   const original = structuredClone(citations)
   const cards = citationCards(citations)
-  assert.deepEqual(cards.map(c => [c.startSeconds, c.endSeconds]), [[444, 445.6], [450, 453.6]])
-  assert.equal(cards[1].title, '一点皮外伤 · 我没事 · 快跟我走吧 · 我们离开这里')
-  assert.equal(cards[1].thumbnail, 'preview')
+  assert.deepEqual(cards.map(c => [c.startSeconds, c.endSeconds]), [[444, 453.6]])
+  assert.equal(cards[0].title, '你身上怎么这么多伤 · 一点皮外伤 · 我没事 · 快跟我走吧 · 我们离开这里')
+  assert.equal(cards[0].thumbnail, 'preview')
   assert.deepEqual(citations, original)
   const html = renderAssistantMarkdown(citations.map(c => `[${c.title}](#clip-${c.id})`).join(''), citations)
   for (const c of citations) assert.ok(html.includes(`data-story-clip="${c.id}"`))
 })
 
-test('nested and touching intervals extend a group only up to the actual one-second gap', () => {
-  const spans = [[0, 4], [1, 2], [4, 5], [6, 7], [8.001, 9]]
+test('nested and touching ranges chain across a 29.999s gap; 30s and 30.001s start new cards', () => {
+  const spans = [[0, 4], [1, 2], [4, 5], [34.999, 35.123], [65.123, 66], [96.001, 97]]
   const citations = spans.map(([startSeconds, endSeconds], i) => ({
-    id: `C${i + 1}`, startSeconds, endSeconds, title: '等一下'
+    id: `C${i + 1}`, startSeconds, endSeconds, title: '等一下', thumbnail: `data:image/jpeg;base64,thumb-${i + 1}`
   }))
-  assert.deepEqual(citationCards(citations).map(c => [c.startSeconds, c.endSeconds, c.title]),
-    [[0, 7, '等一下'], [8.001, 9, '等一下']])
+  assert.deepEqual(citationCards(citations).map(c => [c.startSeconds, c.endSeconds, c.title, c.thumbnail]),
+    [
+      [0, 35.123, '等一下', 'data:image/jpeg;base64,thumb-1'],
+      [65.123, 66, '等一下', 'data:image/jpeg;base64,thumb-5'],
+      [96.001, 97, '等一下', 'data:image/jpeg;base64,thumb-6']
+    ])
   assert.deepEqual(citationCards([]), [])
 })
 

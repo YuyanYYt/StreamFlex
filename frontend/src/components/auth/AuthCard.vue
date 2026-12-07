@@ -89,7 +89,13 @@
           <RouterLink :to="{ name: 'login', query: { redirect: route.query.redirect } }">去登录</RouterLink>
         </p>
 
-        <details v-if="mode === 'login'" class="entry-demo"><summary>查看体验账号</summary><p>explorer@streamflex.dev<br>StreamFlex123!</p></details>
+        <details v-if="mode === 'login'" class="entry-demo">
+          <summary>查看体验账号</summary>
+          <div class="entry-demo__body">
+            <p>explorer@streamflex.dev<br>StreamFlex123!</p>
+            <button type="button" class="ghost-button entry-demo__fill" @click="fillDemo">一键填入</button>
+          </div>
+        </details>
 
         <p v-if="mode === 'login'" class="auth-card__demo-tip">
           管理员请前往
@@ -188,6 +194,12 @@ function submit() {
     password: form.password
   })
 }
+
+function fillDemo() {
+  form.email = 'explorer@streamflex.dev'
+  form.password = 'StreamFlex123!'
+  localError.value = ''
+}
 </script>
 
 <style scoped>
@@ -213,24 +225,27 @@ function submit() {
 .auth-card__header { margin: 0 0 28px; }
 .entry-label { display: inline-flex; align-items: center; gap: 9px; font: 600 11px/1.3 var(--font-mono,ui-monospace,monospace); text-transform: uppercase; letter-spacing: .12em; }
 .entry-label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #168343; }
-.auth-card__header h1 { margin: 11px 0 10px; font-size: clamp(32px,3.6vw,52px); letter-spacing: -.055em; line-height: 1.2; }
+.auth-card__header h1 { margin: 11px 0 10px; font-family: var(--font-display); font-size: clamp(32px,3.6vw,50px); font-weight: 700; letter-spacing: -.045em; line-height: 1.12; }
 .auth-card__header p, .auth-card__footer p { margin: 0; color: #62605a; font-size: 14px; line-height: 1.6; }
 .auth-form { gap: 15px; }
 .auth-form__field span { color: #242420; font-size: 13px; }
 .auth-form__field small { font-weight: 450; color: #62605a; }
-.auth-form__field input { width: 100%; box-sizing: border-box; padding: 11px 12px; border: 1px solid #b9b8ae; border-radius: 2px; background: #faf9f6; color: #111214; }
-.auth-form__field input:focus-visible { outline: 2px solid #168343; outline-offset: 2px; }
-.auth-form .primary-button { margin-top: 5px; }
+.auth-form__field input { width: 100%; box-sizing: border-box; padding: 11px 12px; border: 1px solid #b9b8ae; border-radius: 4px; background: #faf9f6; color: #111214; }
+.auth-form__field input:focus { outline: none; border-color: #168343; box-shadow: 0 0 0 2px rgba(22, 131, 67, 0.16); }
+.auth-form .primary-button { margin-top: 5px; border-radius: 4px; min-height: 2.95rem; }
 .auth-card__footer { display: grid; gap: 12px; padding-top: 18px; border-top: 1px solid #cac8be; margin-top: 20px; }
 .auth-card__footer a { color: #111214; text-decoration: underline; text-underline-offset: 3px; }
 .entry-demo { font-size: 12px; color: #53544f; }
-.entry-demo summary { cursor: pointer; }
-.entry-demo p { font: 12px/1.6 var(--font-mono,ui-monospace,monospace); margin-top: 7px; }
+.entry-demo summary { cursor: pointer; font-weight: 600; }
+.entry-demo__body { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; background: #faf9f6; }
+.entry-demo p { font: 12px/1.6 var(--font-mono,ui-monospace,monospace); margin: 0; }
+.entry-demo__fill { min-height: 30px; padding: 4px 10px; font-size: 12px; border-radius: 4px; }
+.form-error { padding: 9px 12px; border-left: 3px solid var(--danger); border-radius: 0 4px 4px 0; background: rgba(163, 63, 54, 0.08); }
 @media (max-width: 1160px) { .account-form-panel { width: 100%; box-sizing: border-box; max-width: 495px; } }
 @media (max-width: 710px) {
   .account-entry { grid-template-columns: minmax(0,1fr); align-content: start; }
-  .account-print { min-height: 0; gap: 8px; padding: 51px 20px 15px; }
-  .account-print :deep(.split-lens-frame) { min-height: 125px; }
+  .account-print { min-height: 0; gap: 8px; padding: 54px 20px 18px; }
+  .account-print :deep(.split-lens-frame) { min-height: 176px; }
   .account-print :deep(.lens-handle) { width: 31px; height: 31px; }
   .entry-brand { top: 14px; }
   .account-form-panel { padding: 28px 22px 70px; }

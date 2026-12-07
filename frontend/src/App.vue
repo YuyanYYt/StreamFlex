@@ -6,6 +6,7 @@
     @enter="enterLayout"
     @leave="leaveLayout"
     @after-enter="afterLayoutEnter"
+    @enter-cancelled="afterLayoutEnter"
   >
     <AppShell v-if="layout === 'app'" key="app">
       <AnimatedRouterView scope="app" />
@@ -17,7 +18,8 @@
       <AnimatedRouterView scope="auth" />
     </div>
   </Transition>
-  <FloatingAiAssistant :key="assistantSession" />
+  <ToastViewport />
+  <FloatingAiAssistant v-if="layout === 'app'" :key="assistantSession" />
 </template>
 
 <script setup>
@@ -29,10 +31,12 @@ import { useAuthStore } from '@/stores/auth'
 import AdminShell from '@/components/layout/AdminShell.vue'
 import AppShell from '@/components/layout/AppShell.vue'
 import AnimatedRouterView from '@/components/shared/AnimatedRouterView.vue'
+import ToastViewport from '@/components/shared/ToastViewport.vue'
 
 const route = useRoute()
 const auth = useAuthStore()
-const assistantSession = computed(() => JSON.stringify([auth.token, auth.user?.id, auth.audience, auth.isVip]))
+const assistantSession = computed(() => JSON.stringify([auth.user?.id || 'guest', auth.isVip]))
+const usesFixedStage = computed(() => route.name === 'home' || route.name === 'optical-lab')
 
 const layout = computed(() => {
   if (route.meta.layout === 'admin') {
@@ -60,7 +64,7 @@ function beforeLayoutEnter(element) {
 
   remove(element)
   element.style.opacity = '0'
-  element.style.transform = 'translate3d(0, 10px, 0) scale(0.996)'
+  element.style.transform = usesFixedStage.value ? '' : 'translate3d(0, 10px, 0) scale(0.996)'
 }
 
 function enterLayout(element, done) {
@@ -69,14 +73,10 @@ function enterLayout(element, done) {
     return
   }
 
-  animate(element, {
-    opacity: 1,
-    y: 0,
-    scale: 1,
-    duration: 360,
-    ease: 'outExpo',
-    onComplete: done
-  })
+  const options = usesFixedStage.value
+    ? { opacity: 1, duration: 300, ease: 'outCubic', onComplete: done }
+    : { opacity: 1, y: 0, scale: 1, duration: 360, ease: 'outExpo', onComplete: done }
+  animate(element, options)
 }
 
 function leaveLayout(element, done) {
@@ -86,14 +86,10 @@ function leaveLayout(element, done) {
   }
 
   remove(element)
-  animate(element, {
-    opacity: 0,
-    y: -8,
-    scale: 0.998,
-    duration: 180,
-    ease: 'inCubic',
-    onComplete: done
-  })
+  const options = usesFixedStage.value
+    ? { opacity: 0, duration: 180, ease: 'inCubic', onComplete: done }
+    : { opacity: 0, y: -8, scale: 0.998, duration: 180, ease: 'inCubic', onComplete: done }
+  animate(element, options)
 }
 
 function afterLayoutEnter(element) {
