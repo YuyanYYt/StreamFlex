@@ -213,7 +213,12 @@ public class RagKnowledgeService {
     ) {
         transactionTemplate.executeWithoutResult(status -> {
             List<KnowledgeDocumentEntity> stale = new ArrayList<>();
-            documentRepository.findByUploadUrl(uploadUrl).ifPresent(stale::add);
+            documentRepository.findLockedByUploadUrl(uploadUrl).ifPresent(existing -> {
+                if (existing.getMediaId() != null && !existing.getMediaId().equals(replaceMediaId)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "该知识库已绑定其他影片");
+                }
+                stale.add(existing);
+            });
             if (StringUtils.hasText(replaceMediaId)) {
                 documentRepository.findAllByMediaId(replaceMediaId).stream()
                     .filter(existing -> stale.stream().noneMatch(item -> item.getId().equals(existing.getId())))
@@ -231,11 +236,14 @@ public class RagKnowledgeService {
 
     public void bindToMedia(String uploadUrl, String mediaId, String title) {
         transactionTemplate.executeWithoutResult(status -> {
-            KnowledgeDocumentEntity document = documentRepository.findByUploadUrl(uploadUrl)
+            KnowledgeDocumentEntity document = documentRepository.findLockedByUploadUrl(uploadUrl)
                 .orElseThrow(() -> new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "视频尚未完成解析和 RAG 入库，不能发布"
                 ));
+            if (document.getMediaId() != null && !mediaId.equals(document.getMediaId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该上传已绑定其他影片，请重新上传以复用其解析结果");
+            }
             // A media item owns exactly one knowledge document: drop the one of a replaced video.
             documentRepository.findAllByMediaId(mediaId).stream()
                 .filter(existing -> !existing.getId().equals(document.getId()))
@@ -243,6 +251,7 @@ public class RagKnowledgeService {
                     chunkRepository.deleteByKnowledgeId(existing.getId());
                     documentRepository.delete(existing);
                 });
+            documentRepository.flush();
             document.bindToMedia(mediaId, title);
             documentRepository.save(document);
             List<KnowledgeChunkEntity> chunks = chunkRepository.findByKnowledgeIdOrderBySequenceNumber(document.getId());
@@ -397,17 +406,21 @@ public class RagKnowledgeService {
     // ---------------------------------------------------------------- retrieval
 
     public List<RagEvidence> retrieve(String query, int limit) {
-        return retrieveInternal(null, query, limit);
+        return retrieve(query, limit, false);
+    }
+
+    public List<RagEvidence> retrieve(String query, int limit, boolean includeVip) {
+        return retrieveInternal(null, query, limit, includeVip);
     }
 
     public List<RagEvidence> retrieveForMedia(String mediaId, String query, int limit) {
         if (!StringUtils.hasText(mediaId)) {
             return List.of();
         }
-        return retrieveInternal(mediaId.trim(), query, limit);
+        return retrieveInternal(mediaId.trim(), query, limit, true);
     }
 
-    private List<RagEvidence> retrieveInternal(String mediaId, String query, int limit) {
+    private List<RagEvidence> retrieveInternal(String mediaId, String query, int limit, boolean includeVip) {
         if (!StringUtils.hasText(query)) {
             return List.of();
         }
@@ -415,7 +428,7 @@ public class RagKnowledgeService {
         int boundedLimit = Math.max(1, Math.min(limit, 30));
         // Bind cached chunk data to the currently published catalog on every request.
         Map<String, KnowledgeBinding> bindings = new LinkedHashMap<>();
-        documentRepository.findBindingsByMediaStatus(MediaStatus.PUBLISHED, mediaId)
+        documentRepository.findBindingsByMediaStatus(MediaStatus.PUBLISHED, mediaId, includeVip)
             .forEach(binding -> bindings.put(binding.getKnowledgeId(), binding));
         if (bindings.isEmpty()) {
             return List.of();

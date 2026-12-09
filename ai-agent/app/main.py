@@ -17,6 +17,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env.local", override=False)
 from .agent import StreamFlexAgent
 from .chunking import PIPELINE_VERSION
 from .jobs import IndexJobManager, JobQueueFullError, JobState
+from .story_media import AgentInputError
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -128,9 +129,9 @@ def verify_internal_token(
     x_agent_token: str | None = Header(default=None),
 ) -> None:
     expected = os.environ.get("AGENT_INTERNAL_TOKEN", "").strip()
-    if expected and (
-        x_agent_token is None or not hmac.compare_digest(x_agent_token, expected)
-    ):
+    if not expected:
+        raise HTTPException(status_code=503, detail="内部 Agent 令牌未配置")
+    if x_agent_token is None or not hmac.compare_digest(x_agent_token.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="内部 Agent 令牌无效")
 
 
@@ -162,6 +163,8 @@ async def run_agent_call(
         return await asyncio.shield(worker)
     except HTTPException:
         raise
+    except AgentInputError as exception:
+        raise HTTPException(status_code=422, detail=str(exception)) from exception
     except Exception as exception:
         logger.exception("AI Agent operation failed")
         message = str(exception)
@@ -219,7 +222,7 @@ def answer_current_film(request: StoryChatRequest) -> StoryChatResponse:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="无法读取当前影片原片，请检查媒体源") from exc
     try:
-        result = answer_film(request.media_id, request.title, source, question, anchor_seconds=request.anchor_seconds, latest_question=request.messages[-1].content)
+        result = answer_film(request.media_id, request.title, source, question, anchor_seconds=request.anchor_seconds, latest_question=request.messages[-1].content, run_id=request.run_id)
         if request.video_url and source != story_source("",request.video_url,indexed_only=True,
                 playback_digest=request.playback_digest,revalidate=not request.playback_digest):
             raise IndexNotReady("回答期间片源发生变化，请刷新影片后再问。")
@@ -233,6 +236,8 @@ def answer_current_film(request: StoryChatRequest) -> StoryChatResponse:
         return StoryChatResponse(reply=result["answer"], model=result["model"], citations=citations)
     except IndexNotReady as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AgentInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except InvalidTimecode as exc:
         return StoryChatResponse(reply=str(exc), model="local", citations=[])
     except Exception as exc:

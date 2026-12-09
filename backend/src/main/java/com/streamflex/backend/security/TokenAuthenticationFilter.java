@@ -1,6 +1,6 @@
 package com.streamflex.backend.security;
 
-import com.streamflex.backend.model.UserAccount;
+import com.streamflex.backend.repository.UserRepository.AuthIdentity;
 import com.streamflex.backend.service.UserService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -37,14 +37,14 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
         if (StringUtils.hasText(authorization) && authorization.startsWith("Bearer ")) {
             String token = authorization.substring(7);
             tokenService.parseToken(token)
-                .flatMap(payload -> userService.findActiveById(payload.userId()))
+                .flatMap(payload -> userService.findAuthIdentity(payload.userId()))
                 .ifPresent(this::setAuthentication);
         }
 
         filterChain.doFilter(request, response);
     }
 
-    private void setAuthentication(UserAccount user) {
+    private void setAuthentication(AuthIdentity user) {
         AuthenticatedUser principal = new AuthenticatedUser(user.getId(), user.getNickname(), user.getEmail());
         List<SimpleGrantedAuthority> authorities = user.isAdmin()
             ? List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))

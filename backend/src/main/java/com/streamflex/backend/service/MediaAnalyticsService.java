@@ -1,5 +1,6 @@
 package com.streamflex.backend.service;
 
+import java.util.regex.Pattern;
 import com.streamflex.backend.dto.AdminTrendPoint;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -13,11 +14,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
 
 @Service
 public class MediaAnalyticsService {
 
+    // Bound retained anonymous identifiers per film and UTC day. Views continue counting after the cap.
+    private static final int MAX_DAILY_VIEWERS = 4096;
+    private static final Pattern VIEWER_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final int MAX_TRACKED_DAYS = 30;
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE;
 
@@ -35,7 +38,8 @@ public class MediaAnalyticsService {
     }
 
     public long getAdditionalViews(String mediaId) {
-        return snapshot(mediaId).totalViews();
+        MediaAnalyticsState state = analyticsByMedia.get(mediaId);
+        return state == null ? 0 : state.totalViews();
     }
 
     public long getCompletionCount(String mediaId) {
@@ -146,12 +150,17 @@ public class MediaAnalyticsService {
         private final Map<LocalDate, Long> dailyCompletions = new HashMap<>();
         private final Map<LocalDate, Set<String>> dailyViewerIds = new HashMap<>();
 
+        synchronized long totalViews() {
+            return totalViews;
+        }
+
         synchronized long recordView(LocalDate today, Instant now, String viewerId) {
             prune(today);
             totalViews += 1;
             dailyViews.merge(today, 1L, Long::sum);
-            if (StringUtils.hasText(viewerId)) {
-                dailyViewerIds.computeIfAbsent(today, ignored -> new HashSet<>()).add(viewerId.trim());
+            if (viewerId != null && VIEWER_ID.matcher(viewerId).matches()) {
+                Set<String> viewers = dailyViewerIds.computeIfAbsent(today, ignored -> new HashSet<>());
+                if (viewers.size() < MAX_DAILY_VIEWERS) viewers.add(viewerId);
             }
             lastViewedAt = now;
             return totalViews;

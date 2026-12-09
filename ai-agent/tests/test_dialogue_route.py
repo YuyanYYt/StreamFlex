@@ -16,6 +16,14 @@ def evidence(ident, kind, start, end, text, source):
 
 
 class DialogueRouteTests(unittest.TestCase):
+    def test_unknown_offset_uses_evidence_midpoint_and_zero_remains_valid(self):
+        window = evidence("opening", "scene", 0, 10000, "", "")
+        index = route.Index.__new__(route.Index)
+        index.duration, index.raw = 30000, []
+        self.assertEqual(index.center(window, "", -1), window.mid)
+        self.assertEqual(index.center(window, "", 0), 0)
+
+
     def test_unusable_read_target_uses_a_new_query_or_finishes_without_an_empty_judgment(self):
         line = evidence("s1", "subtitle", 2000, 3000, "修表铺周四开门", "字幕")
         detail = evidence("s2", "subtitle", 5000, 6500, "值班人已经签过字", "字幕")

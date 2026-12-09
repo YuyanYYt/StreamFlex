@@ -1,6 +1,7 @@
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from app.jobs import (
     STATUS_FAILED,
@@ -69,6 +70,14 @@ class IndexJobManagerTests(unittest.TestCase):
         with self.assertRaises(JobQueueFullError):
             manager.submit("c")
         release.set()
+
+    def test_executor_rejection_restores_queue_capacity(self):
+        manager = IndexJobManager(lambda payload, progress: payload, max_pending=1)
+        with patch.object(manager._executor, "submit", side_effect=RuntimeError("not available")):
+            with self.assertRaisesRegex(RuntimeError, "not available"):
+                manager.submit("first")
+        job = manager.submit("second")
+        self.assertEqual("second", wait_until_finished(manager, job.job_id).result)
 
     def test_unknown_job_returns_none(self) -> None:
         manager = IndexJobManager(lambda payload, progress: None)

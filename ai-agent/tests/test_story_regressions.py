@@ -1,3 +1,4 @@
+import hashlib
 import json
 from contextlib import closing
 from pathlib import Path
@@ -6,6 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+from uuid import UUID, uuid4
 import wave
 
 import imageio_ffmpeg
@@ -13,7 +15,9 @@ import numpy as np
 
 from app.causal import _source, IndexNotReady
 from app.causal.media import Media
+from app import dialogue, main
 from app.dialogue import ingest
+from app.models import StoryChatRequest
 from app.dialogue.presentation import read_answer, bind_phrases, dialogue_phrase_span, matches_viewer_language, phrase_ranges
 from app.dialogue.seed_asr import segments_from
 from app.story_media import story_source
@@ -51,6 +55,46 @@ class StoryRegressionTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT start_ms,end_ms FROM evidence WHERE kind='asr'").fetchone(),(2000,2500))
                 self.assertEqual(db.execute("SELECT MAX(end_ms) FROM evidence WHERE kind='scene'").fetchone()[0],1000)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM constituents WHERE parent_id='chapter:0' AND child_id='asr:000000'").fetchone()[0],1)
+
+    def test_registered_and_legacy_story_runs_publish_to_distinct_directories(self):
+        with TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            clip = root / "fixture.mp4"
+            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i",
+                            "color=size=64x64:rate=5:duration=1", "-c:v", "libx264", str(clip)],
+                           check=True, timeout=10)
+            sha = hashlib.sha256(clip.read_bytes()).hexdigest()
+            trace_id = str(uuid4())
+            version = {"version_key": "v1", "evidence_version": "v1", "relation_graph": None}
+            for registered in (True, False):
+                request = StoryChatRequest(mediaId="fixture", title="色块", localPath=str(clip),
+                                           messages=[{"role": "user", "content": "画面是什么？"}],
+                                           **({"runId": trace_id} if registered else {}))
+
+                def reply(_database, _video, _question, _model, folder, _provider, **kwargs):
+                    self.assertEqual(folder.parent, root / "dialogue-answers" / sha)
+                    self.assertTrue(folder.is_dir())
+                    if registered:
+                        self.assertEqual(folder.name, trace_id)
+                        self.assertEqual((root / "dialogue-live" / trace_id).read_bytes(), sha.encode("ascii"))
+                    else:
+                        self.assertEqual(folder.name, UUID(hex=folder.name).hex)
+                        self.assertNotEqual(folder.name, trace_id)
+                    return {"answer": "一个色块。", "model": "fixture"}
+
+                with patch.dict("os.environ", STORY_DATA_DIR=str(root), STREAMFLEX_ALLOWED_MEDIA_ROOTS=str(root),
+                                STORY_EVIDENCE_DSN="fixture", STORY_BUSINESS_DSN="fixture", STORY_RELATION_INDEX="",
+                                ARK_API_KEY="fixture", STORY_ARK_BASE_URL=""), \
+                        patch("app.dialogue.provider.dotenv_values", return_value={}), \
+                        patch.object(dialogue, "manifest", return_value=version), \
+                        patch.object(dialogue, "cards", return_value=[]), patch.object(dialogue, "run", side_effect=reply):
+                    self.assertEqual(main.answer_current_film(request).reply, "一个色块。")
+
+            results = sorted((root / "dialogue-answers" / sha).glob("*/viewer-result.json"))
+            self.assertEqual(len(results), 2)
+            for result in results:
+                self.assertEqual(json.loads(result.read_text())["evidence_version"], "v1")
+            self.assertEqual(list((root / "dialogue-live").iterdir()), [root / "dialogue-live" / trace_id])
 
     def test_versioned_remote_question_rejects_other_source(self):
         with TemporaryDirectory() as work, patch("app.story_media._remote_directory",return_value=Path(work)):

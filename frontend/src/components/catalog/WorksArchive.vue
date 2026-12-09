@@ -114,7 +114,7 @@
             </table>
           </div>
           <HoverPreviewPlate v-if="layout !== 'grid'" :items="items" :active-index="hoveredRow" :pointer-x="rowPointer.x" :pointer-y="rowPointer.y" />
-          <div v-if="!items.length && !loading" class="empty-state">暂时没有匹配的片目。</div>
+          <div v-if="!items.length && !loading && !error" class="empty-state">暂时没有匹配的片目。</div>
           <slot name="status" />
         </section>
       </div>
@@ -138,7 +138,7 @@ const props = defineProps({
   title: {type: String, required: true}, heading: {type: String, required: true},
   label: {type: String, default: 'MOVING IMAGE ARCHIVE'}, description: {type: String, default: ''},
   items: {type: Array, default: () => []}, total: {type: Number, default: 0},
-  layout: {type: String, default: 'list'}, loading: Boolean, compact: Boolean
+  layout: {type: String, default: 'list'}, loading: Boolean, error: String, compact: Boolean
 })
 const route = useRoute()
 const links = [{to:'/Flex/movies', label:'电影'}, {to:'/Flex/series', label:'剧集'}, {to:'/Flex/hotlist', label:'热榜'}]

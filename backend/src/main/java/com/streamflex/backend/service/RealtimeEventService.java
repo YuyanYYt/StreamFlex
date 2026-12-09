@@ -2,11 +2,14 @@ package com.streamflex.backend.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.repository.UserRepository.AuthIdentity;
+import com.streamflex.backend.security.TokenService;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +17,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 @Component
@@ -29,63 +33,81 @@ public class RealtimeEventService extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(RealtimeEventService.class);
 
-    private final ObjectMapper objectMapper;
-    private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
+    private record Subscriber(String userId, boolean admin, Instant expiresAt) {}
 
-    public RealtimeEventService(ObjectMapper objectMapper) {
+    private final ObjectMapper objectMapper;
+    private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
+    private final Map<String, Subscriber> identities = new ConcurrentHashMap<>();
+    private final TokenService tokenService;
+    private final UserService userService;
+    private final ContentService contentService;
+
+    public RealtimeEventService(ObjectMapper objectMapper, TokenService tokenService,
+                                UserService userService, ContentService contentService) {
         this.objectMapper = objectMapper;
+        this.tokenService = tokenService;
+        this.userService = userService;
+        this.contentService = contentService;
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws IOException {
-        sessions.add(session);
-        session.sendMessage(new TextMessage(toJson(event("CONNECTED", Map.of(
-            "sessionId", session.getId(),
-            "activeClients", sessions.size()
-        )))));
+        var decorated = new ConcurrentWebSocketSessionDecorator(session, 5000, 64 * 1024);
+        sessions.put(session.getId(), decorated);
+        deliver(decorated, new TextMessage(toJson(event("CONNECTED", Map.of("activeClients", sessions.size())))));
     }
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws IOException {
+        var current = sessions.get(session.getId());
+        if (current == null) return;
         String payload = message.getPayload();
-        if ("ping".equalsIgnoreCase(payload)) {
-            session.sendMessage(new TextMessage(toJson(event("PONG", Map.of(
-                "sessionId", session.getId()
-            )))));
+        if (payload.startsWith("Bearer ")) {
+            tokenService.parseToken(payload.substring(7))
+                .flatMap(token -> userService.findAuthIdentity(token.userId())
+                    .map(user -> new Subscriber(user.getId(), user.isAdmin(), token.expiresAt())))
+                .ifPresentOrElse(identity -> identities.put(session.getId(), identity),
+                    () -> identities.remove(session.getId()));
+        } else if ("ping".equalsIgnoreCase(payload)) {
+            deliver(current, new TextMessage(toJson(event("PONG", Map.of()))));
         }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        sessions.remove(session);
+        sessions.remove(session.getId());
+        identities.remove(session.getId());
     }
 
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
-        sessions.remove(session);
+        afterConnectionClosed(session, CloseStatus.SERVER_ERROR);
         closeQuietly(session);
     }
 
-    public void publishMediaChanged(String action, String mediaId) {
-        publish(MEDIA_CHANGED, payload(
-            "action", action,
-            "mediaId", mediaId
-        ));
+    public void publishMediaChanged(String action, String mediaId, boolean wasPublic) {
+        Map<String, Object> full = payload("action", action, "mediaId", mediaId);
+        Map<String, Object> visible = contentService.findPublicMedia(mediaId).isPresent() ? full
+            : wasPublic ? Map.of("action", "removed") : null;
+        broadcast(MEDIA_CHANGED, full, visible);
     }
 
     public void publishMediaMetricsChanged(String mediaId) {
-        publish(MEDIA_METRICS_CHANGED, payload(
-            "mediaId", mediaId
-        ));
+        Map<String, Object> data = Map.of("mediaId", mediaId);
+        broadcast(MEDIA_METRICS_CHANGED, data, publicRefresh(mediaId));
     }
 
     public void publishCommentsChanged(String action, String mediaId, String commentId, String userId) {
-        publish(COMMENTS_CHANGED, payload(
+        broadcast(COMMENTS_CHANGED, payload(
             "action", action,
             "mediaId", mediaId,
             "commentId", commentId,
             "userId", userId
-        ));
+        ), publicRefresh(mediaId));
+    }
+
+    private Map<String, Object> publicRefresh(String mediaId) {
+        return !sessions.isEmpty() && contentService.findPublicMedia(mediaId).isPresent() ? Map.of("mediaId", mediaId) : null;
     }
 
     public void publishUserChanged(String action, String userId) {
@@ -119,36 +141,45 @@ public class RealtimeEventService extends TextWebSocketHandler {
         ));
     }
 
-    public void publish(String type, Map<String, Object> payload) {
-        if (sessions.isEmpty()) {
-            return;
-        }
-
-        String message;
-        try {
-            message = toJson(event(type, payload));
-        } catch (JsonProcessingException error) {
-            log.warn("Realtime event serialization failed for {}", type, error);
-            return;
-        }
-
-        TextMessage textMessage = new TextMessage(message);
-        sessions.removeIf(session -> !send(session, textMessage));
+    private void publish(String type, Map<String, Object> payload) {
+        broadcast(type, payload, null);
     }
 
-    private boolean send(WebSocketSession session, TextMessage message) {
-        if (!session.isOpen()) {
-            return false;
-        }
-
+    private void broadcast(String type, Map<String, Object> payload, Map<String, Object> publicPayload) {
+        if (sessions.isEmpty()) return;
         try {
-            session.sendMessage(message);
-            return true;
-        } catch (IOException error) {
-            log.debug("Realtime event delivery failed for session {}", session.getId(), error);
-            closeQuietly(session);
-            return false;
+            var full = new TextMessage(toJson(event(type, payload)));
+            var visible = publicPayload == null ? null : new TextMessage(toJson(event(type, publicPayload)));
+            // Resolve each authenticated account at most once per broadcast, including role revocations.
+            Map<String, Optional<AuthIdentity>> accounts = new HashMap<>();
+            for (var session : sessions.values()) {
+                var identity = identities.get(session.getId());
+                boolean privileged = false;
+                if (identity != null && identity.expiresAt().isAfter(Instant.now())) {
+                    boolean own = identity.userId().equals(payload.get("userId"));
+                    if (own || identity.admin()) {
+                        privileged = accounts.computeIfAbsent(identity.userId(), userService::findAuthIdentity)
+                            .filter(account -> own || account.isAdmin()).isPresent();
+                    }
+                }
+                if (privileged || visible != null) deliver(session, privileged ? full : visible);
+            }
+        } catch (JsonProcessingException error) {
+            log.warn("Realtime event serialization failed for {}", type, error);
         }
+    }
+
+    private void deliver(WebSocketSession session, TextMessage message) {
+        try {
+            if (session.isOpen()) {
+                session.sendMessage(message);
+                return;
+            }
+        } catch (IOException | RuntimeException error) {
+            log.debug("Realtime delivery failed for session {}", session.getId(), error);
+            closeQuietly(session);
+        }
+        afterConnectionClosed(session, CloseStatus.SERVER_ERROR);
     }
 
     private Map<String, Object> event(String type, Map<String, Object> payload) {
@@ -177,7 +208,7 @@ public class RealtimeEventService extends TextWebSocketHandler {
     private void closeQuietly(WebSocketSession session) {
         try {
             session.close();
-        } catch (IOException ignored) {
+        } catch (IOException | RuntimeException ignored) {
             // Closing a broken socket is best-effort.
         }
     }

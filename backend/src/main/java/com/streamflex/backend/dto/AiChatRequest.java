@@ -1,5 +1,7 @@
 package com.streamflex.backend.dto;
 
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
@@ -12,6 +14,8 @@ public record AiChatRequest(
 
     @Size(max = 120, message = "媒体标识过长")
     String mediaId,
-    @jakarta.validation.constraints.Pattern(regexp="[0-9a-f]{64}") String playbackDigest
+    @Pattern(regexp="[0-9a-f]{64}") String playbackDigest,
+    @PositiveOrZero Integer anchorSeconds,
+    @Pattern(regexp="[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") String traceId
 ) {
 }

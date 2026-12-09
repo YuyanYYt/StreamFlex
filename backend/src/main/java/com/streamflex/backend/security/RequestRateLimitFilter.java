@@ -54,13 +54,22 @@ public class RequestRateLimitFilter extends OncePerRequestFilter {
         if ("GET".equalsIgnoreCase(request.getMethod()) && "/api/search/semantic".equals(uri)) {
             return 90;
         }
+        if ("GET".equalsIgnoreCase(request.getMethod()) && "/api/story-ai/live-trace".equals(uri)) {
+            return 180;
+        }
         if (!"POST".equalsIgnoreCase(request.getMethod())) {
             return 0;
         }
         if ("/api/auth/login".equals(uri) || "/api/auth/register".equals(uri)) {
             return authAttemptsPerMinute;
         }
-        if ("/api/assistant/chat".equals(uri) || "/api/story-ai/chat".equals(uri)) {
+        if (uri.matches("/api/media/[^/]+/views")) {
+            return 60;
+        }
+        if ("/api/story-ai/chat".equals(uri)) {
+            return 12;
+        }
+        if ("/api/assistant/chat".equals(uri)) {
             return 60;
         }
         return 0;
@@ -68,14 +77,16 @@ public class RequestRateLimitFilter extends OncePerRequestFilter {
 
     private boolean exceedsLimit(HttpServletRequest request, int limit) {
         long currentMinute = Instant.now().getEpochSecond() / 60L;
-        String distributedKey = "rate:" + request.getRemoteAddr() + ":" + request.getRequestURI() + ":" + currentMinute;
+        String path = request.getRequestURI();
+        if (path.startsWith("/api/media/") && path.endsWith("/views")) path = "/api/media/*/views";
+        String distributedKey = "rate:" + request.getRemoteAddr() + ":" + path + ":" + currentMinute;
         OptionalLongResult distributed = redisSupportService.increment(distributedKey, Duration.ofSeconds(70))
             .map(OptionalLongResult::available)
             .orElseGet(OptionalLongResult::unavailable);
         if (distributed.available()) {
             return distributed.value() > limit;
         }
-        WindowKey key = new WindowKey(request.getRemoteAddr(), request.getRequestURI(), currentMinute);
+        WindowKey key = new WindowKey(request.getRemoteAddr(), path, currentMinute);
         int count = counters.computeIfAbsent(key, ignored -> new AtomicInteger()).incrementAndGet();
         if (counters.size() > 10_000) {
             counters.keySet().removeIf(existing -> existing.minute() < currentMinute - 1);

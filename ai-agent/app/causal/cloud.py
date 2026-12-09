@@ -64,16 +64,24 @@ def digest(value) -> str:
 def write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     staging = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with staging.open("x", encoding="utf-8") as handle:
-        json.dump(value, handle, ensure_ascii=False, separators=(",", ":"))
-        handle.write("\n")
-    os.replace(staging, path)
+    try:
+        with staging.open("x", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.write("\n")
+        os.replace(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 @lru_cache(maxsize=10000)
 def _file_digest(path: Path, version: tuple) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def aliyun_host(parts):
+    return (parts.username is None and parts.password is None
+            and bool(parts.hostname) and parts.hostname.endswith(".aliyuncs.com"))
 
 
 def file_digest(path: Path) -> str:
@@ -98,7 +106,10 @@ class Cloud:
         self.chat_url = api["openai_compatible_base_url"].rstrip("/") + "/chat/completions"
         self.embedding_url = api["multimodal_embedding"]["url"]
         workspace = urlparse(self.chat_url)
-        if workspace.scheme != "https" or workspace.netloc != urlparse(self.embedding_url).netloc:
+        embedding = urlparse(self.embedding_url)
+        if (workspace.scheme != "https" or embedding.scheme != "https" or not workspace.hostname
+                or workspace.username is not None or embedding.username is not None
+                or (workspace.hostname, workspace.port or 443) != (embedding.hostname, embedding.port or 443)):
             raise ValueError("Chat and embedding must use the same HTTPS workspace")
         self.workspace = f"{workspace.scheme}://{workspace.netloc}"
         models = config["models"]
@@ -157,11 +168,15 @@ class Cloud:
                 try:
                     data = response.json()
                 except ValueError:
-                    data = {}
+                    data = None
+                if not isinstance(data, dict):
+                    data = {"code": "InvalidResponse", "message": "Expected a JSON object from Bailian"}
                 request_id = data.get("request_id") or response.headers.get("x-request-id", "")
                 error = data.get("error") or data
+                if not isinstance(error, dict):
+                    error = {"code": "ProviderError", "message": str(error)}
                 code = error.get("code")
-                if response.is_success and (not code or "output" in data):
+                if response.is_success and not data.get("error") and (not code or "output" in data):
                     return data, request_id
                 message = str(error.get("message") or response.reason_phrase)
                 message = message.replace(self._key, "[redacted]")
@@ -232,7 +247,7 @@ class Cloud:
             for attempt in range(3):
                 policy = self._policy(model, rejected=rejected)
                 host = urlparse(policy["upload_host"])
-                if host.scheme != "https" or not host.netloc.endswith(".aliyuncs.com"):
+                if host.scheme != "https" or not aliyun_host(host):
                     raise ValueError("Unexpected Bailian upload host")
                 object_key = f"{policy['upload_dir']}/streamflex-{key[:24]}-{uuid4().hex[:8]}{path.suffix}"
                 fields = {
@@ -358,7 +373,7 @@ class Cloud:
                 if isinstance(message, list):
                     message = "\n".join(x.get("text", "") for x in message if isinstance(x, dict))
                 reason = choice.get("finish_reason")
-                if reason != "length" or (message and not json_output and not high_reasoning):
+                if reason != "length" or (isinstance(message, str) and message.strip() and not json_output and not high_reasoning):
                     break
             if not isinstance(message, str) or not message.strip():
                 raise CloudError("EmptyCompletion", f"{model} returned no text ({choice.get('finish_reason')})",
@@ -419,6 +434,10 @@ class Cloud:
 
     def transcribe(self, audio: Path) -> dict:
         key = digest([self.asr_model, file_digest(audio), "word-times"])
+        with self._lock(key):
+            return self._transcribe_once(audio, key)
+
+    def _transcribe_once(self, audio, key):
         path = self.root / "transcriptions" / f"{key}.json"
         if path.is_file():
             return json.loads(path.read_text(encoding="utf-8"))
@@ -446,13 +465,10 @@ class Cloud:
                 if not download:
                     raise CloudError("ASRResult", "Completed ASR task has no transcript URL", request_id=request_id)
                 parsed = urlparse(download)
-                if parsed.scheme not in ("http", "https") or not parsed.netloc.endswith(".aliyuncs.com"):
+                if parsed.scheme not in ("http", "https") or not aliyun_host(parsed):
                     raise CloudError("ASRResult", "Unexpected transcription download host")
                 # Beijing's signed result link currently comes back with HTTP.
-                response = self.http.get(parsed._replace(scheme="https").geturl())
-                if not response.is_success:
-                    raise CloudError("ASRDownload", "Transcription file download failed", response.status_code)
-                value = response.json()
+                value = self._download_transcript(parsed._replace(scheme="https").geturl())
                 self._log("asr-result", self.asr_model, request_id, 0, usage=data.get("usage"))
                 write_json(path, value)
                 return value
@@ -467,3 +483,21 @@ class Cloud:
                 raise CloudError(output.get("code", state), reason[:300], request_id=request_id)
             time.sleep(3)
         raise CloudError("ASRPending", "Bailian transcription remains queued after 30 minutes")
+
+    def _download_transcript(self, url):
+        for attempt in range(3):
+            try:
+                response = self.http.get(url)
+                if response.is_success:
+                    value = response.json()
+                    if not isinstance(value, dict):
+                        raise ValueError("Missing transcript")
+                    return value
+                failure = CloudError("ASRDownload", "Transcription file download failed", response.status_code)
+                if response.status_code not in (408, 429) and response.status_code < 500:
+                    raise failure
+            except (httpx.TransportError, ValueError):
+                failure = CloudError("ASRDownload", "Transcription file download did not complete")
+            if attempt < 2:
+                time.sleep(2 ** attempt)
+        raise failure

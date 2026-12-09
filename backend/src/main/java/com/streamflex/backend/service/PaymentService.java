@@ -1,5 +1,10 @@
 package com.streamflex.backend.service;
 
+import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.streamflex.backend.config.PaymentProperties;
 import com.streamflex.backend.dto.CreatePaymentOrderRequest;
@@ -45,6 +50,8 @@ public class PaymentService {
     private final PaymentProperties paymentProperties;
     private final UserService userService;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate expirationTransaction;
+    private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
 
     public PaymentService(
         VipPlanRepository planRepository,
@@ -52,7 +59,8 @@ public class PaymentService {
         PaymentEventRepository eventRepository,
         PaymentProperties paymentProperties,
         UserService userService,
-        ObjectMapper objectMapper
+        ObjectMapper objectMapper,
+        PlatformTransactionManager transactions
     ) {
         this.planRepository = planRepository;
         this.orderRepository = orderRepository;
@@ -60,6 +68,7 @@ public class PaymentService {
         this.paymentProperties = paymentProperties;
         this.userService = userService;
         this.objectMapper = objectMapper;
+        this.expirationTransaction = new TransactionTemplate(transactions);
         initializeDefaultPlan();
     }
 
@@ -143,11 +152,18 @@ public class PaymentService {
             );
         }
         String idempotencyKey = "legacy-vip-" + LocalDate.now(ZoneOffset.UTC);
-        PaymentOrderResponse order = createOrder(
-            userId,
-            new CreatePaymentOrderRequest(DEFAULT_PLAN_ID),
-            idempotencyKey
-        );
+        var previous = orderRepository.findFirstByUserIdAndIdempotencyKeyStartingWithOrderByCreatedAtDesc(userId, idempotencyKey);
+        PaymentOrderResponse order;
+        if (previous.isPresent() && previous.get().getStatus() == PaymentOrderStatus.PAID) {
+            return userService.requireUser(userId);
+        } else if (previous.isPresent() && previous.get().getStatus() == PaymentOrderStatus.PENDING
+                && previous.get().getExpiresAt().isAfter(Instant.now())) {
+            order = toOrderResponse(previous.get());
+        } else {
+            previous.ifPresent(old -> cancelOrder(old, PaymentOrderStatus.EXPIRED));
+            String key = previous.isEmpty() ? idempotencyKey : idempotencyKey + "-" + previous.get().getId();
+            order = createOrder(userId, new CreatePaymentOrderRequest(DEFAULT_PLAN_ID), key);
+        }
         if (!PaymentOrderStatus.PAID.name().equals(order.status())) {
             mockPay(userId, order.id());
         }
@@ -155,13 +171,19 @@ public class PaymentService {
     }
 
     @Transactional
-    public void processWebhook(String rawPayload, String suppliedSignature) {
+    public void processWebhook(String provider, String rawPayload, String suppliedSignature) {
+        if (!paymentProperties.getProvider().equals(provider)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "支付渠道不存在");
+        }
         verifyWebhookSignature(rawPayload, suppliedSignature);
         PaymentWebhookRequest webhook = parseWebhook(rawPayload);
         validateWebhook(webhook);
 
         PaymentOrderEntity order = orderRepository.findLockedById(webhook.orderId())
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "订单不存在"));
+        if (!order.getProvider().equals(provider)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "支付渠道与订单不一致");
+        }
         if (eventRepository.existsById(webhook.eventId())) {
             return;
         }
@@ -181,13 +203,20 @@ public class PaymentService {
     }
 
     @Scheduled(fixedDelay = 60_000L)
-    @Transactional
     public void expirePendingOrders() {
         List<PaymentOrderEntity> expiredOrders = orderRepository.findTop100ByStatusAndExpiresAtBefore(
             PaymentOrderStatus.PENDING,
             Instant.now()
         );
-        expiredOrders.forEach(order -> cancelOrder(order, PaymentOrderStatus.EXPIRED));
+        for (PaymentOrderEntity candidate : expiredOrders) {
+            try {
+                expirationTransaction.executeWithoutResult(status -> orderRepository.findLockedById(candidate.getId())
+                    .filter(order -> !order.getExpiresAt().isAfter(Instant.now()))
+                    .ifPresent(order -> cancelOrder(order, PaymentOrderStatus.EXPIRED)));
+            } catch (DataAccessException exception) {
+                log.warn("Could not expire order {}", candidate.getId(), exception);
+            }
+        }
     }
 
     private void completePaidOrder(PaymentOrderEntity order, String providerTradeNo) {

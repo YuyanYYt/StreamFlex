@@ -61,7 +61,8 @@ public class TokenService {
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-            return Optional.of(new TokenPayload(claims.getSubject()));
+            if (claims.getExpiration() == null || claims.getSubject() == null) return Optional.empty();
+            return Optional.of(new TokenPayload(claims.getSubject(), claims.getExpiration().toInstant()));
         } catch (JwtException | IllegalArgumentException exception) {
             return Optional.empty();
         }
@@ -95,7 +96,7 @@ public class TokenService {
         }
     }
 
-    public record TokenPayload(String userId) {
+    public record TokenPayload(String userId, Instant expiresAt) {
     }
 
     public record PlaybackToken(String userId, String source) {

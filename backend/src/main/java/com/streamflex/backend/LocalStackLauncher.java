@@ -154,7 +154,11 @@ public final class LocalStackLauncher {
         Path agentRoot = workspace.resolve("ai-agent");
         Path python = findVirtualEnvironmentPython(agentRoot);
         requireExecutable(python, "Python 虚拟环境");
-        verifyPythonSsl(python, agentRoot);
+        String storyRoot = inspectAgentRuntime(python, agentRoot);
+        System.setProperty("streamflex.story.data-dir", storyRoot);
+        String token = System.getenv("AGENT_INTERNAL_TOKEN");
+        if (token == null || token.isBlank()) token = UUID.randomUUID().toString();
+        System.setProperty("streamflex.ai.agent-token", token);
         return start(
             "AI Agent",
             agentRoot,
@@ -164,7 +168,7 @@ public final class LocalStackLauncher {
                 "app.main:app",
                 "--host", HOST,
                 "--port", Integer.toString(port)
-            )
+            ), Map.of("AGENT_INTERNAL_TOKEN", token, "STORY_DATA_DIR", storyRoot)
         );
     }
 
@@ -292,9 +296,16 @@ public final class LocalStackLauncher {
         System.setProperty("streamflex.security.cors-origins", String.join(",", origins));
     }
 
-    private static void verifyPythonSsl(Path python, Path workingDirectory) throws Exception {
+    private static String inspectAgentRuntime(Path python, Path workingDirectory) throws Exception {
         Process process = new ProcessBuilder(
-            python.toString(), "-c", "import ssl; print(ssl.OPENSSL_VERSION)"
+            python.toString(), "-c", """
+                import os, ssl
+                from pathlib import Path
+                from dotenv import load_dotenv
+                load_dotenv(".env.local", override=False)
+                print(ssl.OPENSSL_VERSION)
+                print(Path(os.getenv("STORY_DATA_DIR") or "~/.local/share/streamflex/causal-story").expanduser().resolve())
+                """
         )
             .directory(workingDirectory.toFile())
             .redirectErrorStream(true)
@@ -310,7 +321,10 @@ public final class LocalStackLauncher {
                     + "。请修复该 Python 对应的 OpenSSL 安装/链接后重试。"
             );
         }
-        System.out.println("[StreamFlex] Python SSL 可用：" + output);
+        String[] lines = output.split("\\R");
+        if (lines.length < 2) throw new IllegalStateException("无法解析剧情数据目录");
+        System.out.println("[StreamFlex] Python SSL 可用：" + lines[lines.length - 2]);
+        return lines[lines.length - 1];
     }
 
     private static boolean isPortOpen(int port) {

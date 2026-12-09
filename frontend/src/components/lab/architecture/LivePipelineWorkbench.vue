@@ -525,7 +525,7 @@ const liveStageIdx = ref(0)
 const lastSeekedReviewKey = ref('')
 let liveTicker = null
 let liveTracePoller = null
-let liveTraceInFlight = false
+let firstTraceTimer = null
 let liveController = null
 
 const LIVE_BOOT_STEPS = [
@@ -1072,6 +1072,8 @@ function onSelectGraphModule(modId) {
 }
 
 function stopLivePolling() {
+  clearTimeout(firstTraceTimer)
+  firstTraceTimer = null
   if (liveTicker) {
     clearInterval(liveTicker)
     liveTicker = null
@@ -1082,20 +1084,27 @@ function stopLivePolling() {
   }
 }
 
-function selectFilm(filmId) {
+function setFilm(filmId) {
+  cancelLiveRequest()
   selectedFilmId.value = filmId
+  pendingSeek = null
+  currentTime.value = 0
+  videoDuration.value = 0
+  liveResult.value = null
+  liveTrace.value = null
+  liveQuestion.value = ''
+  lastSeekedReviewKey.value = ''
+  bypassedModuleInfo.value = null
+  liveError.value = ''
+  liveDraft.value = currentFilm.value?.quickQuestions?.[0] || ''
+}
+
+function selectFilm(filmId) {
+  if (filmId === selectedFilmId.value) return
+  setFilm(filmId)
   if (runMode.value === 'replay') {
     const matching = traces.find((t) => t.filmId === filmId)
-    if (matching && matching.id !== activeTraceId.value) {
-      selectTrace(matching.id, true)
-    }
-  } else {
-    liveResult.value = null
-    liveTrace.value = null
-    lastSeekedReviewKey.value = ''
-    bypassedModuleInfo.value = null
-    liveError.value = ''
-    liveDraft.value = currentFilm.value?.quickQuestions?.[0] || ''
+    if (matching && matching.id !== activeTraceId.value) selectTrace(matching.id, true)
   }
 }
 
@@ -1103,7 +1112,7 @@ function selectTrace(traceId, autoPlay = true) {
   activeTraceId.value = traceId
   const trace = traces.find((t) => t.id === traceId)
   if (trace && trace.filmId !== selectedFilmId.value) {
-    selectedFilmId.value = trace.filmId
+    setFilm(trace.filmId)
   }
   if (autoPlay) {
     startReplayFromBeginning()
@@ -1114,6 +1123,7 @@ function selectTrace(traceId, autoPlay = true) {
 
 function switchMode(mode) {
   if (runMode.value === mode) return
+  cancelLiveRequest()
   clearReplayTimer()
   isReplaying.value = false
   bypassedModuleInfo.value = null
@@ -1146,24 +1156,21 @@ async function submitLiveQuestion(rawQuestion) {
   emit('active-module', 'Q1')
 
   const startedAt = performance.now()
-  const wallStartedAtMs = Date.now()
+  const controller = new AbortController()
+  liveController = controller
+  const mediaId = selectedFilmId.value
+  const traceId = globalThis.crypto?.randomUUID?.()
+  let pendingPoll = null
   stopLivePolling()
 
   liveTicker = setInterval(() => {
     liveElapsed.value = (performance.now() - startedAt) / 1000
   }, 100)
 
-  const pollLiveTrace = async (force = false) => {
-    if (liveTraceInFlight && !force) return
-    liveTraceInFlight = true
+  const readTrace = async () => {
     try {
-      const shaPrefix = currentFilm.value.sha256Short?.split('…')[0] || ''
-      const snap = await fetchStoryLiveTrace({
-        shaPrefix,
-        startedAtMs: wallStartedAtMs,
-        question: content
-      })
-      if (snap?.found) {
+      const snap = await fetchStoryLiveTrace({ traceId, mediaId }, controller.signal)
+      if (!controller.signal.aborted && snap?.found) {
         liveTrace.value = snap
         liveStageIdx.value = snap.activeStepIndex
         if (!bypassedModuleInfo.value) {
@@ -1182,30 +1189,36 @@ async function submitLiveQuestion(rawQuestion) {
       }
     } catch {
       // ignore transient polling error
-    } finally {
-      liveTraceInFlight = false
     }
   }
 
-  setTimeout(() => {
-    if (liveBusy.value) pollLiveTrace()
-  }, 240)
-  liveTracePoller = setInterval(() => {
-    if (liveBusy.value) pollLiveTrace()
-  }, 420)
+  const pollLiveTrace = () => {
+    if (!pendingPoll) pendingPoll = readTrace().finally(() => { pendingPoll = null })
+    return pendingPoll
+  }
+
+  if (traceId) {
+    firstTraceTimer = setTimeout(pollLiveTrace, 240)
+    liveTracePoller = setInterval(pollLiveTrace, 650)
+  }
 
   try {
-    liveController = new AbortController()
     const payload = {
-      mediaId: selectedFilmId.value,
+      mediaId,
+      traceId,
       playbackDigest: playbackDigest.value,
       anchorSeconds: Math.floor(currentTime.value || 0),
       messages: [{ role: 'user', content }]
     }
-    const data = await chatWithStoryAi(payload, liveController.signal)
+    const data = await chatWithStoryAi(payload, controller.signal)
+    if (controller.signal.aborted) return
     liveElapsed.value = (performance.now() - startedAt) / 1000
     liveResult.value = data
-    await pollLiveTrace(true)
+    stopLivePolling()
+    await pendingPoll
+    if (controller.signal.aborted) return
+    if (traceId) await pollLiveTrace()
+    if (controller.signal.aborted) return
     bypassedModuleInfo.value = null
     const finalSteps = displayedSteps.value
     liveStageIdx.value = finalSteps.length - 1
@@ -1220,7 +1233,7 @@ async function submitLiveQuestion(rawQuestion) {
       }
     }
   } catch (err) {
-    if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') return
+    if (controller.signal.aborted || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') return
     const status = err?.response?.status
     if (status === 401 || status === 403) {
       liveError.value = '在线实时问答需登录账号或刷新播放会话；你可直接切换至「实测轨迹动态回放」零等待演示全部真实轨迹。'
@@ -1228,21 +1241,20 @@ async function submitLiveQuestion(rawQuestion) {
       liveError.value = err?.response?.data?.message || '在线推理请求超时或服务繁忙，可先使用「实测轨迹动态回放」稳定演示。'
     }
   } finally {
-    stopLivePolling()
-    liveBusy.value = false
-    liveController = null
+    if (liveController === controller) cancelLiveRequest()
   }
 }
 
 function cancelLiveRequest() {
   liveController?.abort()
+  liveController = null
   stopLivePolling()
   liveBusy.value = false
 }
 
-watch(selectedFilmId, () => {
-  currentTime.value = 0
-  videoDuration.value = 0
+watch(playbackUrl, () => {
+  stopGlow()
+  isPlaying.value = false
 })
 
 onMounted(() => {
@@ -1256,8 +1268,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearReplayTimer()
-  stopLivePolling()
-  liveController?.abort()
+  cancelLiveRequest()
   stopGlow()
 })
 </script>

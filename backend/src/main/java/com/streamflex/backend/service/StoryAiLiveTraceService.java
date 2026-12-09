@@ -5,7 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Instant;
+import com.streamflex.backend.model.MediaItem;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -32,73 +36,49 @@ public class StoryAiLiveTraceService {
         this.objectMapper = objectMapper;
     }
 
-    public Map<String, Object> buildSnapshot(String shaPrefix, long startedAtMs, String question) {
-        Path answersRoot = resolveStoryRoot().resolve("dialogue-answers");
-        if (!Files.isDirectory(answersRoot)) {
-            return Map.of("found", false, "phase", "no_store");
-        }
+    record Grant(String mediaId, String videoUrl, String updatedAt, String owner, UUID runId, Instant expires) {}
+    private final Map<UUID, Grant> grants = new LinkedHashMap<>();
 
-        String cleanPrefix = shaPrefix == null ? "" : shaPrefix.trim().toLowerCase(Locale.ROOT);
-        List<Path> allShaDirs = listSubdirectories(answersRoot);
-        List<Path> matchedShaDirs = cleanPrefix.isEmpty()
-            ? allShaDirs
-            : allShaDirs.stream()
-                .filter(dir -> dir.getFileName().toString().toLowerCase(Locale.ROOT).startsWith(cleanPrefix))
-                .toList();
-        List<Path> shaDirs = matchedShaDirs.isEmpty() ? allShaDirs : matchedShaDirs;
-        if (shaDirs.isEmpty()) {
-            return Map.of("found", false, "phase", "no_film_dir");
+    synchronized String register(UUID traceId, MediaItem media, String owner, long timeoutSeconds) {
+        Instant now = Instant.now();
+        grants.values().removeIf(grant -> !grant.expires().isAfter(now));
+        if (grants.containsKey(traceId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "追踪标识已使用，请重新提问");
         }
-
-        long thresholdMs = startedAtMs - 2500L;
-        List<CandidateRun> candidates = new ArrayList<>();
-        for (Path shaDir : shaDirs) {
-            for (Path runDir : listSubdirectories(shaDir)) {
-                try {
-                    BasicFileAttributes attrs = Files.readAttributes(runDir, BasicFileAttributes.class);
-                    long birth = attrs.creationTime().toMillis();
-                    long mtime = attrs.lastModifiedTime().toMillis();
-                    long recent = Math.max(birth, mtime);
-                    if (startedAtMs <= 0L || birth >= thresholdMs
-                        || (mtime >= thresholdMs && birth >= thresholdMs - 10_000L)) {
-                        candidates.add(new CandidateRun(
-                            runDir,
-                            runDir.getFileName().toString(),
-                            shaDir.getFileName().toString(),
-                            birth,
-                            recent
-                        ));
-                    }
-                } catch (IOException ignored) {
-                    // ignore transient directory race
-                }
-            }
+        if (grants.size() >= 4096) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "追踪请求过多，请稍后重试");
         }
+        UUID runId = UUID.randomUUID();
+        grants.put(traceId, new Grant(media.id(), media.videoUrl(), media.updatedAt(), owner, runId, now.plusSeconds(timeoutSeconds + 120)));
+        return runId.toString();
+    }
 
-        if (candidates.isEmpty()) {
+    synchronized Grant resolveGrant(UUID traceId, String mediaId, String owner) {
+        Grant grant = grants.get(traceId);
+        if (grant == null || !grant.expires().isAfter(Instant.now())
+            || !grant.mediaId().equals(mediaId) || !grant.owner().equals(owner)) {
+            return null;
+        }
+        return grant;
+    }
+
+    Map<String, Object> buildSnapshot(UUID runId) {
+        return buildSnapshot(resolveStoryRoot(), runId);
+    }
+
+    Map<String, Object> buildSnapshot(Path root, UUID runId) {
+        // The Agent records the verified source digest for this server-generated run.
+        String sha;
+        try {
+            Path marker = root.resolve("dialogue-live").resolve(runId.toString());
+            if (Files.size(marker) != 64) return Map.of("found", false, "phase", "initializing");
+            sha = Files.readString(marker);
+        } catch (IOException missing) {
             return Map.of("found", false, "phase", "initializing");
         }
-
-        candidates.sort(Comparator.comparingLong(CandidateRun::birth).reversed()
-            .thenComparing(Comparator.comparingLong(CandidateRun::recent).reversed()));
-
-        CandidateRun chosen = candidates.get(0);
-        String trimmedQ = question == null ? "" : question.trim();
-        if (!trimmedQ.isEmpty() && candidates.size() > 1) {
-            String suffix = trimmedQ.length() > 10 ? trimmedQ.substring(trimmedQ.length() - 10) : trimmedQ;
-            for (CandidateRun cand : candidates) {
-                Map<String, Object> vr = readMap(cand.path().resolve("viewer-result.json"));
-                Map<String, Object> mf = readMap(cand.path().resolve("evidence-loop").resolve("manifest.json"));
-                String q1 = vr != null ? String.valueOf(vr.getOrDefault("question", "")) : "";
-                String q2 = mf != null ? String.valueOf(mf.getOrDefault("question", "")) : "";
-                if (q1.contains(suffix) || q2.contains(suffix)) {
-                    chosen = cand;
-                    break;
-                }
-            }
-        }
-
-        Path runDir = chosen.path();
+        if (!sha.matches("[0-9a-f]{64}")) return Map.of("found", false, "phase", "initializing");
+        Path runDir = root.resolve("dialogue-answers").resolve(sha).resolve(runId.toString());
+        if (!Files.isDirectory(runDir)) return Map.of("found", false, "phase", "initializing");
         List<Map<String, Object>> trace = readList(runDir.resolve("trace.json"));
         List<Map<String, Object>> loopTrace = readList(runDir.resolve("evidence-loop").resolve("trace.json"));
         Map<String, Object> firstDelivery = readMap(runDir.resolve("three-valves-first-delivery.json"));
@@ -192,7 +172,7 @@ public class StoryAiLiveTraceService {
                     intentEv.getOrDefault("scope", "whole"))
                 : "执行中 · 版本与意图识别",
             intentEv != null
-                ? "锁定 SHA256:" + chosen.sha().substring(0, Math.min(12, chosen.sha().length()))
+                ? "锁定 SHA256:" + sha.substring(0, 12)
                     + " 同版索引；判定 evidence=" + intentEv.getOrDefault("evidence", "dialogue")
                     + "，scope=" + intentEv.getOrDefault("scope", "whole") + "。"
                 : "正在校验影片播放签名并执行 Q1 无思考语义意图分类…",
@@ -351,8 +331,8 @@ public class StoryAiLiveTraceService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("found", true);
-        result.put("runId", chosen.name());
-        result.put("sha256", chosen.sha());
+        result.put("runId", runId.toString());
+        result.put("sha256", sha);
         result.put("finished", finished);
         result.put("branch", viewerResult != null && viewerResult.get("branch") != null
             ? viewerResult.get("branch")
@@ -490,7 +470,7 @@ public class StoryAiLiveTraceService {
     }
 
     private Path resolveStoryRoot() {
-        String custom = System.getenv("STORY_DATA_DIR");
+        String custom = System.getProperty("streamflex.story.data-dir", System.getenv("STORY_DATA_DIR"));
         if (StringUtils.hasText(custom)) {
             if (custom.startsWith("~/")) {
                 return Path.of(System.getProperty("user.home"), custom.substring(2));
@@ -587,8 +567,5 @@ public class StoryAiLiveTraceService {
             ? String.format(Locale.ROOT, "%02d:%02d:%02d", h, m, rem)
             : String.format(Locale.ROOT, "%02d:%02d", m, rem);
         return base + "." + tenth;
-    }
-
-    private record CandidateRun(Path path, String name, String sha, long birth, long recent) {
     }
 }

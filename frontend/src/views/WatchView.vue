@@ -47,7 +47,11 @@
           @submit="submitComment"
           @login="goLogin"
         />
-        <CommentList
+        <div v-if="watchStore.commentsError" role="alert" class="page-status">
+          {{ watchStore.commentsError }}
+          <button class="ghost-button" type="button" @click="watchStore.fetchComments(route.params.id)">重新加载评论</button>
+        </div>
+        <CommentList v-if="!watchStore.commentsError || watchStore.comments.length"
           :comments="watchStore.comments"
           :is-authenticated="authStore.isAuthenticated"
           :liking-ids="watchStore.likingCommentIds"
@@ -109,7 +113,7 @@ useScrollReveal(pageRef, () => watchStore.detail?.media?.id)
 const commentDraftKey = computed(() => JSON.stringify([authStore.user?.id, route.params.id]))
 const outline = computed(() => {
   const current = watchStore.outline
-  return current?.ready && current.mediaId === watchStore.detail?.media?.id ? current : null
+  return !watchStore.detail?.locked && current?.ready && current.mediaId === watchStore.detail?.media?.id ? current : null
 })
 const commentSortOptions = [
   { value: 'latest', label: '最新' },
@@ -139,7 +143,10 @@ const refreshDetail = debounceRefresh((mediaId) => {
   }
 })
 watch([() => authStore.user?.id, () => authStore.isVip], () => {
-  refreshDetail(route.params.id)
+  const mediaId = route.params.id
+  refreshDetail(mediaId)
+  watchStore.outline = null
+  if (mediaId) watchStore.fetchOutline(mediaId).catch(() => {})
 })
 const refreshComments = debounceRefresh((mediaId) => {
   if (mediaId) {
@@ -250,7 +257,9 @@ async function toggleLike() {
   try {
     await watchStore.toggleLike(route.params.id, !watchStore.detail.liked)
   } catch (error) {
-    if (error.response?.status !== 401) {
+    if (error.response?.status === 401) {
+      goLogin()
+    } else {
       toastStore.error('点赞失败，请稍后再试')
     }
   }
@@ -333,10 +342,10 @@ function handlePlayStarted() {
     return
   }
 
-  trackedViewMediaId.value = mediaId
-  watchStore.trackView(mediaId).catch(() => {
-    trackedViewMediaId.value = ''
-  })
+  const generation = selectionGeneration
+  watchStore.trackView(mediaId).then(result => {
+    if (result && mounted && generation === selectionGeneration) trackedViewMediaId.value = mediaId
+  }).catch(() => {})
 }
 
 function handleProgress(event) {
@@ -345,7 +354,7 @@ function handleProgress(event) {
   }
 
   const video = event.target
-  if (!video?.duration || Number.isNaN(video.duration)) {
+  if (!Number.isFinite(video?.duration) || video.duration <= 0 || !Number.isFinite(video.currentTime) || video.currentTime < 0) {
     return
   }
 
@@ -357,17 +366,14 @@ function handleProgress(event) {
     durationSeconds
   }
 
-  if (currentSecond < 0) {
-    return
-  }
-
   const completionThreshold = Math.floor(durationSeconds * 0.9)
   const shouldTrackCompletion = video.ended || currentSecond >= completionThreshold
   if (shouldTrackCompletion && completionTrackedMediaId.value !== watchStore.detail.media.id) {
-    completionTrackedMediaId.value = watchStore.detail.media.id
-    watchStore.trackCompletion(watchStore.detail.media.id).catch(() => {
-      completionTrackedMediaId.value = ''
-    })
+    const generation = selectionGeneration
+    const mediaId = watchStore.detail.media.id
+    watchStore.trackCompletion(mediaId).then(result => {
+      if (result && mounted && generation === selectionGeneration) completionTrackedMediaId.value = mediaId
+    }).catch(() => {})
   }
 
   const remainingSeconds = Math.max(0, durationSeconds - currentSecond)

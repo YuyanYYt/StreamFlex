@@ -15,6 +15,9 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrderEntity
 
     Optional<PaymentOrderEntity> findByUserIdAndIdempotencyKey(String userId, String idempotencyKey);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<PaymentOrderEntity> findFirstByUserIdAndIdempotencyKeyStartingWithOrderByCreatedAtDesc(String userId, String prefix);
+
     Optional<PaymentOrderEntity> findByIdAndUserId(String id, String userId);
 
     List<PaymentOrderEntity> findTop100ByStatusAndExpiresAtBefore(PaymentOrderStatus status, Instant expiresAt);

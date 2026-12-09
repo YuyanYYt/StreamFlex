@@ -2,12 +2,14 @@ import axios from 'axios'
 import {
   VIEWER_STORAGE_KEY,
   clearToken,
+  readSessionValue,
+  writeSessionValue,
   readToken,
   resolveAuthAudience
 } from '../utils/auth-session.js'
 
 export function resolveViewerId() {
-  const existing = localStorage.getItem(VIEWER_STORAGE_KEY)
+  const existing = readSessionValue(VIEWER_STORAGE_KEY)
   if (existing) {
     return existing
   }
@@ -16,7 +18,7 @@ export function resolveViewerId() {
     ? crypto.randomUUID()
     : `viewer-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
-  localStorage.setItem(VIEWER_STORAGE_KEY, nextId)
+  writeSessionValue(VIEWER_STORAGE_KEY, nextId)
   return nextId
 }
 

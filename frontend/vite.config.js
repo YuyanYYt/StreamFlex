@@ -1,7 +1,6 @@
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
-import { storyLiveTracePlugin } from './vite-story-trace-plugin.js'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -9,7 +8,7 @@ export default defineConfig(({ mode }) => {
   const backendWsUrl = backendUrl.replace(/^http/, 'ws')
 
   return {
-    plugins: [vue(), storyLiveTracePlugin()],
+    plugins: [vue()],
     resolve: {
       alias: {
         '@': resolve(__dirname, './src')

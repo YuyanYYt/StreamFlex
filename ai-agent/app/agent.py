@@ -32,6 +32,7 @@ from .chunking import (
     plan_windows,
 )
 from .media_sampling import frame_target_count, frame_targets
+from .story_media import AgentInputError, allowed_media_roots, local_media_path, open_media
 from .models import (
     AudioSummarySegment,
     ChatRequest,
@@ -67,7 +68,7 @@ class VideoFrameTool:
         max_frames: int,
         sample_interval_seconds: float,
     ) -> None:
-        self.allowed_roots = [root.resolve() for root in allowed_roots]
+        self.allowed_roots = [root.expanduser().resolve() for root in allowed_roots]
         self.min_frames = max(4, min(min_frames, 60))
         self.max_frames = max(self.min_frames, min(max_frames, 240))
         self.sample_interval_seconds = max(
@@ -76,25 +77,18 @@ class VideoFrameTool:
         )
 
     def resolve_safe_path(self, raw_path: str) -> Path:
-        path = Path(raw_path).expanduser().resolve(strict=True)
-        if not path.is_file():
-            raise ValueError("视频路径不是文件")
-        if self.allowed_roots and not any(
-            path.is_relative_to(root) for root in self.allowed_roots
-        ):
-            raise ValueError("视频路径不在允许的媒体目录内")
-        return path
+        return local_media_path(raw_path, self.allowed_roots)
 
     def duration(self, path: Path) -> float:
-        with av.open(str(path)) as container:
+        with open_media(path) as container:
             if not container.streams.video:
-                raise ValueError("文件中没有可解析的视频画面")
+                raise AgentInputError("文件中没有可解析的视频画面")
             return self._duration_seconds(container, container.streams.video[0])
 
     def sample(self, path: Path) -> list[tuple[float, str]]:
-        with av.open(str(path)) as container:
+        with open_media(path) as container:
             if not container.streams.video:
-                raise ValueError("文件中没有可解析的视频画面")
+                raise AgentInputError("文件中没有可解析的视频画面")
             stream = container.streams.video[0]
             duration_seconds = self._duration_seconds(container, stream)
             targets = self._targets(duration_seconds)
@@ -167,7 +161,7 @@ class AudioTrackTool:
         self.chunk_seconds = max(60, min(chunk_seconds, 600))
 
     def has_audio(self, path: Path) -> bool:
-        with av.open(str(path)) as container:
+        with open_media(path) as container:
             return any(stream.type == "audio" for stream in container.streams)
 
     def extract_chunks(self, path: Path, output_dir: Path) -> list[ExtractedAudioChunk]:
@@ -177,7 +171,7 @@ class AudioTrackTool:
         pending = bytearray()
         written_seconds = 0.0
 
-        with av.open(str(path)) as container:
+        with open_media(path) as container:
             audio_stream = next(
                 (stream for stream in container.streams if stream.type == "audio"),
                 None,
@@ -264,17 +258,8 @@ class StreamFlexAgent:
                 "https://ark.cn-beijing.volces.com/api/plan/v3",
             ).rstrip("/"),
         )
-        project_root = Path(__file__).resolve().parents[2]
-        raw_roots = os.environ.get("STREAMFLEX_ALLOWED_MEDIA_ROOTS", "").strip()
-        if not raw_roots:
-            raw_roots = str(project_root)
-        roots = [
-            Path(item.strip())
-            for item in raw_roots.split(os.pathsep)
-            if item.strip()
-        ]
         self.frame_tool = VideoFrameTool(
-            roots,
+            allowed_media_roots(),
             int(os.environ.get("VIDEO_MIN_FRAMES", "8")),
             int(os.environ.get("VIDEO_MAX_FRAMES", "120")),
             float(os.environ.get("VIDEO_SAMPLE_INTERVAL_SECONDS", "15")),
@@ -446,7 +431,7 @@ class StreamFlexAgent:
     def vectorize(self, request: VectorizeRequest) -> VectorizeResponse:
         texts = [text.strip() for text in request.texts if text and text.strip()]
         if len(texts) != len(request.texts):
-            raise ValueError("向量化文本不能为空")
+            raise AgentInputError("向量化文本不能为空")
         if request.local_dimensions is not None:
             dimensions = request.local_dimensions
             return VectorizeResponse(
@@ -474,7 +459,7 @@ class StreamFlexAgent:
 
         report = progress or _no_progress
         if request.evidence_version:
-            from .dialogue import catalog_material
+            from .dialogue import catalog_material, frame_asset
             source, segments, frames = catalog_material(request)
             report("FUSION", 72, "从已发布的场景和原帧生成影片资料")
             keyframes = {}
@@ -482,11 +467,11 @@ class StreamFlexAgent:
                 for segment in segments:
                     center = 500 * (segment["start_seconds"] + segment["end_seconds"])
                     _, frame = min(frames, key=lambda item: abs(item[0] - center))
-                    keyframes[segment["index"]] = "data:image/jpeg;base64," + base64.b64encode(Path(frame).read_bytes()).decode()
+                    keyframes[segment["index"]] = "data:image/jpeg;base64," + base64.b64encode(frame_asset(frame).read_bytes()).decode()
             return self._catalog_result(request, report, source.duration_ms / 1000, segments, [],
                                         source.has_audio, None, keyframes, len(frames), "published-story-scenes")
         if request.video_url.startswith("http://"):
-            raise ValueError("远程视频地址必须使用 HTTPS")
+            raise AgentInputError("远程视频地址必须使用 HTTPS")
         if not request.local_path:
             return self._index_remote_video(request, report)
 
@@ -1011,9 +996,9 @@ class StreamFlexAgent:
                 0,
             )
         if request.video_url.startswith("http://"):
-            raise ValueError("远程视频地址必须使用 HTTPS")
+            raise AgentInputError("远程视频地址必须使用 HTTPS")
         if not request.local_path:
-            raise ValueError("未提供可分析的本地视频路径")
+            raise AgentInputError("未提供可分析的本地视频路径")
 
         path = self.frame_tool.resolve_safe_path(request.local_path)
         if path.stat().st_size <= self.max_inline_bytes:

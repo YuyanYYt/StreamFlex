@@ -2,7 +2,8 @@ package com.streamflex.backend.controller;
 
 import com.streamflex.backend.dto.AiChatRequest;
 import com.streamflex.backend.dto.AiChatResponse;
-import com.streamflex.backend.service.StoryAiLiveTraceService;
+import org.springframework.web.bind.annotation.RequestHeader;
+import java.util.UUID;
 import com.streamflex.backend.service.StoryAiService;
 import jakarta.validation.Valid;
 import java.util.Map;
@@ -20,26 +21,26 @@ import org.springframework.web.bind.annotation.RestController;
 public class StoryAiController {
 
     private final StoryAiService storyAiService;
-    private final StoryAiLiveTraceService storyAiLiveTraceService;
 
-    public StoryAiController(StoryAiService storyAiService, StoryAiLiveTraceService storyAiLiveTraceService) {
+    public StoryAiController(StoryAiService storyAiService) {
         this.storyAiService = storyAiService;
-        this.storyAiLiveTraceService = storyAiLiveTraceService;
     }
 
     @PostMapping("/chat")
-    public AiChatResponse chat(@Valid @RequestBody AiChatRequest request, Authentication authentication) {
-        String userId = authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user
-            ? user.userId() : null;
-        return storyAiService.chat(request, userId);
+    public AiChatResponse chat(@Valid @RequestBody AiChatRequest request, Authentication authentication,
+                               @RequestHeader(value = "X-StreamFlex-Viewer", required = false) String viewerId) {
+        return storyAiService.chat(request, userId(authentication), viewerId);
     }
 
     @GetMapping("/live-trace")
-    public Map<String, Object> liveTrace(
-        @RequestParam(defaultValue = "") String shaPrefix,
-        @RequestParam(defaultValue = "0") long startedAtMs,
-        @RequestParam(defaultValue = "") String question
-    ) {
-        return storyAiLiveTraceService.buildSnapshot(shaPrefix, startedAtMs, question);
+    public Map<String, Object> liveTrace(@RequestParam UUID traceId, @RequestParam String mediaId,
+                                       Authentication authentication,
+                                       @RequestHeader(value = "X-StreamFlex-Viewer", required = false) String viewerId) {
+        return storyAiService.liveSnapshot(traceId, mediaId, userId(authentication), viewerId);
+    }
+
+    private String userId(Authentication authentication) {
+        return authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user
+            ? user.userId() : null;
     }
 }

@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
@@ -16,7 +16,10 @@ app.use(router)
 const authStore = useAuthStore(pinia)
 const realtimeStore = useRealtimeStore(pinia)
 authStore.initialize(resolveAuthAudience(window.location.pathname))
-realtimeStore.connect()
+watch(() => [authStore.audience, authStore.token], () => {
+  realtimeStore.disconnect()
+  realtimeStore.connect()
+}, { immediate: true, flush: 'sync' })
 realtimeStore.subscribe((event) => {
   if (event.type !== 'USER_CHANGED') {
     return

@@ -13,7 +13,7 @@ import unicodedata
 
 import numpy as np
 
-from .provider import EMBED_MODEL
+from .provider import ArkError, EMBED_MODEL
 from .route import json_object
 from .story_relations import entity_idf, unit_vector
 
@@ -154,7 +154,9 @@ def _model_batches(cache, provider, model, stage, prompt, batches, collection, v
             output = json_object(reply["text"], reject_arrays=True).get(collection)
             validate(output, batch)
             return key, output, {"status": "ok", "model": reply["model"], "request_id": reply["request_id"]}
-        except (RuntimeError, LookupError, TypeError, ValueError) as exc:
+        except (ArkError, LookupError, TypeError, ValueError) as exc:
+            if isinstance(exc, ArkError) and (exc.status != 200 or exc.code not in {"Incomplete", "NonJSON"}):
+                raise
             logger.warning("%s batch kept its available evidence after %s", stage, type(exc).__name__)
             return key, [], {"status": "fallback", "error": type(exc).__name__}
 

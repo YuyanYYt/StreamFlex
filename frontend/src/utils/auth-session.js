@@ -12,35 +12,55 @@ export function tokenStorageKeyForAudience(audience = 'user') {
   return audience === 'admin' ? ADMIN_TOKEN_STORAGE_KEY : USER_TOKEN_STORAGE_KEY
 }
 
-export function readToken(audience = 'user') {
-  if (typeof localStorage === 'undefined') {
+// A tab may still be able to read storage after a quota error prevents writes.
+const volatileValues = new Map()
+
+export function readSessionValue(key) {
+  if (volatileValues.has(key)) return volatileValues.get(key)
+  try {
+    return localStorage.getItem(key) || ''
+  } catch {
     return ''
   }
+}
 
-  return localStorage.getItem(tokenStorageKeyForAudience(audience)) || ''
+export function writeSessionValue(key, value) {
+  try {
+    if (value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+    volatileValues.delete(key)
+  } catch {
+    volatileValues.set(key, value)
+  }
+}
+
+export function readToken(audience = 'user') {
+  return readSessionValue(tokenStorageKeyForAudience(audience))
 }
 
 export function writeToken(audience = 'user', token = '') {
-  if (typeof localStorage === 'undefined') {
-    return
-  }
-
-  localStorage.setItem(tokenStorageKeyForAudience(audience), token)
-  localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY)
+  writeSessionValue(tokenStorageKeyForAudience(audience), token)
+  clearLegacyToken()
 }
 
 export function clearToken(audience = 'user') {
-  if (typeof localStorage === 'undefined') {
-    return
-  }
-
-  localStorage.removeItem(tokenStorageKeyForAudience(audience))
+  writeSessionValue(tokenStorageKeyForAudience(audience), '')
 }
 
 export function clearLegacyToken() {
-  if (typeof localStorage === 'undefined') {
-    return
-  }
+  writeSessionValue(LEGACY_TOKEN_STORAGE_KEY, '')
+}
 
-  localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY)
+export function loginRedirect(raw, audience = 'user') {
+  const fallback = audience === 'admin' ? '/Flex/admin' : '/Flex'
+  if (typeof raw !== 'string' || !/^\/flex(?:[/?#]|$)/i.test(raw)) return fallback
+  const path = raw.split(/[?#]/, 1)[0]
+  if (path.includes('\\') || /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(path)) {
+    return fallback
+  }
+  const admin = resolveAuthAudience(path) === 'admin'
+  if (admin !== (audience === 'admin') || /^\/flex\/(?:admin\/login|login|register)(?:\/|$)/i.test(path)) {
+    return fallback
+  }
+  return raw
 }

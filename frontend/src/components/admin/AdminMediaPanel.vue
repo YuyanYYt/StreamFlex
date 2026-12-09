@@ -276,7 +276,7 @@
 
 <script setup>
 import { archivePoster } from '@/components/gallery/posters'
-import { nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { debounceRefresh, isMediaRefreshEvent, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
@@ -343,11 +343,11 @@ async function syncSelectionFromRoute() {
     try {
       target = await adminStore.findMediaById(targetId)
     } catch (error) {
-      toastStore.error('目标视频读取失败')
+      if (route.name === 'admin-media' && route.params.mediaId === targetId) toastStore.error('目标视频读取失败')
     }
   }
 
-  if (target) {
+  if (target && route.name === 'admin-media' && route.params.mediaId === targetId) {
     applyMediaToForm(target)
   }
 }
@@ -533,9 +533,13 @@ async function removeMedia(item) {
   }
 }
 
+const rebuildController = new AbortController()
+onBeforeUnmount(() => rebuildController.abort())
+
 async function rebuildKnowledge(item) {
   try {
-    const job = await adminStore.reindexKnowledge(item.id)
+    const job = await adminStore.reindexKnowledge(item.id, { signal: rebuildController.signal })
+    if (rebuildController.signal.aborted) return
     const chunks = job.upload?.ragChunkCount
     toastStore.success(
       job.reused
@@ -544,7 +548,7 @@ async function rebuildKnowledge(item) {
       '知识库已更新'
     )
   } catch (error) {
-    toastStore.error(error.message || '知识库构建失败')
+    if (!rebuildController.signal.aborted) toastStore.error(error.message || '知识库构建失败')
   }
 }
 

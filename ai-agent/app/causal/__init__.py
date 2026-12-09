@@ -9,12 +9,12 @@ import subprocess
 import sys
 import threading
 
-import av
 import psycopg
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from ..story_media import AgentInputError, open_media
 from .cloud import Cloud, DEFAULT_PROFILE, file_digest
 from .corpus import Corpus, SCHEMA_VERSION
 from .explore import investigate
@@ -33,9 +33,9 @@ INDEX_NOT_READY = "当前影片的剧情证据库尚未就绪，请管理员在�
 
 @lru_cache(maxsize=128)
 def _describe_file(path, version):
-    with av.open(str(path)) as container:
+    with open_media(path) as container:
         if not container.streams.video or not container.duration or container.duration < 100000:
-            raise ValueError("当前文件没有可用于影片回看的有效视频时间轴")
+            raise AgentInputError("当前文件没有可用于影片回看的有效视频时间轴")
         duration = round(container.duration / 1000)
         has_audio = bool(container.streams.audio)
         video = container.streams.video[0]
@@ -49,7 +49,7 @@ def _describe_file(path, version):
                           for p in container.demux(video) if p.pts is not None), default=0)
         end_ms = min(duration, end_ms)
         if end_ms <= start_ms:
-            raise ValueError("原片没有有效的画面时段")
+            raise AgentInputError("原片没有有效的画面时段")
     return Source("", "", path, file_digest(path), duration, has_audio, start_ms, end_ms)
 
 

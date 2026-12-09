@@ -175,7 +175,7 @@ class ThreeValvesTests(unittest.TestCase):
         other=row("stranger","有人来找他外孙。",2000)
         graph=SimpleNamespace(entities=people,expand=Mock(return_value=[]))
         idx=SimpleNamespace(raw=[witness,other])
-        _,hits,names,_=kinship_sources(idx,graph,"阿岚的外公后来怎样？",[],set(),set())
+        _,hits,names,_=kinship_sources(idx,graph,"说到外公，阿岚的外公后来怎样？",[],set(),set())
         self.assertEqual(hits,[witness])
         self.assertEqual(set(names),{"周航","蒋宁","姥爷"})
         self.assertNotIn("外孙",graph.expand.call_args.args[1])
@@ -302,6 +302,25 @@ class ThreeValvesTests(unittest.TestCase):
         self.assertNotIn("conduct_parts",answer_format("valves_final")["json_schema"]["schema"]["properties"])
         self.assertIn("conduct_parts",answer_format("valves_final",explain_change=True)["json_schema"]["schema"]["required"])
 
+    def test_failed_status_review_requires_handoff_for_visual_questions(self):
+        evidence = Evidence()
+        source = evidence.add(row("line", "面板显示电量。", 500), "initial")
+        evidence.status_review = (source, 500)
+        provider = Mock()
+
+        def retrieve(index, query, embed):
+            embed(query)
+            return [], 0, 0
+
+        with patch("app.dialogue.three_valves.retrieve", side_effect=retrieve), \
+             patch("app.dialogue.three_valves.prepare", return_value=(evidence, [source], [], [], 0)), \
+             patch("app.dialogue.three_valves.observe", return_value=[]):
+            result = answer(SimpleNamespace(duration=6000), None, provider, "model", "review",
+                            QuestionIntent(evidence="visual", scope="whole", attitude_change=False, subject_status=True),
+                            Mock(), "面板显示什么？", "面板显示什么？", "面板显示什么？", Mock())
+        self.assertIsNone(result)
+        provider.chat.assert_not_called()
+
     def test_streaming_provider_sends_medium_and_receives_structured_reply(self):
         answer_json = json.dumps({"answer_parts":[{"text":"有一段对白。","ref":"E1"}],
                                   "review":{"mode":"none","ref":"","hint":"","at_ms":-1}}, ensure_ascii=False)
@@ -315,7 +334,8 @@ class ThreeValvesTests(unittest.TestCase):
                 {"model":"glm-5-4-261123","choices":[{"delta":{"reasoning_content":"ignored"}}]},
                 {"choices":[{"delta":{"content":answer_json}}]},
                 {"choices":[{"delta":{},"finish_reason":"stop"}]},
-                {"choices":[],"usage":{"prompt_tokens":100}},
+                {"choices":[]},
+                {"choices":None,"usage":{"prompt_tokens":100}},
             ]
             body = "\n\n".join(["data: " + json.dumps(item) for item in events] + ["data: [DONE]"])
             return httpx.Response(200, content=body.encode(), headers={"x-request-id":"receipt"})

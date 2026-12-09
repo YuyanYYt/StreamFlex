@@ -531,7 +531,7 @@ watch(
 const dragState = ref(null)
 
 function onViewportPointerDown(e) {
-  if (e.button !== 0) return
+  if (e.button !== 0 || dragState.value) return
   if (e.target.closest('button')) return
   e.currentTarget.setPointerCapture?.(e.pointerId)
   dragState.value = {
@@ -545,7 +545,7 @@ function onViewportPointerDown(e) {
 }
 
 function onNodePointerDown(e, node) {
-  if (e.button !== 0) return
+  if (e.button !== 0 || dragState.value) return
   viewportRef.value?.setPointerCapture?.(e.pointerId)
   dragState.value = {
     kind: 'node',
@@ -561,7 +561,7 @@ function onNodePointerDown(e, node) {
 
 function onViewportPointerMove(e) {
   const st = dragState.value
-  if (!st) return
+  if (!st || st.pointerId !== e.pointerId) return
   const dx = e.clientX - st.startX
   const dy = e.clientY - st.startY
   if (st.kind === 'pan') {
@@ -578,20 +578,21 @@ let lastNodeTap = { id: '', at: 0 }
 
 function onViewportPointerUp(e) {
   const st = dragState.value
-  if (st) {
-    viewportRef.value?.releasePointerCapture?.(e.pointerId)
-    if (st.kind === 'node' && !st.moved) {
-      const now = performance.now()
-      if (lastNodeTap.id === st.node.id && now - lastNodeTap.at < 340) {
-        lastNodeTap = { id: '', at: 0 }
-        onNodeDoubleClick(st.node)
-      } else {
-        lastNodeTap = { id: st.node.id, at: now }
-        onNodeClick(st.node)
-      }
+  if (!st || st.pointerId !== e.pointerId) return
+  dragState.value = null
+  if (viewportRef.value?.hasPointerCapture?.(e.pointerId)) {
+    viewportRef.value.releasePointerCapture(e.pointerId)
+  }
+  if (e.type === 'pointerup' && st.kind === 'node' && !st.moved) {
+    const now = performance.now()
+    if (lastNodeTap.id === st.node.id && now - lastNodeTap.at < 340) {
+      lastNodeTap = { id: '', at: 0 }
+      onNodeDoubleClick(st.node)
+    } else {
+      lastNodeTap = { id: st.node.id, at: now }
+      onNodeClick(st.node)
     }
   }
-  dragState.value = null
 }
 
 function onNodeClick(node) {

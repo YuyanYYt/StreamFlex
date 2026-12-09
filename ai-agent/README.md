@@ -22,8 +22,8 @@ PYTHON_BIN=/opt/homebrew/bin/python3.13 ./scripts/setup_macos.sh
 
 - `ARK_API_KEY`：火山方舟 Key。
 - `AGENT_INTERNAL_TOKEN`：与 Java 后端一致的高强度随机令牌。
-- `STREAMFLEX_ALLOWED_MEDIA_ROOTS`：允许 Agent 读取的绝对媒体目录；未配置时默认为
-  `StreamFlex` 项目根目录。macOS 的多目录分隔符是 `:`。
+- `STREAMFLEX_ALLOWED_MEDIA_ROOTS`：允许 Agent 读取的绝对媒体目录。默认使用
+  `backend/storage/videos` 和 `backend/src/main/resources/static/media`。macOS 的多目录分隔符是 `:`。
 
 启动前收紧权限，然后运行：
 

@@ -33,7 +33,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+@SpringBootTest(properties = "streamflex.storage.root-path=target/api-test-storage")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
@@ -205,9 +205,11 @@ class StreamFlexBackendApplicationTests {
     @Test
     void authenticatedUserCanUpdateProfile() throws Exception {
         String token = loginDemoUser();
-        String avatarUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9p0fKp4AAAAASUVORK5CYII=";
+        var png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
+        String avatarUrl = "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(png.toByteArray());
 
-        mockMvc.perform(put("/api/users/me/profile")
+        var response = mockMvc.perform(put("/api/users/me/profile")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
@@ -220,8 +222,12 @@ class StreamFlexBackendApplicationTests {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.nickname").value("Avatar Tester"))
             .andExpect(jsonPath("$.phone").value("13900139000"))
-            .andExpect(jsonPath("$.avatarUrl").value(avatarUrl))
-            .andExpect(jsonPath("$.phoneMasked").value("139****9000"));
+            .andExpect(jsonPath("$.avatarUrl").value(org.hamcrest.Matchers.startsWith("/uploads/posters/avatar-")))
+            .andExpect(jsonPath("$.phoneMasked").value("139****9000"))
+            .andReturn().getResponse();
+        String storedAvatar = objectMapper.readTree(response.getContentAsString()).path("avatarUrl").asText();
+        mockMvc.perform(get(storedAvatar)).andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().bytes(png.toByteArray()));
     }
 
     @Test

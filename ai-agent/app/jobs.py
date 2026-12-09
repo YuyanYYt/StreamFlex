@@ -76,7 +76,11 @@ class IndexJobManager:
                 raise JobQueueFullError("视频解析队列已满，请稍后重试")
             job = JobState(job_id="job-" + uuid.uuid4().hex)
             self._jobs[job.job_id] = job
-        self._executor.submit(self._run, job.job_id, payload)
+            try:
+                self._executor.submit(self._run, job.job_id, payload)
+            except Exception:
+                del self._jobs[job.job_id]
+                raise
         return self.snapshot(job.job_id)  # type: ignore[return-value]
 
     def snapshot(self, job_id: str) -> JobState | None:
@@ -99,15 +103,12 @@ class IndexJobManager:
         self._update(job_id, status=STATUS_RUNNING, stage="PROBE", message="开始解析视频")
 
         def progress(stage: str, percent: int, message: str) -> None:
-            snapshot = self.snapshot(job_id)
-            current = snapshot.progress if snapshot else 0
-            self._update(
-                job_id,
-                stage=stage,
-                # Progress never moves backwards, even with concurrent stages.
-                progress=max(current, max(0, min(int(percent), 99))),
-                message=message,
-            )
+            with self._lock:
+                job = self._jobs[job_id]
+                job.stage = stage
+                job.progress = max(job.progress, min(int(percent), 99))
+                job.message = message
+                job.updated_at = time.time()
 
         try:
             result = self._runner(payload, progress)

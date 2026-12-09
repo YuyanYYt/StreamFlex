@@ -54,16 +54,16 @@ public class AiChatService {
             CatalogQuery catalogQuery = new CatalogQuery(query);
             List<MediaItem> matches = contentService.findCatalogMatches(catalogQuery);
             if (FIND_MEDIA.matcher(query).find() || matches.stream().anyMatch(catalogQuery::exactTitle)) {
-                return catalogReply(catalogQuery, matches, query);
+                return catalogReply(catalogQuery, matches, query, userAccount);
             }
         }
         if (!aiProperties.isConfigured()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI Agent 尚未配置");
         }
 
-        String mediaContext = StringUtils.hasText(request.mediaId()) ? buildMediaContext(request.mediaId()) : "";
+        String mediaContext = StringUtils.hasText(request.mediaId()) ? buildMediaContext(request.mediaId(), userAccount) : "";
         try {
-            List<RagKnowledgeService.RagEvidence> evidence = ragKnowledgeService.retrieve(query, 12);
+            List<RagKnowledgeService.RagEvidence> evidence = ragKnowledgeService.retrieve(query, 12, userAccount != null && userAccount.isVipActive());
             AiAgentClient.AgentChatResponse response = aiAgentClient.chat(
                 buildSystemPrompt(mediaContext, userAccount, evidence.stream().limit(6).toList()),
                 messages.stream()
@@ -89,7 +89,7 @@ public class AiChatService {
         }
     }
 
-    private AiChatResponse catalogReply(CatalogQuery query, List<MediaItem> matches, String text) {
+    private AiChatResponse catalogReply(CatalogQuery query, List<MediaItem> matches, String text, UserAccount user) {
         boolean titleLookup = matches.stream().anyMatch(query::mentionedTitle);
         List<String> ids = titleLookup ? matches.stream().filter(query::mentionedTitle)
             .map(MediaItem::id).toList() : matches.stream().map(MediaItem::id).toList();
@@ -97,7 +97,7 @@ public class AiChatService {
             Set<String> published = contentService.listMediaItems().stream()
                 .filter(item -> item.status().isPubliclyVisible() && query.allows(item))
                 .map(MediaItem::id).collect(Collectors.toSet());
-            ids = ragKnowledgeService.retrieve(text, 12).stream()
+            ids = ragKnowledgeService.retrieve(text, 12, user != null && user.isVipActive()).stream()
                 .filter(hit -> published.contains(hit.mediaId()) && hit.score() >= 0.20)
                 .map(RagKnowledgeService.RagEvidence::mediaId).distinct().toList();
         }
@@ -165,9 +165,14 @@ public class AiChatService {
             prompt.append("\n\n当前影片上下文：\n").append(mediaContext);
         }
         prompt.append("\n\nRAG 检索证据：\n")
-            .append(ragKnowledgeService.formatEvidenceContext(evidence))
-            .append("\n提到站内可观看的影片时，仅使用以上已核实的影片。没有候选时请说明。");
-        return prompt.toString();
+            .append(ragKnowledgeService.formatEvidenceContext(evidence));
+        String instruction = "\n提到站内可观看的影片时，仅使用以上已核实的影片。没有候选时请说明。";
+        int limit = 20_000 - instruction.length();
+        if (prompt.length() > limit) {
+            if (Character.isHighSurrogate(prompt.charAt(limit - 1))) limit--;
+            prompt.setLength(limit);
+        }
+        return prompt.append(instruction).toString();
     }
 
     private String latestUserQuery(List<AiChatMessageRequest> messages) {
@@ -179,8 +184,8 @@ public class AiChatService {
         return "";
     }
 
-    private String buildMediaContext(String mediaId) {
-        MediaItem media = contentService.requirePublicMedia(mediaId);
+    private String buildMediaContext(String mediaId, UserAccount user) {
+        MediaItem media = contentService.requireAccessibleMedia(mediaId, user);
         return """
             标题：%s
             副标题：%s

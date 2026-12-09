@@ -1,5 +1,7 @@
 package com.streamflex.backend.controller;
 
+import org.springframework.beans.TypeMismatchException;
+import org.springframework.web.ErrorResponse;
 import com.streamflex.backend.dto.ApiErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
@@ -63,6 +65,13 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpected(Exception exception, HttpServletRequest request) {
+        if (exception instanceof ErrorResponse error && error.getStatusCode().is4xxClientError()) {
+            return ResponseEntity.status(error.getStatusCode()).headers(error.getHeaders())
+                .body(new ApiErrorResponse("请求无法处理，请检查地址、方法及参数"));
+        }
+        if (exception instanceof TypeMismatchException) {
+            return ResponseEntity.badRequest().body(new ApiErrorResponse("请求参数类型不正确"));
+        }
         log.error(
             "Unhandled API exception: {} {}",
             request.getMethod(),

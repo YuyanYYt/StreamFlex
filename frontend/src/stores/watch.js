@@ -10,25 +10,28 @@ export const useWatchStore = defineStore('watch', {
     playbackUrl: '',
     mediaGeneration: 0,
     detailSequence: 0,
+    outlineSequence: 0,
     commentsSequence: 0,
     historyWrites: 0,
     detail: null,
     comments: [],
+    commentsError: '',
     commentDrafts: {},
     commentSort: 'latest',
     outline: null,
     loading: false,
     submittingComment: false,
     togglingFavorite: false,
-    togglingLike: false,
+    likingMediaIds: new Set(),
     savingHistory: false,
     likingCommentIds: [],
     deletingCommentIds: [],
-    trackingView: false,
-    trackingCompletion: false,
+    pendingViews: new Map(),
+    pendingCompletions: new Map(),
     seekRequest: null
   }),
   getters: {
+    togglingLike: (state) => state.likingMediaIds.has(state.activeMediaId),
     playbackDigest: (state) => state.playbackUrl.match(/^\/api\/media\/[^/]+\/stream\/[a-f0-9]{64}-([a-f0-9]{64})$/)?.[1] ?? null,
     storyPlaybackNotice: (state) => {
       if (!state.playbackUrl) return '正在确认这部影片的播放版本，请稍后再问。'
@@ -43,12 +46,13 @@ export const useWatchStore = defineStore('watch', {
       this.playbackUrl = ''
       this.detail = null
       this.comments = []
+      this.commentsError = ''
       this.loading = true
       this.outline = null
       this.commentSort = 'latest'
       try {
         await Promise.all([this.fetchDetail(mediaId), this.fetchComments(mediaId)])
-        if (generation === this.mediaGeneration) {
+        if (generation === this.mediaGeneration && !this.detail?.locked) {
           this.fetchOutline(mediaId).catch(() => {})
         }
       } finally {
@@ -68,8 +72,9 @@ export const useWatchStore = defineStore('watch', {
     async fetchOutline(mediaId) {
       if (this.activeMediaId !== mediaId) return
       const generation = this.mediaGeneration
+      const sequence = ++this.outlineSequence
       const { data } = await http.get(`/media/${mediaId}/outline`)
-      if (generation === this.mediaGeneration && this.activeMediaId === mediaId) {
+      if (generation === this.mediaGeneration && sequence === this.outlineSequence && this.activeMediaId === mediaId) {
         this.outline = data
       }
       return data
@@ -78,15 +83,22 @@ export const useWatchStore = defineStore('watch', {
       if (this.activeMediaId !== mediaId) return
       const generation = this.mediaGeneration
       const sequence = ++this.commentsSequence
-      const { data } = await http.get(`/media/${mediaId}/comments`, {
-        params: { sort: this.commentSort }
-      })
-      if (generation !== this.mediaGeneration || sequence !== this.commentsSequence || this.activeMediaId !== mediaId) return data
-      this.comments = data
-      if (this.detail?.media?.id === mediaId) {
-        this.detail = { ...this.detail, commentsCount: data.length }
+      this.commentsError = ''
+      try {
+        const { data } = await http.get(`/media/${mediaId}/comments`, {
+          params: { sort: this.commentSort }
+        })
+        if (generation !== this.mediaGeneration || sequence !== this.commentsSequence) return
+        this.comments = data
+        if (this.detail?.media?.id === mediaId) {
+          this.detail = { ...this.detail, commentsCount: data.length }
+        }
+        return data
+      } catch {
+        if (generation === this.mediaGeneration && sequence === this.commentsSequence) {
+          this.commentsError = '评论暂时无法加载'
+        }
       }
-      return data
     },
     async setCommentSort(mediaId, sort) {
       if (this.commentSort === sort) {
@@ -171,10 +183,10 @@ export const useWatchStore = defineStore('watch', {
       }
     },
     async toggleLike(mediaId, shouldLike) {
-      if (this.togglingLike) {
+      if (this.likingMediaIds.has(mediaId)) {
         return null
       }
-      this.togglingLike = true
+      this.likingMediaIds.add(mediaId)
       try {
         const { data } = shouldLike
           ? await http.post(`/media/${mediaId}/likes`)
@@ -188,49 +200,39 @@ export const useWatchStore = defineStore('watch', {
         }
         return data
       } finally {
-        this.togglingLike = false
+        this.likingMediaIds.delete(mediaId)
       }
     },
     // Lets story AI citations move the player.
     requestSeek(seconds) {
+      if (!Number.isFinite(seconds)) return
       seekNonce += 1
       this.seekRequest = {
-        seconds: Math.max(0, Number(seconds) || 0),
+        seconds: Math.max(0, seconds),
         nonce: seekNonce
       }
     },
     async trackView(mediaId) {
-      if (this.trackingView) {
-        return null
-      }
-      this.trackingView = true
-      try {
-        const { data } = await http.post(`/media/${mediaId}/views`)
+      if (this.pendingViews.has(mediaId)) return this.pendingViews.get(mediaId)
+      const request = http.post(`/media/${mediaId}/views`).then(({ data }) => {
         if (this.detail?.media?.id === mediaId) {
           this.detail = {
             ...this.detail,
-            media: {
-              ...this.detail.media,
-              viewCount: data.viewCount
-            }
+            media: { ...this.detail.media, viewCount: data.viewCount }
           }
         }
         return data
-      } finally {
-        this.trackingView = false
-      }
+      }).finally(() => this.pendingViews.delete(mediaId))
+      this.pendingViews.set(mediaId, request)
+      return request
     },
     async trackCompletion(mediaId) {
-      if (this.trackingCompletion) {
-        return null
-      }
-      this.trackingCompletion = true
-      try {
-        const { data } = await http.post(`/media/${mediaId}/completions`)
-        return data
-      } finally {
-        this.trackingCompletion = false
-      }
+      if (this.pendingCompletions.has(mediaId)) return this.pendingCompletions.get(mediaId)
+      const request = http.post(`/media/${mediaId}/completions`)
+        .then(({ data }) => data)
+        .finally(() => this.pendingCompletions.delete(mediaId))
+      this.pendingCompletions.set(mediaId, request)
+      return request
     },
     async saveHistory(payload) {
       // Serialize writes so a slow old position cannot overwrite the latest seek.
@@ -252,12 +254,11 @@ export const useWatchStore = defineStore('watch', {
       this.loading = false
       this.detail = null
       this.comments = []
+      this.commentsError = ''
       this.commentSort = 'latest'
       this.outline = null
       this.likingCommentIds = []
       this.deletingCommentIds = []
-      this.trackingView = false
-      this.trackingCompletion = false
       this.seekRequest = null
     }
   }

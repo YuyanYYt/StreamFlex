@@ -356,20 +356,20 @@ function resetPositions() {
 }
 
 function onStagePointerDown(e) {
-  if (e.button !== 0) return
+  if (e.button !== 0 || drag.value) return
   e.currentTarget.setPointerCapture?.(e.pointerId)
   drag.value = { kind: 'pan', pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y }
 }
 
 function onNodePointerDown(e, node) {
-  if (e.button !== 0) return
+  if (e.button !== 0 || drag.value) return
   stageRef.value?.setPointerCapture?.(e.pointerId)
   drag.value = { kind: 'node', pointerId: e.pointerId, node, sx: e.clientX, sy: e.clientY, ox: node.x, oy: node.y, moved: false }
 }
 
 function onStagePointerMove(e) {
   const d = drag.value
-  if (!d) return
+  if (!d || d.pointerId !== e.pointerId) return
   const dx = e.clientX - d.sx
   const dy = e.clientY - d.sy
   if (d.kind === 'pan') {
@@ -384,13 +384,14 @@ function onStagePointerMove(e) {
 
 function onStagePointerUp(e) {
   const d = drag.value
-  if (d) {
-    stageRef.value?.releasePointerCapture?.(e.pointerId)
-    if (d.kind === 'node' && !d.moved) {
-      emit('select-module', d.node.id)
-    }
-  }
+  if (!d || d.pointerId !== e.pointerId) return
   drag.value = null
+  if (stageRef.value?.hasPointerCapture?.(e.pointerId)) {
+    stageRef.value.releasePointerCapture(e.pointerId)
+  }
+  if (e.type === 'pointerup' && d.kind === 'node' && !d.moved) {
+    emit('select-module', d.node.id)
+  }
 }
 
 onMounted(() => {

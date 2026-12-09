@@ -2,7 +2,7 @@
   <WorksArchive
     :title="heroTitle" :heading="heading" :description="heroDescription" :total="catalogStore.total"
     :items="catalogStore.loading ? [] : catalogStore.items" :layout="displayView" :loading="catalogStore.loading"
-    :compact="!mediaType || hasActiveFilters"
+    :error="catalogStore.loadError" :compact="!mediaType || hasActiveFilters"
   >
     <template #header-controls>
       <div class="catalog-header-controls">
@@ -25,6 +25,10 @@
     <template #grid><MediaGrid v-if="catalogStore.items.length && !catalogStore.loading" :items="catalogStore.items" layout="grid" /></template>
     <template #status>
       <div v-if="catalogStore.loading" class="page-status">正在加载片目…</div>
+      <div v-else-if="catalogStore.loadError" class="empty-state" role="alert">
+        {{ catalogStore.loadError }}
+        <button class="ghost-button" type="button" @click="catalogStore.fetchCatalog({ append: catalogStore.hasMore })">重新加载</button>
+      </div>
       <div v-else-if="catalogStore.items.length" ref="sentinel" class="load-more-status">
         <span v-if="catalogStore.loadingMore">正在加载更多内容…</span>
         <span v-else-if="catalogStore.hasMore">向下滚动以加载更多</span><span v-else>已展示全部片目</span>

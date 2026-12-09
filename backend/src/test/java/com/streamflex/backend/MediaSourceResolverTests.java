@@ -26,6 +26,30 @@ class MediaSourceResolverTests {
     }
 
     @Test
+    void resolvesPackagedVideoUnderTheSharedStorageVideoRoot() throws Exception {
+        Path root = Files.createDirectories(Path.of("target/source-resolver-tests", UUID.randomUUID().toString()));
+        String name = "bundled-fixture.mp4";
+        byte[] payload = {1, 2, 3};
+        Path jar = root.resolve("fixture.jar");
+        try (var output = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            output.putNextEntry(new java.util.jar.JarEntry("static/media/" + name));
+            output.write(payload);
+            output.closeEntry();
+        }
+        var previous = Thread.currentThread().getContextClassLoader();
+        try (var loader = new java.net.URLClassLoader(new java.net.URL[] {jar.toUri().toURL()}, null)) {
+            Thread.currentThread().setContextClassLoader(loader);
+            MediaSourceResolver resolver = new MediaSourceResolver(new StorageProperties(root.toString()));
+            Path cached = Path.of(resolver.resolve("/media/" + name).localPath());
+            assertTrue(cached.startsWith(root.toRealPath().resolve("videos/.bundled")));
+            org.junit.jupiter.api.Assertions.assertArrayEquals(payload, Files.readAllBytes(cached));
+            assertEquals(cached.toString(), resolver.resolve("/media/" + name).localPath());
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
+    }
+
+    @Test
     void rejectsTraversalAndSymlinkEscapes() throws Exception {
         Path root = Files.createDirectories(Path.of("target/source-resolver-tests", UUID.randomUUID().toString()));
         Path videos = Files.createDirectories(root.resolve("videos"));

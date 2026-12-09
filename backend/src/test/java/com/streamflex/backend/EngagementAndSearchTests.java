@@ -221,6 +221,8 @@ class EngagementAndSearchTests {
             .andExpect(jsonPath("$.resumeSeconds").value(0.0));
 
         mockMvc.perform(get("/api/media/movie-5/outline"))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/media/movie-1/outline"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.ready").value(false))
             .andExpect(jsonPath("$.chapters", hasSize(0)));

@@ -69,23 +69,26 @@ class Media:
                 return output
             output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             staged = output.with_name(f".{output.stem}-{uuid4().hex}{output.suffix}")
-            with self._workers:
-                process = subprocess.run(
-                    [self.ffmpeg, "-v", "error", "-nostdin", "-threads", "1",
-                     "-filter_threads", "1", *args, str(staged)],
-                    capture_output=True, text=True, timeout=600,
-                )
-            if process.returncode or not staged.is_file() or not staged.stat().st_size:
-                raise RuntimeError(f"FFmpeg failed for {output.name}: {process.stderr[-400:]}")
-            # Bailian accepts native video files starting at 24 KB. For very still footage,
-            # use a standard MP4 free-space box so the decoded frames and duration stay exact.
-            missing = minimum_mp4_size - staged.stat().st_size
-            if missing > 0:
-                size = max(8, missing)
-                with staged.open("ab") as file:
-                    file.write(struct.pack(">I4s", size, b"free"))
-                    file.write(bytes(size - 8))
-            os.replace(staged, output)
+            try:
+                with self._workers:
+                    process = subprocess.run(
+                        [self.ffmpeg, "-v", "error", "-nostdin", "-threads", "1",
+                         "-filter_threads", "1", *args, str(staged)],
+                        capture_output=True, text=True, timeout=600,
+                    )
+                if process.returncode or not staged.is_file() or not staged.stat().st_size:
+                    raise RuntimeError(f"FFmpeg failed for {output.name}: {process.stderr[-400:]}")
+                # Bailian accepts native video files starting at 24 KB. For very still footage,
+                # use a standard MP4 free-space box so the decoded frames and duration stay exact.
+                missing = minimum_mp4_size - staged.stat().st_size
+                if missing > 0:
+                    size = max(8, missing)
+                    with staged.open("ab") as file:
+                        file.write(struct.pack(">I4s", size, b"free"))
+                        file.write(bytes(size - 8))
+                os.replace(staged, output)
+            finally:
+                staged.unlink(missing_ok=True)
             return output
 
     def whole_audio(self, film: str) -> Path:

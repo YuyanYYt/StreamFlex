@@ -117,7 +117,7 @@ public class SearchService {
      * Searches what videos actually contain (their analysed chunks), not just their
      * titles, and returns for each matching video the moment that matched best.
      */
-    public SemanticSearchResponse semantic(String rawQuery, int limit) {
+    public SemanticSearchResponse semantic(String rawQuery, int limit, boolean includeVip) {
         String query = rawQuery == null ? "" : rawQuery.trim();
         if (query.length() < 2 || !aiProperties.isConfigured()) {
             return new SemanticSearchResponse(query, aiProperties.isConfigured(), List.of());
@@ -125,7 +125,7 @@ public class SearchService {
         int boundedLimit = Math.max(1, Math.min(limit, 12));
         List<RagKnowledgeService.RagEvidence> evidence;
         try {
-            evidence = ragKnowledgeService.retrieve(query, 30);
+            evidence = ragKnowledgeService.retrieve(query, 30, includeVip);
         } catch (AiAgentClient.AgentUnavailableException exception) {
             return new SemanticSearchResponse(query, false, List.of());
         }

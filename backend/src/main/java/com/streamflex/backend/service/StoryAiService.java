@@ -7,6 +7,8 @@ import com.streamflex.backend.dto.AiChatResponse;
 import com.streamflex.backend.model.MediaItem;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -22,22 +24,25 @@ public class StoryAiService {
     private final RagKnowledgeService ragKnowledgeService;
     private final AiAgentClient aiAgentClient;
     private final MediaSourceResolver mediaSourceResolver;
+    private final StoryAiLiveTraceService liveTrace;
 
     public StoryAiService(
         AiProperties aiProperties,
         PlaybackService playbackService,
         RagKnowledgeService ragKnowledgeService,
         AiAgentClient aiAgentClient,
-        MediaSourceResolver mediaSourceResolver
+        MediaSourceResolver mediaSourceResolver,
+        StoryAiLiveTraceService liveTrace
     ) {
         this.aiProperties = aiProperties;
         this.playbackService = playbackService;
         this.ragKnowledgeService = ragKnowledgeService;
         this.aiAgentClient = aiAgentClient;
         this.mediaSourceResolver = mediaSourceResolver;
+        this.liveTrace = liveTrace;
     }
 
-    public AiChatResponse chat(AiChatRequest request, String userId) {
+    public AiChatResponse chat(AiChatRequest request, String userId, String viewerId) {
         if (!aiProperties.isConfigured()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "剧情 AI Agent 尚未配置");
         }
@@ -47,10 +52,11 @@ public class StoryAiService {
 
         MediaItem media = playbackService.requirePlayableMedia(request.mediaId().trim(), userId);
         List<AiChatMessageRequest> messages = normalizeMessages(request.messages());
-        String query = latestUserQuery(messages);
-        if (!StringUtils.hasText(query)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "对话里至少需要一条用户消息");
+        AiChatMessageRequest last = messages.get(messages.size() - 1);
+        if (!"user".equals(last.role())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "最后一条消息必须是用户提问");
         }
+        String query = last.content().trim();
 
         MediaSourceResolver.Source source;
         try {
@@ -59,12 +65,15 @@ public class StoryAiService {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "无法读取当前影片的原片");
         }
         var anchor = StoryTimestamp.find(query);
+        String runId = request.traceId() == null ? null : liveTrace.register(
+            UUID.fromString(request.traceId()), media, traceOwner(userId, viewerId),
+            aiProperties.getStoryReadTimeoutSeconds());
         var agentRequest = new AiAgentClient.AgentStoryRequest(
             media.id(), media.title(), source.localPath(), source.remoteUrl(),
-            anchor.isPresent() ? anchor.getAsInt() : null,
+            anchor.isPresent() ? Integer.valueOf(anchor.getAsInt()) : request.anchorSeconds(),
             messages.stream()
                 .map(message -> new AiAgentClient.AgentChatMessage(message.role(), message.content().trim()))
-                .toList(), request.playbackDigest()
+                .toList(), request.playbackDigest(), runId
         );
         try {
             var response = aiAgentClient.storyChat(agentRequest);
@@ -93,6 +102,24 @@ public class StoryAiService {
         }
     }
 
+    public Map<String, Object> liveSnapshot(UUID traceId, String mediaId, String userId, String viewerId) {
+        var grant = liveTrace.resolveGrant(traceId, mediaId, traceOwner(userId, viewerId));
+        if (grant == null) return Map.of("found", false, "phase", "initializing");
+        var current = playbackService.requirePlayableMedia(mediaId, userId);
+        if (!grant.videoUrl().equals(current.videoUrl()) || !grant.updatedAt().equals(current.updatedAt())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "片源已更新，请重新提问");
+        }
+        return liveTrace.buildSnapshot(grant.runId());
+    }
+
+    private String traceOwner(String userId, String viewerId) {
+        if (userId != null) return "user:" + userId;
+        if (!StringUtils.hasText(viewerId) || viewerId.length() > 128) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少有效的观众会话标识");
+        }
+        return "guest:" + viewerId;
+    }
+
     private List<AiChatMessageRequest> normalizeMessages(List<AiChatMessageRequest> inputMessages) {
         List<AiChatMessageRequest> filtered = inputMessages.stream()
             .filter(message ->
@@ -118,12 +145,4 @@ public class StoryAiService {
         return "user".equals(normalized) || "assistant".equals(normalized) ? normalized : null;
     }
 
-    private String latestUserQuery(List<AiChatMessageRequest> messages) {
-        for (int index = messages.size() - 1; index >= 0; index--) {
-            if ("user".equals(messages.get(index).role())) {
-                return messages.get(index).content().trim();
-            }
-        }
-        return "";
-    }
 }

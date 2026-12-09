@@ -1,26 +1,32 @@
 """Publish an existing relation graph and its event vectors without rewriting the evidence store."""
 import argparse
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import sys
+import os
 from uuid import uuid4
 
 import numpy as np
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.causal import _database_settings, _story_root
 from app.dialogue.provider import EMBED_MODEL
 from app.dialogue.story_relations import published_relations, unit_vector
 
 
 def add_film(graph, pg, sha):
-    version, manifest = pg.execute("""SELECT c.version_key,v.manifest
+    current = pg.execute("""SELECT c.version_key,v.manifest
         FROM story_dialogue.current_version c JOIN story_dialogue.film_version v USING(version_key)
         WHERE c.source_sha256=%s""", (sha,)).fetchone()
+    if current is None:
+        raise ValueError(f"No published evidence for {sha[:12]}")
+    version, manifest = current
     if manifest.get("ready") != "1" or manifest.get("embedding_model") != EMBED_MODEL:
         raise ValueError("Film evidence is not ready in the expected embedding space")
     evidence = {ident: (start, end, body.strip()) for ident, start, end, body in pg.execute("""
@@ -46,10 +52,13 @@ def add_film(graph, pg, sha):
     for ident, (start, end, _) in indexed.items():
         vector = direct.get(ident)
         if vector is None:
-            matching = frames[bisect_left(starts, start):bisect_right(starts, end)]
+            matching = frames[bisect_left(starts, start):bisect_left(starts, end)]
             if not matching:
                 continue
-            vector = unit_vector(np.mean(matching, axis=0).astype("<f4").tobytes())
+            mean = np.mean(matching, axis=0)
+            if not mean.any():
+                continue
+            vector = unit_vector(mean.astype("<f4").tobytes())
         graph.execute("INSERT INTO graph_event_vector VALUES (?,?,?)", (sha, ident, vector.astype("<f4").tobytes()))
     graph.execute("INSERT INTO graph_publication VALUES (?,?,?)", (sha, version, EMBED_MODEL))
     return version
@@ -68,22 +77,25 @@ def main():
     options = conninfo_to_dict(dsn).get("options", "")
     readonly = make_conninfo(dsn, options=options + " -c default_transaction_read_only=on")
     versions = {}
-    with closing(sqlite3.connect(args.source.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as source, \
-            closing(sqlite3.connect(temporary)) as target, psycopg.connect(readonly) as pg:
-        source.backup(target)
-        with target:
-            target.executescript("""CREATE TABLE graph_publication(
-                film_sha TEXT PRIMARY KEY,version_key TEXT NOT NULL,embedding_model TEXT NOT NULL);
-                CREATE TABLE graph_event_vector(
-                    film_sha TEXT,raw_event_id TEXT,embedding BLOB NOT NULL,PRIMARY KEY(film_sha,raw_event_id));
-                """)
-            for (sha,) in target.execute("SELECT DISTINCT film_sha FROM events ORDER BY 1").fetchall():
-                versions[sha] = add_film(target, pg, sha)
-        if target.execute("PRAGMA integrity_check").fetchone() != ("ok",):
-            raise ValueError("Invalid relation snapshot")
-    if not versions or not all(published_relations(temporary, sha, version) for sha, version in versions.items()):
-        raise ValueError("Could not read the complete published relation snapshot")
-    temporary.rename(destination)
+    try:
+        with closing(sqlite3.connect(args.source.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(temporary)) as target, psycopg.connect(readonly) as pg:
+            source.backup(target)
+            with target:
+                target.executescript("""CREATE TABLE graph_publication(
+                    film_sha TEXT PRIMARY KEY,version_key TEXT NOT NULL,embedding_model TEXT NOT NULL);
+                    CREATE TABLE graph_event_vector(
+                        film_sha TEXT,raw_event_id TEXT,embedding BLOB NOT NULL,PRIMARY KEY(film_sha,raw_event_id));
+                    """)
+                for (sha,) in target.execute("SELECT DISTINCT film_sha FROM events ORDER BY 1").fetchall():
+                    versions[sha] = add_film(target, pg, sha)
+            if target.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                raise ValueError("Invalid relation snapshot")
+        if not versions or not all(published_relations(temporary, sha, version) for sha, version in versions.items()):
+            raise ValueError("Could not read the complete published relation snapshot")
+        os.link(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
     with destination.open("rb") as handle:
         print(json.dumps({"versions": versions, "sha256": hashlib.file_digest(handle, "sha256").hexdigest()}))
 

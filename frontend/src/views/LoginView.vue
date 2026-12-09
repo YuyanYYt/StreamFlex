@@ -3,6 +3,7 @@
 </template>
 
 <script setup>
+import { loginRedirect } from '@/utils/auth-session'
 import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AuthCard from '@/components/auth/AuthCard.vue'
@@ -26,10 +27,7 @@ async function submit(payload) {
       return
     }
 
-    const rawRedirect = route.query.redirect?.toString() || ''
-    const safeRedirect = rawRedirect.startsWith('/Flex') && !rawRedirect.startsWith('/Flex/admin')
-      ? rawRedirect
-      : '/Flex'
+    const safeRedirect = loginRedirect(route.query.redirect)
     router.push(safeRedirect)
   } catch (error) {
     // The store already exposes a user-facing error message for the form.

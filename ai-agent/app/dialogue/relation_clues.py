@@ -60,16 +60,18 @@ def normalize_kinship_query(question, graph):
 def kinship_sources(index, graph, question, vector, seeds, primary, *, allow_bridge=False):
     """Supplement the original event search, without displacing its events."""
     people = {key: entity for key, entity in getattr(graph, "entities", {}).items() if not entity.is_object}
-    events, witnesses, names, bridged = {}, {}, set(), None
+    events, witnesses, names = {}, {}, set()
+    relationships, bridges, mentioned_roles = set(), {}, set()
     for same, inverse in KINSHIP:
-        mentioned = next((a for a in same if a in question), None)
-        if not mentioned:
-            continue
-        prefix = question[:question.index(mentioned)]
+        prefixes = [question[:match.start()] for term in same for match in re.finditer(re.escape(term), question)]
+        if prefixes:
+            mentioned_roles.add(same)
         owners = [key for key, person in people.items()
-                  if any(re.search(re.escape(a) + r"\s*的?\s*$", prefix) for a in person.aliases)]
+                  if any(re.search(re.escape(a) + r"\s*的?\s*$", prefix)
+                         for prefix in prefixes for a in person.aliases)]
         if not owners:
             continue
+        relationships.update((owner, same) for owner in owners)
         relation_lines = []
         owners_names = {a for key in owners for a in people[key].aliases}
         # A reciprocal line can corroborate kinship; on its own it cannot identify the addressee.
@@ -92,7 +94,8 @@ def kinship_sources(index, graph, question, vector, seeds, primary, *, allow_bri
             shared = set(graph.entity_events.get(owners[0], ())) & set(graph.entity_events.get(target, ()))
             if any(event.id in shared for row in relation_lines
                    for event in index.overlapping("event", row.start_ms, row.end_ms)):
-                bridged = adjacent_status_event(index, graph, target)
+                bridges[(owners[0], same)] = adjacent_status_event(index, graph, target)
+    bridged = bridges.get(next(iter(relationships))) if len(relationships) == len(mentioned_roles) == 1 else None
     selected = list(events.values())[:6]
     if bridged:
         event, _ = bridged

@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Arrays;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
@@ -55,13 +57,18 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .exceptionHandling(exception -> exception.authenticationEntryPoint(new HttpStatusEntryPoint(UNAUTHORIZED)))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/ws/**").permitAll()
+                .requestMatchers("/ws/realtime").permitAll()
                 .requestMatchers("/actuator/health/**").permitAll()
                 .requestMatchers("/actuator/info", "/actuator/metrics", "/actuator/metrics/**").hasRole("ADMIN")
                 .requestMatchers("/images/**", "/media/streamflex-demo.mp4", "/uploads/posters/**", "/error").permitAll()
                 .requestMatchers("/media/**", "/uploads/**").denyAll()
-                .requestMatchers(HttpMethod.GET, "/api/home", "/api/media/**", "/api/rankings", "/api/vip", "/api/sections/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register", "/api/media/*/views", "/api/media/*/completions").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/home", "/api/media", "/api/media/*",
+                    "/api/media/*/comments", "/api/media/*/outline", "/api/media/*/stream/*", "/api/media/preview/*/stream",
+                    "/api/rankings", "/api/vip", "/api/sections/*", "/api/search/suggestions", "/api/search/semantic",
+                    "/api/story-ai/live-trace").permitAll()
+                .requestMatchers(HttpMethod.HEAD, "/api/media/*/stream/*", "/api/media/preview/*/stream").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register", "/api/assistant/chat",
+                    "/api/story-ai/chat", "/api/media/*/playback", "/api/media/*/views", "/api/media/*/completions").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
                 .requestMatchers(HttpMethod.POST, "/api/media/*/comments").authenticated()
                 .requestMatchers(HttpMethod.DELETE, "/api/media/*/comments/*").authenticated()
@@ -74,7 +81,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/recommendations/**").authenticated()
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/users/**").authenticated()
-                .anyRequest().permitAll()
+                .anyRequest().authenticated()
             )
             .addFilterBefore(requestRateLimitFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterAfter(tokenAuthenticationFilter, RequestRateLimitFilter.class)
@@ -84,6 +91,22 @@ public class SecurityConfig {
             );
 
         return http.build();
+    }
+
+    @Bean
+    @Profile("prod")
+    InitializingBean validateProductionAccess(AiProperties ai) {
+        return () -> {
+            String token = ai.getAgentToken();
+            if (token == null || token.isBlank() || token.startsWith("${")
+                || "replace-with-a-random-internal-token".equals(token)) {
+                throw new IllegalStateException("生产环境需要配置 AGENT_INTERNAL_TOKEN");
+            }
+            if (corsOrigins.isBlank() || corsOrigins.startsWith("${")
+                || Arrays.stream(corsOrigins.split(",")).noneMatch(origin -> !origin.isBlank())) {
+                throw new IllegalStateException("生产环境需要配置 CORS_ORIGINS");
+            }
+        };
     }
 
     @Bean

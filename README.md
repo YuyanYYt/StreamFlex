@@ -88,6 +88,8 @@ npm run dev:macos
 AI Agent 会自动读取被 Git 忽略的 `ai-agent/.env.local`。不要把真实 Key 写进
 `application.yml` 或提交到 Git；本地密钥文件建议保持 `chmod 600 ai-agent/.env.local`。
 
+本机一键启动会为 Java 和 Python 注入同一枚内部令牌，可通过启动环境中的 `AGENT_INTERNAL_TOKEN` 指定。分开启动时，需给两个进程设置相同的随机令牌。生产环境还需通过 `CORS_ORIGINS` 指定前端来源。实时追踪要求两端共享同一个剧情数据目录，分开部署时请为两端设置指向该目录的 `STORY_DATA_DIR` 绝对路径。
+
 如需单独调试某个服务，可使用：
 
 ```bash

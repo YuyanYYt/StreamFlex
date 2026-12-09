@@ -30,18 +30,21 @@ public class UserService {
     private final WatchHistoryRepository watchHistoryRepository;
     private final PasswordEncoder passwordEncoder;
     private final BootstrapProperties bootstrapProperties;
+    private final FileStorageService fileStorageService;
 
     public UserService(
         UserRepository userRepository,
         WatchHistoryRepository watchHistoryRepository,
         PasswordEncoder passwordEncoder,
         SeedDataService seedDataService,
-        BootstrapProperties bootstrapProperties
+        BootstrapProperties bootstrapProperties,
+        FileStorageService fileStorageService
     ) {
         this.userRepository = userRepository;
         this.watchHistoryRepository = watchHistoryRepository;
         this.passwordEncoder = passwordEncoder;
         this.bootstrapProperties = bootstrapProperties;
+        this.fileStorageService = fileStorageService;
         initializeSeedUsers(seedDataService);
     }
 
@@ -53,6 +56,10 @@ public class UserService {
     @Transactional(readOnly = true)
     public Optional<UserAccount> findActiveById(String userId) {
         return findById(userId).filter(user -> !user.isDisabled());
+    }
+
+    public Optional<UserRepository.AuthIdentity> findAuthIdentity(String userId) {
+        return userRepository.findAuthIdentity(userId);
     }
 
     @Transactional(readOnly = true)
@@ -147,7 +154,7 @@ public class UserService {
         user.updateProfile(
             request.nickname().trim(),
             normalizeNullable(request.phone()),
-            normalizeNullable(request.avatarUrl())
+            fileStorageService.resolveProfileAvatar(normalizeNullable(request.avatarUrl()), user.getAvatarUrl())
         );
         return userRepository.save(user);
     }
@@ -169,6 +176,10 @@ public class UserService {
     @Transactional
     public void updateHistory(String userId, String mediaId, double progressSeconds, double durationSeconds) {
         requireExistingUser(userId);
+        if (!Double.isFinite(progressSeconds) || !Double.isFinite(durationSeconds)
+            || progressSeconds < 0 || durationSeconds < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "播放进度与时长必须为有限的非负数");
+        }
         double normalizedDuration = durationSeconds > 0 ? durationSeconds : progressSeconds;
         double percent = normalizedDuration > 0
             ? Math.min(100.0, Math.max(0.0, progressSeconds / normalizedDuration * 100.0))

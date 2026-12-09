@@ -445,6 +445,7 @@ const screeningState = computed(() => {
 
 const playbackStore = useWatchStore()
 watch(playbackUrl, (url, previousUrl) => {
+  stopAmbilight()
   wasPlayingBeforeRenewal = Boolean(previousUrl && url && isPlaying.value)
   playbackStore.playbackUrl = url || ''
   videoDuration.value = 0
@@ -496,8 +497,10 @@ function handleLoadedMetadata(event) {
     pendingSeek = null
     resumedMediaId = mediaId
     seekTo(seconds, autoplay)
-  } else if (resumedMediaId === mediaId && currentTime.value > 0) {
-    video.currentTime = Math.min(currentTime.value, Math.max(0, video.duration - 0.5))
+  } else if (resumedMediaId === mediaId && Number.isFinite(currentTime.value) && currentTime.value > 0) {
+    video.currentTime = Number.isFinite(video.duration)
+      ? Math.min(currentTime.value, Math.max(0, video.duration - 0.5))
+      : currentTime.value
     if (wasPlayingBeforeRenewal) {
       wasPlayingBeforeRenewal = false
       video.play().catch(() => {})
@@ -507,7 +510,7 @@ function handleLoadedMetadata(event) {
   if (mediaId && resumedMediaId !== mediaId) {
     resumedMediaId = mediaId
     const start = Number(props.startSeconds) || 0
-    if (start > 3 && (!video.duration || start < video.duration - 5)) {
+    if (Number.isFinite(start) && start > 3 && (!video.duration || start < video.duration - 5)) {
       video.currentTime = start
       toastStore.show({
         title: '继续观看',
@@ -604,6 +607,7 @@ function handleEnded(event) {
 }
 
 function seekTo(seconds, autoplay = false) {
+  if (!Number.isFinite(seconds)) return
   const video = videoRef.value
   if (!video || video.readyState < 1) {
     pendingSeek = { seconds, autoplay }

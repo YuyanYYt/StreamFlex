@@ -1,10 +1,15 @@
 package com.streamflex.backend.service;
 
+import java.security.DigestInputStream;
+import java.util.HashMap;
+import java.util.Map;
 import com.streamflex.backend.config.StorageProperties;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import org.springframework.core.io.ClassPathResource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,6 +24,7 @@ public class MediaSourceResolver {
     static final String UPLOADED_VIDEO_PREFIX = "/uploads/videos/";
 
     private final StorageProperties storageProperties;
+    private final Map<String, Path> packagedMedia = new HashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
 
     public MediaSourceResolver(StorageProperties storageProperties) {
@@ -51,6 +57,9 @@ public class MediaSourceResolver {
             throw new IllegalArgumentException("视频地址不合法：" + videoUrl);
         }
         if (!Files.isRegularFile(resolved)) {
+            if (videoUrl.startsWith("/media/") && relative.matches("[A-Za-z0-9_/-]+\\.(mp4|webm)")) {
+                return packagedSource(relative);
+            }
             throw new IllegalArgumentException("找不到本地视频文件：" + videoUrl);
         }
         try {
@@ -61,6 +70,33 @@ public class MediaSourceResolver {
             return new Source("", realPath.toString());
         } catch (IOException exception) {
             throw new IllegalArgumentException("无法读取本地视频文件：" + videoUrl, exception);
+        }
+    }
+
+    private synchronized Source packagedSource(String name) {
+        try {
+            ClassPathResource resource = new ClassPathResource("static/media/" + name);
+            if (!resource.exists()) throw new IllegalArgumentException("找不到内置视频");
+            Path cached = packagedMedia.get(name);
+            if (cached != null && Files.isRegularFile(cached)) return new Source("", cached.toString());
+            Path directory = Path.of(storageProperties.rootPath(), "videos", ".bundled").toAbsolutePath().normalize();
+            Files.createDirectories(directory);
+            Path temp = Files.createTempFile(directory, "demo-", ".part");
+            try {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                try (var input = new DigestInputStream(resource.getInputStream(), digest)) {
+                    Files.copy(input, temp, StandardCopyOption.REPLACE_EXISTING);
+                }
+                String filename = HexFormat.of().formatHex(digest.digest()) + name.substring(name.lastIndexOf('.'));
+                Path published = directory.resolve(filename);
+                Files.move(temp, published, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                packagedMedia.put(name, published);
+                return new Source("", published.toString());
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException | NoSuchAlgorithmException error) {
+            throw new IllegalArgumentException("无法读取内置视频", error);
         }
     }
 

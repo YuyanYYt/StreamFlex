@@ -41,6 +41,22 @@ class MigrationUpgradeTests {
                 )
                 """);
             statement.executeUpdate("""
+                INSERT INTO knowledge_documents (
+                    id, upload_url, media_id, checksum, source_filename, title, summary, plot, metadata_json,
+                    analysis_model, embedding_model, embedding_dimensions, created_at, updated_at
+                ) SELECT 'kb-older', '/uploads/videos/older.mp4', media_id, checksum, source_filename, title,
+                    summary, plot, metadata_json, analysis_model, embedding_model, embedding_dimensions,
+                    created_at, TIMESTAMP '2000-01-01 00:00:00' FROM knowledge_documents WHERE id='kb-old'
+                """);
+            statement.executeUpdate("""
+                INSERT INTO knowledge_chunks (
+                    id, knowledge_id, media_id, sequence_number, start_seconds, end_seconds, title, content,
+                    embedding_json, embedding_model, embedding_dimensions
+                ) SELECT 'chunk-older', 'kb-older', media_id, sequence_number, start_seconds, end_seconds,
+                    title, content, embedding_json, embedding_model, embedding_dimensions
+                    FROM knowledge_chunks WHERE id='chunk-old'
+                """);
+            statement.executeUpdate("""
                 INSERT INTO comments (id, media_id, user_id, nickname, content, base_like_count, created_at, status)
                 VALUES ('comment-old', 'movie-1', 'user-1', '老用户', '旧评论', 3, CURRENT_TIMESTAMP, 'VISIBLE')
                 """);
@@ -68,6 +84,18 @@ class MigrationUpgradeTests {
                 assertTrue(row.next());
                 assertNull(row.getString("parent_id"));
                 assertEquals("旧评论", row.getString("content"));
+            }
+            try (ResultSet row = statement.executeQuery(
+                "SELECT d.media_id, c.media_id, c.content FROM knowledge_documents d "
+                  + "JOIN knowledge_chunks c ON c.knowledge_id=d.id WHERE d.id='kb-older'")) {
+                assertTrue(row.next());
+                assertNull(row.getString(1));
+                assertNull(row.getString(2));
+                assertEquals("开场：旧数据", row.getString(3));
+            }
+            try (ResultSet row = statement.executeQuery("SELECT id FROM knowledge_documents WHERE media_id='movie-1'")) {
+                assertTrue(row.next());
+                assertEquals("kb-old", row.getString(1));
             }
             try (ResultSet row = statement.executeQuery("SELECT COUNT(*) FROM video_index_jobs")) {
                 assertTrue(row.next());

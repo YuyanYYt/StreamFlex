@@ -45,18 +45,31 @@ public class VideoAnalysisService {
         this.executor = executor;
     }
 
-    public MediaAnalysisResponse queue(String mediaId) {
+    private final java.util.Set<String> runningMedia = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public synchronized MediaAnalysisResponse queue(String mediaId) {
         if (!aiProperties.isConfigured()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "请先配置 ARK_API_KEY 并启动 Python AI Agent");
         }
         MediaItem media = contentService.requireMedia(mediaId);
         MediaAnalysisEntity analysis = analysisRepository.findById(mediaId)
             .orElseGet(() -> new MediaAnalysisEntity(mediaId));
+        if (runningMedia.contains(mediaId)) {
+            return toResponse(analysis);
+        }
         analysis.markQueued();
-        analysisRepository.save(analysis);
+        analysis = analysisRepository.save(analysis);
         try {
-            executor.execute(() -> analyze(media));
+            runningMedia.add(mediaId);
+            executor.execute(() -> {
+                try {
+                    analyze(media);
+                } finally {
+                    runningMedia.remove(mediaId);
+                }
+            });
         } catch (RejectedExecutionException exception) {
+            runningMedia.remove(mediaId);
             analysis.markFailed("视频分析队列已满");
             analysisRepository.save(analysis);
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "视频分析队列已满，请稍后重试");
@@ -87,7 +100,7 @@ public class VideoAnalysisService {
         MediaAnalysisEntity analysis = analysisRepository.findById(media.id())
             .orElseGet(() -> new MediaAnalysisEntity(media.id()));
         analysis.markProcessing();
-        analysisRepository.save(analysis);
+        analysis = analysisRepository.save(analysis);
 
         try {
             MediaSourceResolver.Source source = mediaSourceResolver.resolve(media.videoUrl());

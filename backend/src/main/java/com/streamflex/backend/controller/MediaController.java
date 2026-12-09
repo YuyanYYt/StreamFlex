@@ -101,8 +101,8 @@ public class MediaController {
 
     /** AI outline built at ingestion time: summary, chapter navigation and highlights. */
     @GetMapping("/{mediaId}/outline")
-    public MediaOutlineResponse getOutline(@PathVariable String mediaId) {
-        contentService.requirePublicMedia(mediaId);
+    public MediaOutlineResponse getOutline(@PathVariable String mediaId, Authentication authentication) {
+        contentService.requireAccessibleMedia(mediaId, resolveUser(authentication));
         return ragKnowledgeService.outline(mediaId);
     }
 

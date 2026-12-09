@@ -1,5 +1,10 @@
 package com.streamflex.backend.service;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.nio.file.StandardOpenOption;
+import java.util.Base64;
+import java.net.URI;
 import com.streamflex.backend.config.StorageProperties;
 import com.streamflex.backend.dto.UploadResponse;
 import jakarta.annotation.PostConstruct;
@@ -63,7 +68,16 @@ public class FileStorageService {
 
     public StoredUpload storeVideoForValidation(MultipartFile file) {
         validateVideo(file);
-        return store(file, videoDirectory, "/uploads/videos/");
+        String type = file.getContentType().toLowerCase(Locale.ROOT);
+        String extension = switch (type) {
+            case "video/mp4" -> ".mp4";
+            case "video/webm" -> ".webm";
+            default -> extractExtension(file.getOriginalFilename());
+        };
+        if (!Set.of(".mp4", ".webm").contains(extension)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请上传 MP4 或 WEBM 视频");
+        }
+        return store(file, videoDirectory, "/uploads/videos/", extension, type);
     }
 
     public void validateVideo(MultipartFile file) {
@@ -94,13 +108,12 @@ public class FileStorageService {
         }
     }
 
-    private StoredUpload store(MultipartFile file, Path targetDirectory, String publicPrefix) {
-        return store(file, targetDirectory, publicPrefix, extractExtension(file.getOriginalFilename()), file.getContentType());
-    }
-
     private StoredUpload store(MultipartFile file, Path targetDirectory, String publicPrefix, String extension, String contentType) {
         String filename = UUID.randomUUID().toString().replace("-", "") + extension;
         Path targetPath = targetDirectory.resolve(filename).normalize();
+        if (!targetDirectory.equals(targetPath.getParent())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "文件名无效");
+        }
 
         long size = file.getSize();
         try {
@@ -141,10 +154,69 @@ public class FileStorageService {
         return originalFilename.substring(originalFilename.lastIndexOf('.')).toLowerCase(Locale.ROOT);
     }
 
+    String resolveProfileAvatar(String value, String previous) {
+        if (value == null) return null;
+        if (!value.startsWith("data:")) {
+            if (value.equals(previous) && value.matches("/uploads/posters/avatar-[0-9a-f-]+\\.(jpg|png|webp)")) return value;
+            if (value.length() <= 2048) {
+                try {
+                    URI uri = URI.create(value);
+                    if (("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                        && uri.getHost() != null && uri.getUserInfo() == null) return value;
+                } catch (IllegalArgumentException ignored) { }
+            }
+            throw invalidAvatar();
+        }
+        int comma = value.indexOf(',');
+        if (comma < 0 || !value.substring(0, comma).matches("data:image/(png|jpeg|webp);base64")
+            || value.length() - comma > 2_796_205) throw invalidAvatar();
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(value.substring(comma + 1));
+        } catch (IllegalArgumentException invalid) {
+            throw invalidAvatar();
+        }
+        if (bytes.length == 0 || bytes.length > 2 * 1024 * 1024) throw invalidAvatar();
+        String mime = value.substring(5, value.indexOf(';'));
+        PosterFormat format;
+        try {
+            format = validatePoster(bytes, mime);
+        } catch (ResponseStatusException invalid) {
+            throw invalidAvatar();
+        }
+        String name = "avatar-" + UUID.randomUUID() + format.extension();
+        Path destination = posterDirectory.resolve(name);
+        try {
+            Files.write(destination, bytes, StandardOpenOption.CREATE_NEW);
+        } catch (IOException error) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "头像保存失败", error);
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_ROLLED_BACK) deleteStoredFile(destination);
+                    }
+                });
+        }
+        return "/uploads/posters/" + name;
+    }
+
+    private ResponseStatusException invalidAvatar() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供有效的 JPG、PNG、WEBP 头像（不超过 2MB）或 HTTP(S) 图片地址");
+    }
+
     private PosterFormat validatePoster(MultipartFile file) {
         try {
-            byte[] bytes = file.getBytes();
-            String type = file.getContentType().toLowerCase(Locale.ROOT);
+            return validatePoster(file.getBytes(), file.getContentType().toLowerCase(Locale.ROOT));
+        } catch (IOException error) {
+            throw invalidPoster();
+        }
+    }
+
+    private PosterFormat validatePoster(byte[] bytes, String type) {
+        try {
             if ("image/svg+xml".equals(type)) {
                 validateSvg(bytes);
                 return new PosterFormat(".svg", type);

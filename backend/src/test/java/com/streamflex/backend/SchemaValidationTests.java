@@ -10,6 +10,8 @@ import org.springframework.test.context.ActiveProfiles;
     "spring.datasource.password=",
     "spring.jpa.hibernate.ddl-auto=validate",
     "streamflex.ai.enabled=false",
+    "streamflex.ai.agent-token=isolated-schema-test-token",
+    "streamflex.security.cors-origins=http://localhost:5173",
     "streamflex.payment.mock-enabled=false",
     "streamflex.security.secret=schema-validation-jwt-secret-at-least-32-bytes",
     "streamflex.payment.webhook-secret=schema-validation-webhook-secret",

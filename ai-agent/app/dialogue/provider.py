@@ -251,12 +251,17 @@ class Provider:
                     raise ArkError(response.status_code, "NonJSON", "Invalid Ark event stream") from exc
                 if not isinstance(chunk, dict):
                     raise ArkError(response.status_code, "NonJSON", "Invalid Ark event stream")
-                if chunk.get("error") or not isinstance(chunk.get("choices", []), list):
+                choices = chunk.get("choices")
+                if chunk.get("error"):
                     return response, chunk
+                if choices is not None and not isinstance(choices, list):
+                    raise ArkError(response.status_code, "Incomplete", "Invalid Ark choices")
                 for key in ("id", "model", "usage"):
                     if chunk.get(key):
                         data[key] = chunk[key]
-                for choice in chunk.get("choices", []):
+                for choice in choices or []:
+                    if not isinstance(choice, dict) or not isinstance(choice.get("delta") or {}, dict):
+                        raise ArkError(response.status_code, "Incomplete", "Invalid Ark choice")
                     finish_reason = choice.get("finish_reason") or finish_reason
                     content = (choice.get("delta") or {}).get("content")
                     if isinstance(content, str) and content:
@@ -311,7 +316,7 @@ class Provider:
                         data = None
                 if not isinstance(data, dict):
                     raise ArkError(response.status_code, "NonJSON", "Unexpected Ark response", entry["request_id"], retry_after)
-                if response.is_error or "error" in data:
+                if response.is_error or data.get("error"):
                     details = data.get("error")
                     error = details if isinstance(details, dict) else {"message": details}
                     message = str(error.get("message") or response.reason_phrase)
@@ -322,8 +327,11 @@ class Provider:
                 if not matches_returned_model(model, actual):
                     raise ArkError(response.status_code, "ModelMismatch", f"Unexpected returned model: {actual}", entry["request_id"])
                 entry.update(actual_model=actual, request_id=entry["request_id"] or data.get("id", ""), usage=data.get("usage", {}))
-                if route == "chat/completions" and data.get("choices"):
-                    entry["finish_reason"] = data["choices"][0].get("finish_reason")
+                if route == "chat/completions":
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                        raise ArkError(response.status_code, "Incomplete", "Reply contained no choice", entry["request_id"])
+                    entry["finish_reason"] = choices[0].get("finish_reason")
                 if index_embedding:
                     _recover_index_embedding(generation)
                 return data, entry["request_id"], time.monotonic() - all_started
@@ -417,10 +425,11 @@ class Provider:
             del payload["response_format"]
             reply, req_id, seconds = self._send("chat/completions", payload, stage)
         choice = reply["choices"][0]
-        text = choice["message"].get("content") or ""
+        message = choice.get("message")
+        text = message.get("content") if isinstance(message, dict) else None
         if isinstance(text, list):
-            text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
-        if (not text.strip() or choice.get("finish_reason") in ("length", "content_filter")
+            text = "".join(part["text"] for part in text if isinstance(part, dict) and isinstance(part.get("text"), str))
+        if (not isinstance(text, str) or not text.strip() or choice.get("finish_reason") in ("length", "content_filter")
                 or (streamed and choice.get("finish_reason") != "stop")):
             raise ArkError(200, "Incomplete", "Reply content was empty or truncated", req_id)
         return {"text": text, "request_id": req_id, "model": reply["model"], "seconds": seconds,

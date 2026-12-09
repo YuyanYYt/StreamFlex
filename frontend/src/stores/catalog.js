@@ -16,6 +16,7 @@ export const useCatalogStore = defineStore('catalog', {
     hasMore: false,
     loading: false,
     loadingMore: false,
+    loadError: '',
     availableGenres: [],
     availableYears: [],
     availableRegions: [],
@@ -51,6 +52,7 @@ export const useCatalogStore = defineStore('catalog', {
         this.loading = true
       }
 
+      this.loadError = ''
       const sequence = ++this.requestSequence
       const targetPage = append ? this.page + 1 : 1
 
@@ -79,6 +81,14 @@ export const useCatalogStore = defineStore('catalog', {
         this.availableYears = data.availableYears
         this.availableRegions = data.availableRegions
         return data
+      } catch {
+        if (sequence !== this.requestSequence) return
+        this.loadError = append ? '更多片目暂时无法加载' : '片库暂时无法加载'
+        if (!append) {
+          this.items = []
+          this.total = 0
+          this.hasMore = false
+        }
       } finally {
         if (sequence === this.requestSequence) {
           this.loading = false

@@ -9,6 +9,16 @@ import org.springframework.data.repository.query.Param;
 
 public interface UserRepository extends JpaRepository<UserAccount, String> {
 
+    interface AuthIdentity {
+        String getId();
+        String getEmail();
+        String getNickname();
+        boolean isAdmin();
+    }
+
+    @Query("select u.id as id, u.email as email, u.nickname as nickname, u.admin as admin from UserAccount u where u.id = :id and u.disabled = false")
+    Optional<AuthIdentity> findAuthIdentity(@Param("id") String id);
+
     Optional<UserAccount> findByEmailIgnoreCase(String email);
 
     boolean existsByEmailIgnoreCase(String email);

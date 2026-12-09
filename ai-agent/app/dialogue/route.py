@@ -294,7 +294,7 @@ class Index:
         return sorted({r.id: r for r in inside}.values(), key=lambda r: (r.start_ms, r.end_ms, r.id))
 
     def center(self, ref, hint, at):
-        if isinstance(at, (int, float)) and not isinstance(at, bool) and ref.start_ms - 1000 <= at <= ref.end_ms + 1000:
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and max(0, ref.start_ms - 1000) <= at <= ref.end_ms + 1000:
             return max(0, min(self.duration - 1, round(at)))
         candidates = [r for r in self.raw if r.start_ms < ref.end_ms + 1500 and r.end_ms >= ref.start_ms - 1500]
         words = terms(hint)
@@ -398,7 +398,7 @@ def review_targets(index, entries, targets, *, user_times=(), origins=None, ques
         hint = str(target.get("hint", ""))
         row = entries[target["ref"]]
         mode = target.get("mode")
-        if mode not in {"frames", "audio", "video"}:
+        if mode not in ("frames", "audio", "video"):
             mode = "video" if row.kind == "clip" else "frames"
         at = target.get("at_ms")
         if getattr(row,"kind",None) in SUMMARIES and row.end_ms-row.start_ms>12000:
@@ -760,7 +760,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         gap = str(decision.get("gap", ""))
         priority = decision.get("gap_priority", "critical")
         weak = unsupported_findings(current_claims, entries, priority)
-        if (action in {"local", "search"} and priority in {"none", "optional"} and not weak and
+        if (action in {"local", "search"} and priority in ("none", "optional") and not weak and
                 any(c.get("importance") == "core" for c in current_claims)):
             action = "answer"
         targets = [t for t in list_field(decision,"targets") if isinstance(t, dict) and isinstance(t.get("ref"),str)
@@ -770,7 +770,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
         # Do not finalize on chapter/scene paraphrases or on an uninspected frame alone.
         # Expand their actual source interval whenever the decision gives us a valid anchor.
         if action in {"partial", "answer"} and decision.get("gap_priority") == "critical":
-            if targets and "review" in allowed and any(t.get("mode") in {"audio","video","frames"} for t in targets):
+            if targets and "review" in allowed and any(t.get("mode") in ("audio", "video", "frames") for t in targets):
                 action = "review"
             elif targets and "local" in allowed:
                 action = "local"
@@ -796,7 +796,7 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
             # A ready answer may include a secondary-source detail that the gate
             # did not ground. Only force an expansion if it can show new originals.
             # An explicit critical gap or a required media inspection keeps its route.
-            if (anchors and priority in {"none", "optional"} and
+            if (anchors and priority in ("none", "optional") and
                     all(c["status"] in {"direct", "inferred"} for c in weak) and
                     any(c not in weak and c.get("importance") == "core" for c in current_claims)):
                 fresh = []
@@ -859,9 +859,9 @@ def run(db_path, media_path, question, model, output_dir, provider, *, gate_mode
                 if require_audio and all(t.get("mode") != "audio" for t in targets):
                     # Independent audio review preserves tone even when the service decodes silent video frames.
                     first = {**targets[0], "mode": "audio"}
-                    visual = next((t for t in targets if t.get("mode") in {"video", "frames"}), None)
+                    visual = next((t for t in targets if t.get("mode") in ("video", "frames")), None)
                     targets = [first, visual or {**targets[0], "mode": "video"}] if require_visual else [first, *targets[1:]]
-                if require_visual and not any(t.get("mode") in {"video","frames"} for t in targets):
+                if require_visual and not any(t.get("mode") in ("video", "frames") for t in targets):
                     if require_audio:
                         targets = [targets[0], {**targets[0], "mode": "frames"}]
                     else:

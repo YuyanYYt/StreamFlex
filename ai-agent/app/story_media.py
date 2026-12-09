@@ -1,18 +1,65 @@
 """Resolve the catalog's original film for local clipping during story chat."""
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import tempfile
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+import av
+
 PROJECT = Path(__file__).resolve().parents[2]
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts", ".flv", ".mpeg", ".mpg"}
+
+DEMUX_OPTIONS = {"format_whitelist": "mov,matroska,webm,avi,mpegts,flv,mpeg", "protocol_whitelist": "file"}
+
+
+class AgentInputError(ValueError):
+    """An Agent input failed validation before a provider operation."""
+
+
+@contextmanager
+def open_media(path):
+    try:
+        with av.open(str(path), options=DEMUX_OPTIONS) as container:
+            yield container
+    except (av.FFmpegError, FileNotFoundError) as exc:
+        raise AgentInputError("影片文件不可读取或媒体格式无效") from exc
+
+
+def allowed_media_roots():
+    configured = os.getenv("STREAMFLEX_ALLOWED_MEDIA_ROOTS", "").strip()
+    if configured:
+        return [Path(item.strip()).expanduser().resolve() for item in configured.split(os.pathsep) if item.strip()]
+    return [(PROJECT / "backend/storage/videos").resolve(), (PROJECT / "backend/src/main/resources/static/media").resolve()]
+
+
+def local_media_path(raw, roots):
+    try:
+        path = Path(raw).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AgentInputError("无法从媒体目录读取当前影片") from exc
+    if (not path.is_file() or path.suffix.lower() not in VIDEO_SUFFIXES
+            or not any(path.is_relative_to(root) for root in roots)):
+        raise AgentInputError("无法从媒体目录读取当前影片")
+    return path
+
+
+def remote_metadata(directory):
+    try:
+        meta = json.loads((directory / "source.json").read_text())
+        if isinstance(meta, dict) and isinstance(meta.get("digest"), str) and re.fullmatch(r"[0-9a-f]{64}", meta["digest"]):
+            return meta
+    except (OSError, ValueError):
+        pass
+    return {}
 
 
 def story_source(local_path: str, video_url: str, *, indexed_only: bool = False,
@@ -22,27 +69,29 @@ def story_source(local_path: str, video_url: str, *, indexed_only: bool = False,
     if not local_path:
         if indexed_only:
             directory = _remote_directory(video_url)
-            try:
-                metadata = json.loads((directory / "source.json").read_text())
-                key = metadata["digest"]
-                if len(key) == 64 and all(character in "0123456789abcdef" for character in key):
-                    cached = directory / (key + ".mp4")
-                    if cached.is_file() and (playback_digest is None or key == playback_digest):
-                        return _remote_source(video_url) if revalidate else cached
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+            key = remote_metadata(directory).get("digest")
+            if key and (playback_digest is None or key == playback_digest):
+                cached = directory / (key + ".mp4")
+                if cached.is_file():
+                    return _remote_source(video_url) if revalidate else cached
             from .causal import INDEX_NOT_READY, IndexNotReady
 
             raise IndexNotReady(INDEX_NOT_READY)
         return _remote_source(video_url)
-    configured = os.getenv("STREAMFLEX_ALLOWED_MEDIA_ROOTS", "")
-    roots = ([Path(item).expanduser() for item in configured.split(os.pathsep) if item]
-             if configured else [PROJECT / "backend/storage/videos", PROJECT / "backend/src/main/resources/static/media"])
-    path = Path(local_path).resolve(strict=True)
-    if (not path.is_file() or path.suffix.lower() not in VIDEO_SUFFIXES
-            or not any(path.is_relative_to(root.resolve()) for root in roots)):
-        raise ValueError("无法从媒体目录读取当前影片")
-    return path
+    return local_media_path(local_path, allowed_media_roots())
+
+
+def public_address(raw):
+    ip = ipaddress.ip_address(raw)
+    if isinstance(ip, ipaddress.IPv6Address):
+        # Transition prefixes can encode a destination outside the IPv6 global-unicast policy.
+        if ip.ipv4_mapped:
+            return public_address(ip.ipv4_mapped)
+        if ip in ipaddress.IPv6Network("64:ff9b::/96") or ip in ipaddress.IPv6Network("64:ff9b:1::/48"):
+            return False
+        if ip.sixtofour or ip.teredo:
+            return False
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
 def _public_connection(url: str):
@@ -51,12 +100,13 @@ def _public_connection(url: str):
         raise ValueError("远程影片地址无效")
     port = parts.port or (443 if parts.scheme == "https" else 80)
     addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
-    if not addresses or any(not ipaddress.ip_address(item[4][0]).is_global for item in addresses):
+    if not addresses or any(not public_address(item[4][0]) for item in addresses):
         raise ValueError("远程影片需要使用可公开访问的媒体地址")
     # Pin the connection to an address checked above, including on each redirect.
     sock = socket.create_connection((addresses[0][4][0], port), timeout=30)
-    connection = http.client.HTTPConnection(parts.hostname, port=port, timeout=30)
     try:
+        factory = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        connection = factory(parts.hostname, port=port, timeout=30)
         if parts.scheme == "https":
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parts.hostname)
         connection.sock = sock
@@ -77,11 +127,11 @@ def _remote_source(url: str) -> Path:
     with (directory / "source.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         meta_file = directory / "source.json"
-        meta = json.loads(meta_file.read_text()) if meta_file.is_file() else {}
+        meta = remote_metadata(directory)
         cached = directory / (meta.get("digest", "") + ".mp4")
         headers = {}
         if cached.is_file():
-            if meta.get("etag") and not meta["etag"].startswith("W/"):
+            if isinstance(meta.get("etag"), str) and meta["etag"] and not meta["etag"].startswith("W/"):
                 headers["If-None-Match"] = meta["etag"]
         current_url = url
         for _ in range(6):
@@ -111,9 +161,7 @@ def _remote_source(url: str) -> Path:
                             output.write(chunk)
                             digest.update(chunk)
                     # Restrict demuxers: a remote playlist must never direct ffmpeg to local files.
-                    import av
-                    with av.open(str(tmp), options={"format_whitelist": "mov,matroska,webm,avi,mpegts,flv,mpeg",
-                                                    "protocol_whitelist": "file"}) as container:
+                    with open_media(tmp) as container:
                         if not container.streams.video:
                             raise ValueError("远程文件中没有可回看的视频")
                     key = digest.hexdigest()
@@ -127,6 +175,8 @@ def _remote_source(url: str) -> Path:
                     return path
                 finally:
                     tmp.unlink(missing_ok=True)
+            except http.client.HTTPException as exc:
+                raise AgentInputError("远程影片传输或媒体格式无效") from exc
             finally:
                 connection.close()
         raise ValueError("远程影片重定向次数过多")

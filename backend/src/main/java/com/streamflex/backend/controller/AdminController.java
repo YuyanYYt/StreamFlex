@@ -1,5 +1,7 @@
 package com.streamflex.backend.controller;
 
+import com.streamflex.backend.security.MultipartUploadFilter;
+import jakarta.servlet.http.HttpServletRequest;
 import com.streamflex.backend.dto.ActionResponse;
 import com.streamflex.backend.dto.AdminCommentPageResponse;
 import com.streamflex.backend.dto.AdminCommentStatusRequest;
@@ -153,7 +155,7 @@ public class AdminController {
         synchronized (contentService) {
             requireAdmin(authentication);
             AdminMediaView media = adminService.createMedia(request);
-            realtimeEventService.publishMediaChanged("created", media.id());
+            realtimeEventService.publishMediaChanged("created", media.id(), false);
             return media;
         }
     }
@@ -166,8 +168,9 @@ public class AdminController {
     ) {
         synchronized (contentService) {
             requireAdmin(authentication);
+            boolean wasPublic = contentService.findPublicMedia(mediaId).isPresent();
             AdminMediaView media = adminService.updateMedia(mediaId, request);
-            realtimeEventService.publishMediaChanged("updated", media.id());
+            realtimeEventService.publishMediaChanged("updated", media.id(), wasPublic);
             return media;
         }
     }
@@ -176,8 +179,9 @@ public class AdminController {
     public ActionResponse deleteMedia(@PathVariable String mediaId, Authentication authentication) {
         synchronized (contentService) {
             requireAdmin(authentication);
+            boolean wasPublic = contentService.findPublicMedia(mediaId).isPresent();
             adminService.deleteMedia(mediaId);
-            realtimeEventService.publishMediaChanged("deleted", mediaId);
+            realtimeEventService.publishMediaChanged("deleted", mediaId, wasPublic);
             return new ActionResponse("内容已删除");
         }
     }
@@ -189,9 +193,10 @@ public class AdminController {
     }
 
     @PostMapping(value = "/uploads/video", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public UploadResponse uploadVideo(@RequestParam("file") MultipartFile file, Authentication authentication) {
+    public UploadResponse uploadVideo(@RequestParam("file") MultipartFile file, Authentication authentication,
+                                      HttpServletRequest request) {
         requireAdmin(authentication);
-        return validatedVideoUploadService.uploadAndIndex(file);
+        return validatedVideoUploadService.uploadAndIndex(file, () -> MultipartUploadFilter.releaseStoredUpload(request));
     }
 
     /**

@@ -31,6 +31,23 @@ class PaymentConcurrencyTests {
     @Autowired
     private VipPlanRepository planRepository;
 
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @Test
+    void expiredLocalOrderCanBeReplacedAndRepeatedCheckoutGrantsVipOnce() {
+        String user = "u-demo";
+        String key = "legacy-vip-" + java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        var initial = paymentService.createOrder(user, new CreatePaymentOrderRequest(PaymentService.DEFAULT_PLAN_ID), key);
+        jdbc.update("update payment_orders set expires_at = ? where id = ?", java.sql.Timestamp.from(
+            java.time.Instant.now().minusSeconds(10)), initial.id());
+        var paid = paymentService.purchaseDefaultPlanForLocalUi(user);
+        assertEquals("EXPIRED", paymentService.getOrder(user, initial.id()).status());
+        assertEquals(paid.getVipExpireAt(), paymentService.purchaseDefaultPlanForLocalUi(user).getVipExpireAt());
+        assertEquals(1, jdbc.queryForObject(
+            "select count(*) from payment_orders where user_id=? and status='PAID'", Integer.class, user));
+    }
+
     @Test
     void atomicReservationNeverOversellsUnderConcurrency() throws Exception {
         String planId = "limited-concurrency";

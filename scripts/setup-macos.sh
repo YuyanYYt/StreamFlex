@@ -93,22 +93,15 @@ if ! command -v java >/dev/null 2>&1 || ! command -v mvn >/dev/null 2>&1; then
   exit 1
 fi
 
-JAVA_VERSION="$(java -XshowSettings:properties -version 2>&1 | awk -F'= ' '/^[[:space:]]*java.version =/ { print $2; exit }')"
-JAVA_MAJOR="${JAVA_VERSION%%.*}"
-if [[ "${JAVA_MAJOR}" == "1" ]]; then
-  JAVA_REST="${JAVA_VERSION#*.}"
-  JAVA_MAJOR="${JAVA_REST%%.*}"
-fi
-if [[ -z "${JAVA_MAJOR}" || "${JAVA_MAJOR}" -lt 17 ]]; then
+JAVA_VERSION="$(java -XshowSettings:properties -version 2>&1 | awk -F'= ' '/^[[:space:]]*java.version =/ { version = $2 } END { print version }')"
+if [[ ! "${JAVA_VERSION}" =~ ^(1\.)?([0-9]+)([.+_-]|$) ]] || (( 10#${BASH_REMATCH[2]} < 17 )); then
   echo "[StreamFlex] 当前 Java ${JAVA_VERSION:-unknown} 不满足 JDK 17+ 要求。" >&2
   exit 1
 fi
 
-MAVEN_VERSION="$(mvn -version 2>&1 | awk 'NR == 1 { print $3 }')"
-MAVEN_MAJOR="${MAVEN_VERSION%%.*}"
-MAVEN_REST="${MAVEN_VERSION#*.}"
-MAVEN_MINOR="${MAVEN_REST%%.*}"
-if [[ -z "${MAVEN_MAJOR}" || "${MAVEN_MAJOR}" -lt 3 || ( "${MAVEN_MAJOR}" -eq 3 && "${MAVEN_MINOR}" -lt 9 ) ]]; then
+MAVEN_VERSION="$(mvn -B -Dstyle.color=never -version 2>&1 | awk '/^Apache Maven / { version = $3 } END { print version }')"
+if [[ ! "${MAVEN_VERSION}" =~ ^([0-9]+)\.([0-9]+)([.+_-]|$) ]] ||
+    (( 10#${BASH_REMATCH[1]} < 3 || (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} < 9) )); then
   echo "[StreamFlex] 当前 Maven ${MAVEN_VERSION:-unknown} 不满足 Maven 3.9+ 要求。" >&2
   exit 1
 fi

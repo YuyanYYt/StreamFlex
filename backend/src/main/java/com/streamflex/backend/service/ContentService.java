@@ -33,7 +33,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.HashMap;
+import java.util.stream.Collectors;
+import org.springframework.transaction.annotation.Transactional;
 import java.util.stream.Stream;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -53,9 +55,6 @@ public class ContentService {
     private final CommentLikeRepository commentLikeRepository;
     private final EngagementService engagementService;
     private final Map<String, MediaItem> mediaById = new ConcurrentHashMap<>();
-    private final Map<String, CopyOnWriteArrayList<CommentItem>> commentsByMedia = new ConcurrentHashMap<>();
-    private final Map<String, CommentItem> commentsById = new ConcurrentHashMap<>();
-    private final Map<String, Set<String>> likedUserIdsByComment = new ConcurrentHashMap<>();
 
     public ContentService(
         SeedDataService seedDataService,
@@ -85,13 +84,6 @@ public class ContentService {
         if (commentRecordRepository.count() == 0) {
             commentRecordRepository.saveAll(seedDataService.commentItems().stream().map(CommentRecordEntity::from).toList());
         }
-        commentRecordRepository.findAll().stream()
-            .map(CommentRecordEntity::toModel)
-            .forEach(this::cacheComment);
-        commentLikeRepository.findAll().forEach(like ->
-            likedUserIdsByComment.computeIfAbsent(like.getCommentId(), ignored -> ConcurrentHashMap.newKeySet())
-                .add(like.getUserId())
-        );
     }
 
     public HomeResponse getHome() {
@@ -154,7 +146,7 @@ public class ContentService {
             total,
             normalizedPage,
             normalizedPageSize,
-            normalizedPage * normalizedPageSize < total,
+            (long) normalizedPage * normalizedPageSize < total,
             items,
             genres,
             years,
@@ -185,7 +177,7 @@ public class ContentService {
             total,
             normalizedPage,
             normalizedPageSize,
-            normalizedPage * normalizedPageSize < total,
+            (long) normalizedPage * normalizedPageSize < total,
             paginate(sourceItems, normalizedPage, normalizedPageSize).stream().map(this::toMediaSummary).toList()
         );
     }
@@ -230,22 +222,29 @@ public class ContentService {
     public List<CommentResponse> getComments(String mediaId, UserAccount userAccount, String sort) {
         requirePublicMedia(mediaId);
         String currentUserId = userAccount == null ? null : userAccount.getId();
+        List<CommentItem> visible = visibleComments(mediaId);
+        Map<String, Set<String>> likes = commentLikeRepository.findByCommentIdIn(
+            visible.stream().map(CommentItem::id).toList()
+        ).stream().collect(Collectors.groupingBy(CommentLikeEntity::getCommentId,
+            Collectors.mapping(CommentLikeEntity::getUserId, Collectors.toSet())));
         Comparator<CommentItem> newestFirst = Comparator.comparing(CommentItem::createdAt).reversed();
         Comparator<CommentItem> order = "hot".equalsIgnoreCase(sort)
-            ? Comparator.comparingInt(this::effectiveLikeCount).reversed().thenComparing(newestFirst)
+            ? Comparator.comparingInt((CommentItem item) -> item.likeCount() + likes.getOrDefault(item.id(), Set.of()).size())
+                .reversed().thenComparing(newestFirst)
             : newestFirst;
-        return visibleComments(mediaId).stream()
-            .sorted(order)
-            .map(commentItem -> toCommentResponse(commentItem, currentUserId))
+        return visible.stream().sorted(order)
+            .map(item -> toCommentResponse(item, currentUserId, likes.getOrDefault(item.id(), Set.of())))
             .toList();
     }
 
+    @Transactional
     public CommentResponse addComment(String mediaId, UserAccount userAccount, String content) {
         return addComment(mediaId, userAccount, content, null);
     }
 
+    @Transactional
     public CommentResponse addComment(String mediaId, UserAccount userAccount, String content, String parentId) {
-        requirePublicMedia(mediaId);
+        lockMedia(mediaId, true);
         String rootId = null;
         String replyToNickname = null;
         if (StringUtils.hasText(parentId)) {
@@ -267,11 +266,12 @@ public class ContentService {
             replyToNickname
         );
         commentRecordRepository.save(CommentRecordEntity.from(commentItem));
-        cacheComment(commentItem);
-        return toCommentResponse(commentItem, userAccount.getId());
+        return toCommentResponse(commentItem, userAccount.getId(), Set.of());
     }
 
+    @Transactional
     public void deleteComment(String mediaId, String commentId, UserAccount userAccount) {
+        lockMedia(mediaId, false);
         CommentItem commentItem = requireComment(mediaId, commentId);
         if (!commentItem.userId().equals(userAccount.getId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "只能删除自己的评论");
@@ -279,40 +279,40 @@ public class ContentService {
         removeComment(commentItem);
     }
 
+    @Transactional
     public CommentItem deleteCommentAsAdmin(String commentId) {
-        CommentItem commentItem = commentsById.get(commentId);
-        if (commentItem == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
-        }
+        String mediaId = commentRecordRepository.findMediaId(commentId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在"));
+        lockMedia(mediaId, false);
+        CommentItem commentItem = requireComment(mediaId, commentId);
         removeComment(commentItem);
         return commentItem;
     }
 
+    @Transactional
     public CommentItem updateCommentStatusAsAdmin(String commentId, CommentStatus status) {
-        CommentItem commentItem = commentsById.get(commentId);
-        if (commentItem == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
-        }
+        String mediaId = commentRecordRepository.findMediaId(commentId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在"));
+        lockMedia(mediaId, false);
+        CommentItem commentItem = requireComment(mediaId, commentId);
 
         CommentItem updated = commentItem.withStatus(status);
-        replaceComment(updated);
+        commentRecordRepository.save(CommentRecordEntity.from(updated));
         return updated;
     }
 
+    @Transactional
     public CommentResponse setCommentLike(String mediaId, String commentId, UserAccount userAccount, boolean shouldLike) {
-        requirePublicMedia(mediaId);
+        lockMedia(mediaId, true);
         CommentItem commentItem = requireVisibleComment(mediaId, commentId);
-        Set<String> likedUsers = likedUserIdsByComment.computeIfAbsent(commentId, ignored -> ConcurrentHashMap.newKeySet());
         if (shouldLike) {
-            if (likedUsers.add(userAccount.getId())) {
-                commentLikeRepository.save(new CommentLikeEntity(commentId, userAccount.getId()));
-            }
+            commentLikeRepository.save(new CommentLikeEntity(commentId, userAccount.getId()));
         } else {
-            if (likedUsers.remove(userAccount.getId())) {
-                commentLikeRepository.deleteByCommentIdAndUserId(commentId, userAccount.getId());
-            }
+            commentLikeRepository.deleteByCommentIdAndUserId(commentId, userAccount.getId());
         }
-        return toCommentResponse(commentItem, userAccount.getId());
+        Set<String> likedUsers = commentLikeRepository.findByCommentIdIn(List.of(commentId)).stream()
+            .map(CommentLikeEntity::getUserId).collect(Collectors.toSet());
+        return toCommentResponse(commentItem, userAccount.getId(), likedUsers);
     }
 
     public RankingResponse getRankings() {
@@ -384,11 +384,11 @@ public class ContentService {
     }
 
     public long countComments() {
-        return commentsById.size();
+        return commentRecordRepository.count();
     }
 
     public long countCommentsForMedia(String mediaId) {
-        return commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()).size();
+        return commentRecordRepository.countByMediaId(mediaId);
     }
 
     public long countVisibleCommentsForMedia(String mediaId) {
@@ -397,8 +397,8 @@ public class ContentService {
 
     /** Visible comments, excluding replies whose root comment is hidden or gone. */
     private List<CommentItem> visibleComments(String mediaId) {
-        List<CommentItem> comments = commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>())
-            .stream()
+        List<CommentItem> comments = commentRecordRepository.findAllByMediaId(mediaId).stream()
+            .map(CommentRecordEntity::toModel)
             .filter(comment -> comment.status().isVisible())
             .toList();
         Set<String> visibleRootIds = comments.stream()
@@ -408,10 +408,6 @@ public class ContentService {
         return comments.stream()
             .filter(comment -> comment.parentId() == null || visibleRootIds.contains(comment.parentId()))
             .toList();
-    }
-
-    private int effectiveLikeCount(CommentItem commentItem) {
-        return commentItem.likeCount() + likedUserIdsByComment.getOrDefault(commentItem.id(), Set.of()).size();
     }
 
     private double resolveResumeSeconds(String mediaId, UserAccount userAccount) {
@@ -428,7 +424,7 @@ public class ContentService {
     }
 
     public List<CommentItem> listAllComments() {
-        return commentsById.values().stream()
+        return commentRecordRepository.findAll().stream().map(CommentRecordEntity::toModel)
             .sorted(Comparator.comparing(CommentItem::createdAt).reversed())
             .toList();
     }
@@ -511,24 +507,23 @@ public class ContentService {
         return updated;
     }
 
+    @Transactional
     public void deleteMedia(String mediaId) {
-        requireMedia(mediaId);
-        List<CommentItem> mediaComments = List.copyOf(commentsByMedia.getOrDefault(mediaId, new CopyOnWriteArrayList<>()));
-        mediaRecordRepository.deleteById(mediaId);
+        lockMedia(mediaId, false);
+        commentLikeRepository.deleteForMedia(mediaId);
+        commentRecordRepository.deleteByMediaId(mediaId);
         engagementService.purgeMedia(mediaId);
-        mediaComments.forEach(comment -> {
-            commentLikeRepository.deleteByCommentId(comment.id());
-            commentRecordRepository.deleteById(comment.id());
-        });
+        mediaRecordRepository.deleteById(mediaId);
         afterCommit(() -> {
             mediaById.remove(mediaId);
             mediaAnalyticsService.purgeMedia(mediaId);
-            mediaComments.forEach(comment -> {
-                commentsById.remove(comment.id());
-                likedUserIdsByComment.remove(comment.id());
-            });
-            commentsByMedia.remove(mediaId);
         });
+    }
+
+    private void lockMedia(String mediaId, boolean requirePublic) {
+        mediaRecordRepository.findLockedById(mediaId)
+            .filter(media -> !requirePublic || media.toModel().status().isPubliclyVisible())
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在"));
     }
 
     private void afterCommit(Runnable updateCache) {
@@ -583,6 +578,14 @@ public class ContentService {
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在"));
     }
 
+    public MediaItem requireAccessibleMedia(String mediaId, UserAccount user) {
+        MediaItem media = requirePublicMedia(mediaId);
+        if (requiresVip(media) && (user == null || !user.isVipActive())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "此视频需要有效的会员资格");
+        }
+        return media;
+    }
+
     boolean requiresVip(MediaItem media) {
         return media.vipOnly() || (media.videoUrl().startsWith(MediaSourceResolver.UPLOADED_VIDEO_PREFIX)
             && mediaRecordRepository.existsByVideoUrlAndIdNotAndVipOnlyAndStatus(
@@ -591,48 +594,17 @@ public class ContentService {
     }
 
     public int countCommentsByUser(String userId) {
-        return commentsByMedia.values().stream()
-            .flatMap(List::stream)
-            .mapToInt(comment -> comment.userId().equals(userId) ? 1 : 0)
-            .sum();
+        return commentRecordRepository.countByUserId(userId);
     }
 
-    private void cacheComment(CommentItem commentItem) {
-        commentsByMedia.computeIfAbsent(commentItem.mediaId(), ignored -> new CopyOnWriteArrayList<>()).add(commentItem);
-        commentsById.put(commentItem.id(), commentItem);
-    }
-
-    private void replaceComment(CommentItem updatedComment) {
-        CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.computeIfAbsent(updatedComment.mediaId(), ignored -> new CopyOnWriteArrayList<>());
-        comments.removeIf(item -> item.id().equals(updatedComment.id()));
-        comments.add(updatedComment);
-        commentsById.put(updatedComment.id(), updatedComment);
-        commentRecordRepository.save(CommentRecordEntity.from(updatedComment));
-    }
-
-    private void removeComment(CommentItem commentItem) {
-        CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.get(commentItem.mediaId());
-        if (comments != null) {
-            if (commentItem.parentId() == null) {
-                // Deleting a root comment removes its whole thread.
-                comments.stream()
-                    .filter(item -> commentItem.id().equals(item.parentId()))
-                    .toList()
-                    .forEach(this::removeSingleComment);
-            }
+    private void removeComment(CommentItem comment) {
+        List<String> ids = new ArrayList<>();
+        if (comment.parentId() == null) {
+            ids.addAll(commentRecordRepository.findReplyIds(comment.id()));
         }
-        removeSingleComment(commentItem);
-    }
-
-    private void removeSingleComment(CommentItem commentItem) {
-        CopyOnWriteArrayList<CommentItem> comments = commentsByMedia.get(commentItem.mediaId());
-        if (comments != null) {
-            comments.removeIf(item -> item.id().equals(commentItem.id()));
-        }
-        commentsById.remove(commentItem.id());
-        likedUserIdsByComment.remove(commentItem.id());
-        commentLikeRepository.deleteByCommentId(commentItem.id());
-        commentRecordRepository.deleteById(commentItem.id());
+        ids.add(comment.id());
+        commentLikeRepository.deleteByCommentIdIn(ids);
+        commentRecordRepository.deleteAllByIdInBatch(ids);
     }
 
     private MediaSummaryView toMediaSummary(MediaItem mediaItem) {
@@ -676,8 +648,9 @@ public class ContentService {
             .thenComparing(byRank());
     }
 
-    private Comparator<MediaItem> byViews() {
-        return Comparator.comparingLong((MediaItem item) -> resolveViewCount(item)).reversed()
+    Comparator<MediaItem> byViews() {
+        Map<String, Long> views = new HashMap<>();
+        return Comparator.comparingLong((MediaItem item) -> views.computeIfAbsent(item.id(), id -> resolveViewCount(item))).reversed()
             .thenComparing(Comparator.comparingDouble(MediaItem::rankScore).reversed());
     }
 
@@ -726,11 +699,12 @@ public class ContentService {
     }
 
     private <T> List<T> paginate(List<T> items, int page, int pageSize) {
-        int fromIndex = Math.max(0, (page - 1) * pageSize);
-        if (fromIndex >= items.size()) {
+        long offset = (long) (page - 1) * pageSize;
+        if (offset >= items.size()) {
             return List.of();
         }
-        int toIndex = Math.min(items.size(), fromIndex + pageSize);
+        int fromIndex = (int) offset;
+        int toIndex = (int) Math.min(items.size(), offset + pageSize);
         return items.subList(fromIndex, toIndex);
     }
 
@@ -746,11 +720,9 @@ public class ContentService {
     }
 
     private CommentItem requireComment(String mediaId, String commentId) {
-        CommentItem commentItem = commentsById.get(commentId);
-        if (commentItem == null || !commentItem.mediaId().equals(mediaId)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在");
-        }
-        return commentItem;
+        return commentRecordRepository.findById(commentId).map(CommentRecordEntity::toModel)
+            .filter(comment -> comment.mediaId().equals(mediaId))
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评论不存在"));
     }
 
     private CommentItem requireVisibleComment(String mediaId, String commentId) {
@@ -761,8 +733,7 @@ public class ContentService {
         return commentItem;
     }
 
-    private CommentResponse toCommentResponse(CommentItem commentItem, String currentUserId) {
-        Set<String> likedUsers = likedUserIdsByComment.getOrDefault(commentItem.id(), Set.of());
+    private CommentResponse toCommentResponse(CommentItem commentItem, String currentUserId, Set<String> likedUsers) {
         boolean ownedByCurrentUser = currentUserId != null && currentUserId.equals(commentItem.userId());
         boolean likedByMe = currentUserId != null && likedUsers.contains(currentUserId);
         return viewMapper.toCommentResponse(

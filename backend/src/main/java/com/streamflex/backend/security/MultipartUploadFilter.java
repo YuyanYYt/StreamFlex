@@ -34,6 +34,8 @@ public class MultipartUploadFilter extends OncePerRequestFilter {
     private static final RequestMatcher VIDEO = PATHS.matcher(HttpMethod.POST, "/api/admin/uploads/video");
     private static final RequestMatcher VIDEO_JOB = PATHS.matcher(HttpMethod.POST, "/api/admin/uploads/video/jobs");
 
+    private static final String RELEASE_RESERVATION = MultipartUploadFilter.class.getName() + ".release";
+
     private final MultipartConfigElement multipartConfig;
     private final Path storageRoot;
     private final int maxConcurrent;
@@ -107,10 +109,19 @@ public class MultipartUploadFilter extends OncePerRequestFilter {
             reject(response, failure, "上传存储剩余空间不足");
             return;
         }
+        request.setAttribute(RELEASE_RESERVATION, (Runnable) () -> release(temporaryStore, destinationStore, bytes));
         try {
             chain.doFilter(request, response);
         } finally {
-            release(temporaryStore, destinationStore, bytes);
+            releaseStoredUpload(request);
+        }
+    }
+
+    /** Called after multipart storage succeeds, or by the filter on any earlier exit. */
+    public static void releaseStoredUpload(HttpServletRequest request) {
+        if (request.getAttribute(RELEASE_RESERVATION) instanceof Runnable release) {
+            request.removeAttribute(RELEASE_RESERVATION);
+            release.run();
         }
     }
 

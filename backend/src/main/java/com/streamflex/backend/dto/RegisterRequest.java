@@ -11,6 +11,7 @@ public record RegisterRequest(
     String nickname,
     @Email(message = "请输入正确的邮箱")
     @NotBlank(message = "邮箱不能为空")
+    @Size(max = 190, message = "邮箱不能超过 190 个字符")
     String email,
     @NotBlank(message = "密码不能为空")
     @Size(min = 8, max = 32, message = "密码长度需在 8 到 32 个字符之间")

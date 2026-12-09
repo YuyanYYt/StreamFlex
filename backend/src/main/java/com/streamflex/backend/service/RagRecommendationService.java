@@ -34,7 +34,7 @@ public class RagRecommendationService {
         int limit = requestedLimit == null ? 5 : Math.max(1, Math.min(requestedLimit, 10));
         List<RagKnowledgeService.RagEvidence> evidence = ragKnowledgeService.retrieve(
             query,
-            Math.max(12, limit * 4)
+            Math.max(12, limit * 4), user != null && user.isVipActive()
         );
         if (evidence.isEmpty()) {
             return new RagRecommendationResponse(

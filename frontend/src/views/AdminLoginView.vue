@@ -65,6 +65,7 @@
 </template>
 
 <script setup>
+import { loginRedirect } from '@/utils/auth-session'
 import { onMounted, reactive } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -81,8 +82,7 @@ const form = reactive({
 })
 
 function resolveAdminRedirect() {
-  const raw = route.query.redirect?.toString() || ''
-  return raw.startsWith('/Flex/admin') && raw !== '/Flex/admin/login' ? raw : '/Flex/admin'
+  return loginRedirect(route.query.redirect, 'admin')
 }
 
 onMounted(async () => {

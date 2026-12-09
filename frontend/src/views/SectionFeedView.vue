@@ -1,6 +1,6 @@
 <template>
   <WorksArchive :title="sectionData?.title || '精选专区'" heading="Curated Collections." label="SELECTED WORKS &amp; WORLDS"
-    :description="sectionData?.description" :items="loading ? [] : items" :total="sectionData?.total || 0" :layout="displayView" :loading="loading">
+    :description="sectionData?.description" :items="loading ? [] : items" :total="sectionData?.total || 0" :layout="displayView" :loading="loading" :error="loadError">
     <template #toolbar>
       <div v-if="items.length" class="section-feed-toolbar">
         <p>共收录 <strong>{{ sectionData?.total || items.length }}</strong> 部影片</p>
@@ -58,6 +58,10 @@ watch(
     if (!sectionId) {
       return
     }
+    sectionData.value = null
+    items.value = []
+    hasMore.value = false
+    page.value = 1
     await fetchSection(sectionId.toString())
     await nextTick()
     reconnectObserver()

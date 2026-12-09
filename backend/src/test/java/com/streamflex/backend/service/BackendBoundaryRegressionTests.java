@@ -48,7 +48,8 @@ class BackendBoundaryRegressionTests {
         when(plans.existsById(PaymentService.DEFAULT_PLAN_ID)).thenReturn(true);
         var properties = new PaymentProperties();
         properties.setMockEnabled(true);
-        var service = new PaymentService(plans, orders, mock(PaymentEventRepository.class), properties, users, new ObjectMapper());
+        var service = new PaymentService(plans, orders, mock(PaymentEventRepository.class), properties, users, new ObjectMapper(),
+            mock(org.springframework.transaction.PlatformTransactionManager.class));
         var order = new PaymentOrderEntity("expired", "u-test", PaymentService.DEFAULT_PLAN_ID, "key", 100, "CNY",
             "mock", Instant.now().minusSeconds(120), Instant.now().minusSeconds(1));
         when(orders.findLockedById("expired")).thenReturn(Optional.of(order));
@@ -109,7 +110,7 @@ class BackendBoundaryRegressionTests {
         when(repository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         var encoder = new BCryptPasswordEncoder(4);
         var users = new UserService(repository, mock(WatchHistoryRepository.class), encoder,
-            mock(SeedDataService.class), new BootstrapProperties());
+            mock(SeedDataService.class), new BootstrapProperties(), mock(FileStorageService.class));
         var request = new RegisterRequest("测试用户", "chinese@example.test", "汉".repeat(25), null);
         var error = assertThrows(ResponseStatusException.class, () -> users.register(request));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
@@ -145,6 +146,23 @@ class BackendBoundaryRegressionTests {
             assertTrue(violations.stream().anyMatch(error -> error.getPropertyPath().toString().equals("region")));
             assertTrue(factory.getValidator().validate(media("Valid", "中国大陆")).isEmpty());
         }
+    }
+
+    @Test
+    void paginationAndHistoryRejectInvalidNumericBoundaries() {
+        var content = content(mock(MediaRecordRepository.class));
+        content.createMedia(media("Fixture", "中国大陆"));
+        var page = content.getCatalog(null, null, null, null, null, null, Integer.MAX_VALUE, 48);
+        assertTrue(page.items().isEmpty());
+        assertFalse(page.hasMore());
+
+        var repository = mock(UserRepository.class);
+        when(repository.existsById("u-admin")).thenReturn(true);
+        var history = mock(WatchHistoryRepository.class);
+        var users = new UserService(repository, history, mock(BCryptPasswordEncoder.class),
+            mock(SeedDataService.class), new BootstrapProperties(), mock(FileStorageService.class));
+        assertBadRequest(() -> users.updateHistory("u-admin", "film", 1.0, Double.POSITIVE_INFINITY));
+        verifyNoInteractions(history);
     }
 
     private FileStorageService storage() throws Exception {

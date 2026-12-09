@@ -699,7 +699,11 @@ function persistPosition() {
     offsetY: fromBottom ? Math.max(VIEWPORT_MARGIN, height - BUBBLE_SIZE - y) : y
   }
   storedAnchor.value = anchor
-  localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(anchor))
+  try {
+    localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(anchor))
+  } catch {
+    // Keep the position in this tab when browser storage is unavailable.
+  }
 }
 
 function resolveAnchoredPosition(anchor) {

@@ -18,7 +18,9 @@ public class ValidatedVideoUploadService {
         this.videoIndexService = videoIndexService;
     }
 
-    public UploadResponse uploadAndIndex(MultipartFile file) {
-        return videoIndexService.awaitUpload(videoIndexService.submitUpload(file).jobId());
+    public UploadResponse uploadAndIndex(MultipartFile file, Runnable onStored) {
+        String jobId = videoIndexService.submitUpload(file).jobId();
+        onStored.run();
+        return videoIndexService.awaitUpload(jobId);
     }
 }

@@ -1,5 +1,7 @@
 package com.streamflex.backend.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.streamflex.backend.config.AiProperties;
 import com.streamflex.backend.dto.AiCitation;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,7 +24,10 @@ public class AiAgentClient {
 
     private final RestClient restClient;
     private final RestClient storyRestClient;
-    private final Semaphore requestSlots;
+    private static final Logger log = LoggerFactory.getLogger(AiAgentClient.class);
+    private final Semaphore interactiveSlots;
+    private final Semaphore storySlots;
+    private final Semaphore indexingSlots;
     private final ObjectMapper objectMapper;
 
     public AiAgentClient(AiProperties properties, ObjectMapper objectMapper) {
@@ -41,41 +46,45 @@ public class AiAgentClient {
         storyFactory.setConnectTimeout(Duration.ofSeconds(3));
         storyFactory.setReadTimeout(Duration.ofSeconds(Math.max(5, properties.getStoryReadTimeoutSeconds())));
         this.storyRestClient = builder.requestFactory(storyFactory).build();
-        this.requestSlots = new Semaphore(Math.max(1, properties.getMaxConcurrentRequests()), true);
+        int capacity = Math.max(1, properties.getMaxConcurrentRequests());
+        int reserved = Math.max(1, capacity / 4);
+        this.interactiveSlots = new Semaphore(Math.max(1, capacity - 2 * reserved), true);
+        this.storySlots = capacity >= 2 ? new Semaphore(reserved, true) : interactiveSlots;
+        this.indexingSlots = capacity >= 3 ? new Semaphore(reserved, true) : interactiveSlots;
         this.objectMapper = objectMapper;
     }
 
     public AgentChatResponse chat(String systemPrompt, List<AgentChatMessage> messages) {
-        return execute("/v1/chat", new AgentChatRequest(systemPrompt, messages), AgentChatResponse.class);
+        return execute(interactiveSlots, "/v1/chat", new AgentChatRequest(systemPrompt, messages), AgentChatResponse.class);
     }
 
     public AgentStoryResponse storyChat(AgentStoryRequest request) {
-        return execute("/v1/story-chat", request, AgentStoryResponse.class);
+        return execute(storySlots, "/v1/story-chat", request, AgentStoryResponse.class);
     }
 
     public AgentVideoAnalysisResponse analyzeVideo(AgentVideoAnalysisRequest request) {
-        return execute("/v1/analyze-video", request, AgentVideoAnalysisResponse.class);
+        return execute(indexingSlots, "/v1/analyze-video", request, AgentVideoAnalysisResponse.class);
     }
 
     public AgentRecommendationResponse recommend(AgentRecommendationRequest request) {
-        return execute("/v1/recommend", request, AgentRecommendationResponse.class);
+        return execute(interactiveSlots, "/v1/recommend", request, AgentRecommendationResponse.class);
     }
 
     public AgentVectorizeResponse vectorize(List<String> texts) {
-        return execute("/v1/vectorize", new AgentVectorizeRequest(texts, null), AgentVectorizeResponse.class);
+        return execute(interactiveSlots, "/v1/vectorize", new AgentVectorizeRequest(texts, null), AgentVectorizeResponse.class);
     }
 
     public AgentVectorizeResponse vectorizeLocal(List<String> texts, int dimensions) {
-        return execute("/v1/vectorize", new AgentVectorizeRequest(texts, dimensions), AgentVectorizeResponse.class);
+        return execute(interactiveSlots, "/v1/vectorize", new AgentVectorizeRequest(texts, dimensions), AgentVectorizeResponse.class);
     }
 
     /** Queues understanding, chunking and embedding of one video on the agent. */
     public AgentIndexJobResponse submitIndexJob(AgentIndexVideoRequest request) {
-        return execute("/v1/index-jobs", request, AgentIndexJobResponse.class);
+        return execute(indexingSlots, "/v1/index-jobs", request, AgentIndexJobResponse.class);
     }
 
     public AgentIndexJobResponse submitStoryIndexJob(AgentStoryIndexRequest request) {
-        return execute("/v1/story-index-jobs", request, AgentIndexJobResponse.class);
+        return execute(indexingSlots, "/v1/story-index-jobs", request, AgentIndexJobResponse.class);
     }
 
     /** Polls an index job. Cheap, so it does not occupy a model request slot. */
@@ -105,11 +114,12 @@ public class AiAgentClient {
             }
             throw new AgentUnavailableException(extractAgentError(exception));
         } catch (Exception exception) {
-            throw new AgentUnavailableException("AI Agent 不可用：" + exception.getMessage());
+            log.warn("AI Agent transport failed for {}", path, exception);
+            throw new AgentUnavailableException("AI Agent 暂时不可用");
         }
     }
 
-    private <T> T execute(String path, Object request, Class<T> responseType) {
+    private <T> T execute(Semaphore requestSlots, String path, Object request, Class<T> responseType) {
         boolean acquired = false;
         try {
             acquired = requestSlots.tryAcquire(2, TimeUnit.SECONDS);
@@ -135,6 +145,10 @@ public class AiAgentClient {
                 String retryAfter = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
                 throw new ChatRateLimitedException(extractAgentError(exception), retryAfter);
             }
+            if ((request instanceof AgentChatRequest || request instanceof AgentStoryRequest)
+                && (exception.getStatusCode().value() == 400 || exception.getStatusCode().value() == 422)) {
+                throw new ResponseStatusException(exception.getStatusCode(), "AI 请求参数不正确");
+            }
             if (request instanceof AgentStoryRequest && exception.getStatusCode().value() == 409) {
                 throw new StoryIndexNotReadyException(extractAgentError(exception));
             }
@@ -143,7 +157,8 @@ public class AiAgentClient {
             Thread.currentThread().interrupt();
             throw new AgentUnavailableException("AI Agent 请求被中断");
         } catch (Exception exception) {
-            throw new AgentUnavailableException("AI Agent 不可用：" + exception.getMessage());
+            log.warn("AI Agent transport failed for {}", path, exception);
+            throw new AgentUnavailableException("AI Agent 暂时不可用");
         } finally {
             if (acquired) {
                 requestSlots.release();
@@ -169,7 +184,7 @@ public class AiAgentClient {
 
     public record AgentStoryRequest(
         String mediaId, String title, String localPath, String videoUrl, Integer anchorSeconds, List<AgentChatMessage> messages,
-        String playbackDigest
+        String playbackDigest, String runId
     ) {}
 
     public record AgentStoryResponse(String reply, String model, List<AiCitation> citations) {}

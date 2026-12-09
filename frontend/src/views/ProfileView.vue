@@ -76,6 +76,7 @@ async function loadAll() {
 onMounted(loadAll)
 
 const refreshProfile = debounceRefresh(() => {
+  if (route.name !== 'profile' || !authStore.isAuthenticated) return
   profileStore.fetchProfile().catch(() => {})
   if (activeTab.value === 'favorites') {
     profileStore.fetchFavorites().catch(() => {})
@@ -98,6 +99,7 @@ useRealtimeRefresh((event) => {
 watch(
   () => route.query.tab,
   async (tab) => {
+    if (route.name !== 'profile' || !authStore.isAuthenticated) return
     try {
       if (tab === 'favorites') {
         await profileStore.fetchFavorites()

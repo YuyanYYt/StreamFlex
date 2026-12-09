@@ -21,7 +21,7 @@ public class KnowledgeDocumentEntity {
     @Column(name = "upload_url", length = 1000, nullable = false)
     private String uploadUrl;
 
-    @Column(length = 64)
+    @Column(length = 64, unique = true)
     private String mediaId;
 
     @Column(length = 128, nullable = false)

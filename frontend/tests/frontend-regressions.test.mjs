@@ -14,7 +14,7 @@ function deferred() {
 function loadStore(path, http) {
   const source = read(path).replace(/^import .*\n/gm, '')
     .replace(/export const \w+ =/, 'globalThis.config =')
-  const context = { http, defineStore: (_id, config) => config }
+  const context = { http, setTimeout, clearTimeout, defineStore: (_id, config) => config }
   vm.runInNewContext(source, context)
   return Object.assign(context.config.state(), context.config.actions)
 }
@@ -171,7 +171,7 @@ test('history requests are serialized and a failed old write does not block a ne
 test('a completed upload cannot overwrite a different editor context', async () => {
   const pending = deferred()
   const context = {
-    form: { title: 'A', videoUrl: 'a.mp4' }, editorGeneration: 1,
+    form: { title: 'A', videoUrl: 'a.mp4' }, editorGeneration: 1, editorController: new AbortController(),
     editorBusy: { value: false }, videoPending: { value: false }, videoUploadInfo: { value: null },
     validateVideoFile: () => {}, readVideoMetadata: async () => ({}),
     adminStore: { uploadVideo: () => pending.promise }, applyAiMetadata: () => [],
@@ -181,16 +181,92 @@ test('a completed upload cannot overwrite a different editor context', async () 
   const upload = context.upload({ target: { files: [{}], value: '' } })
   await tick()
   context.editorGeneration += 1
+  context.videoPending.value = true // A new upload has already started in B.
   context.form = { title: 'B', videoUrl: 'b.mp4' }
   pending.resolve({ url: 'new-a.mp4' })
   await upload
   assert.equal(context.form.videoUrl, 'b.mp4')
   assert.equal(context.videoUploadInfo.value, null)
-  assert.equal(context.videoPending.value, false)
+  assert.equal(context.videoPending.value, true)
 })
 
 test('publishing cannot bypass an active upload by submitting the form', async () => {
   const context = { editorBusy: { value: true } }
   vm.runInNewContext(functionSource('components/admin/AdminUploadsPanel.vue', 'saveMedia') + ';globalThis.save = saveMedia', context)
   await context.save({ submitter: { value: 'publish' } })
+})
+
+test('moderation and analytics only accept the current result and loading state', async () => {
+  for (const [method, field, busy] of [['fetchComments', 'commentsPage', 'commentsLoading'],
+    ['fetchMediaAnalytics', 'mediaAnalytics', 'mediaAnalyticsLoading']]) {
+    const requests = []
+    const store = loadStore('stores/admin.js', { get() {
+      const req = deferred()
+      requests.push(req)
+      return req.promise
+    } })
+    const previous = store[method]('A')
+    const next = store[method]('B')
+    requests[0].resolve({ data: 'A' })
+    await previous
+    assert.equal(store[busy], true)
+    assert.notEqual(store[field], 'A')
+    requests[1].resolve({ data: 'B' })
+    await next
+    assert.equal(store[field], 'B')
+    assert.equal(store[busy], false)
+  }
+})
+
+test('aborting a pending index observer immediately stops the delay and the next GET', async () => {
+  let reads = 0
+  const store = loadStore('stores/admin.js', { get: () => { reads++ } })
+  const controller = new AbortController()
+  const pending = store.waitForIndexJob('job', () => {}, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(reads, 0)
+})
+
+test('views and completions coalesce per film while independent films can progress', async () => {
+  for (const method of ['trackView', 'trackCompletion']) {
+    const requests = []
+    const store = loadStore('stores/watch.js', { post(url) {
+      const req = deferred()
+      requests.push({ ...req, url })
+      return req.promise
+    } })
+    const results = [store[method]('A'), store[method]('A'), store[method]('B')]
+    assert.equal(requests.length, 2)
+    requests[1].resolve({ data: 'B' })
+    requests[0].resolve({ data: 'A' })
+    assert.deepEqual(await Promise.all(results), ['A', 'A', 'B'])
+  }
+})
+
+test('comment failures retain a playable detail and expose a separately retryable error', async () => {
+  let unavailable = true
+  const store = loadStore('stores/watch.js', { get: async url => {
+    if (url.endsWith('/comments') && unavailable) throw new Error('offline')
+    return { data: url.endsWith('/comments') ? [{ id: 'comment' }] : { media: { id: 'A' } } }
+  } })
+  await store.fetchMedia('A')
+  assert.equal(store.detail.media.id, 'A')
+  assert.ok(store.commentsError)
+  unavailable = false
+  await store.fetchComments('A')
+  assert.equal(store.commentsError, '')
+  assert.equal(store.comments[0].id, 'comment')
+})
+
+test('missing duration metadata cannot create a duration label or history write', () => {
+  const format = vm.runInNewContext('(' + functionSource('components/admin/AdminUploadsPanel.vue', 'formatDuration') + ')')
+  assert.equal(format(Infinity), '')
+  assert.equal(format(NaN), '')
+  assert.equal(format(3630), '1:00:30')
+  const handle = vm.runInNewContext('(' + functionSource('views/WatchView.vue', 'handleProgress') + ')', {
+    authStore: { isAuthenticated: true }, watchStore: { detail: { media: { id: 'A' } } }
+  })
+  handle({ target: { duration: Infinity, currentTime: 1 } })
+  handle({ target: { duration: 1000, currentTime: NaN } })
 })

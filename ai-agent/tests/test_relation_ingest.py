@@ -65,6 +65,15 @@ class RelationIngestTests(unittest.TestCase):
         self.assertEqual(result.entities, ())
         self.assertFalse(provider.mock_calls)
 
+    def test_provider_account_error_aborts_relation_build(self):
+        event = ("event:0", 0, 2000, "当班人员交接。", None)
+        observed = {"event:0": [("person", "玛拉", "交接"), ("person", "杰罗", "当班")]}
+        provider = Mock()
+        provider.chat.side_effect = ArkError(403, "Forbidden", "Account is unavailable")
+        with TemporaryDirectory() as folder, self.assertRaises(ArkError):
+            prepare_entity_layer((event,), observed, provider, "fixture", Path(folder) / "relations.sqlite3", map)
+        provider.embed.assert_not_called()
+
     def test_filter_and_batch_by_kind_keep_originals_after_truncation(self):
         event = ("event:0", 0, 2000, "事件正文", None)
         people = [("person", f"角色代号{n}", "参加") for n in range(10)]

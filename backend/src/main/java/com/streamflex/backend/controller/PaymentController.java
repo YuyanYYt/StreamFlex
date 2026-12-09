@@ -58,7 +58,7 @@ public class PaymentController {
         @RequestHeader(value = "X-Payment-Signature", required = false) String signature,
         @RequestBody String rawPayload
     ) {
-        paymentService.processWebhook(rawPayload, signature);
+        paymentService.processWebhook(provider, rawPayload, signature);
         return new ActionResponse("ok");
     }
 

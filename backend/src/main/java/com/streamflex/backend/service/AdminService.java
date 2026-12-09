@@ -1,5 +1,6 @@
 package com.streamflex.backend.service;
 
+import java.util.stream.Collectors;
 import com.streamflex.backend.dto.AdminCommentPageResponse;
 import com.streamflex.backend.dto.AdminCommentView;
 import com.streamflex.backend.dto.AdminDashboardResponse;
@@ -59,6 +60,7 @@ public class AdminService {
         List<CommentItem> allComments = contentService.listAllComments();
         List<AdminTrendPoint> playTrend7d = mediaAnalyticsService.getAggregateTrend(7);
 
+        var activity = allUsers.stream().collect(Collectors.toMap(UserAccount::getId, this::userActivityScore));
         return new AdminDashboardResponse(
             new AdminOverview(
                 allMedia.size(),
@@ -77,7 +79,7 @@ public class AdminService {
             ),
             playTrend7d,
             allMedia.stream()
-                .sorted(Comparator.comparingLong((MediaItem item) -> contentService.resolveViewCount(item.id())).reversed())
+                .sorted(contentService.byViews())
                 .limit(8)
                 .map(this::toAdminMediaView)
                 .toList(),
@@ -91,7 +93,7 @@ public class AdminService {
                 .map(this::toAdminCommentView)
                 .toList(),
             allUsers.stream()
-                .sorted(Comparator.comparingLong(this::userActivityScore).reversed())
+                .sorted(Comparator.comparingLong((UserAccount user) -> activity.get(user.getId())).reversed())
                 .limit(6)
                 .map(this::toAdminUserView)
                 .toList()
@@ -124,7 +126,7 @@ public class AdminService {
             filtered.size(),
             normalizedPage,
             normalizedPageSize,
-            normalizedPage * normalizedPageSize < filtered.size(),
+            (long) normalizedPage * normalizedPageSize < filtered.size(),
             paginate(filtered, normalizedPage, normalizedPageSize)
         );
     }
@@ -135,7 +137,7 @@ public class AdminService {
             mediaItem.id(),
             mediaItem.title(),
             mediaItem.status().name(),
-            contentService.resolveViewCount(mediaItem.id()),
+            contentService.resolveViewCount(mediaItem),
             mediaAnalyticsService.getAdditionalViews(mediaItem.id()),
             mediaAnalyticsService.getCompletionCount(mediaItem.id()),
             mediaAnalyticsService.getCompletionRate(mediaItem.id()),
@@ -218,7 +220,7 @@ public class AdminService {
             filtered.size(),
             normalizedPage,
             normalizedPageSize,
-            normalizedPage * normalizedPageSize < filtered.size(),
+            (long) normalizedPage * normalizedPageSize < filtered.size(),
             paginate(filtered, normalizedPage, normalizedPageSize)
         );
     }
@@ -247,7 +249,7 @@ public class AdminService {
             filtered.size(),
             normalizedPage,
             normalizedPageSize,
-            normalizedPage * normalizedPageSize < filtered.size(),
+            (long) normalizedPage * normalizedPageSize < filtered.size(),
             paginate(filtered, normalizedPage, normalizedPageSize)
         );
     }
@@ -374,7 +376,7 @@ public class AdminService {
 
     private Comparator<MediaItem> resolveMediaSort(String sort) {
         if ("views".equalsIgnoreCase(sort)) {
-            return Comparator.comparingLong((MediaItem item) -> contentService.resolveViewCount(item.id())).reversed();
+            return contentService.byViews();
         }
         if ("created".equalsIgnoreCase(sort)) {
             return Comparator.comparing(MediaItem::createdAt).reversed();
@@ -413,11 +415,12 @@ public class AdminService {
     }
 
     private <T> List<T> paginate(List<T> items, int page, int pageSize) {
-        int fromIndex = Math.max(0, (page - 1) * pageSize);
-        if (fromIndex >= items.size()) {
+        long offset = (long) (page - 1) * pageSize;
+        if (offset >= items.size()) {
             return List.of();
         }
-        int toIndex = Math.min(items.size(), fromIndex + pageSize);
+        int fromIndex = (int) offset;
+        int toIndex = (int) Math.min(items.size(), offset + pageSize);
         return items.subList(fromIndex, toIndex);
     }
 }

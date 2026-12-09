@@ -137,6 +137,8 @@ def answer(index, output, provider, model, review_model, intent, relations, ques
         anchor, at = evidence.status_review
         observations = review([{"ref": anchor, "at_ms": at, "mode": "video",
                                 "hint": "只记录眼前实拍的仪表读数和同一人的动作，忽略音轨和对白字幕；省略受伤、动机及死因等未直接观察到的内容。"}], ("video",))
+        if act and not observations:
+            return None
     elif act:
         chosen = None
         if not user_times:
@@ -249,7 +251,7 @@ def answer(index, output, provider, model, review_model, intent, relations, ques
         record("three_valves_final", seconds=round(final_seconds, 3), model=reply.get("model"),
                review=mode, request_id=reply.get("request_id"), first_content_seconds=reply.get("first_content_seconds"))
         if mode != "none":
-            if attempt or observations or mode not in {"audio", "video", "frames", "audiovisual"}:
+            if attempt or observations or mode not in ("audio", "video", "frames", "audiovisual"):
                 return None
             modes = ("video", "audio") if mode == "audiovisual" else (mode,)
             ref = check.get("ref")

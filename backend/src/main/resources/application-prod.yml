@@ -16,7 +16,10 @@ streamflex:
     seed-demo-users: false
     admin-email: ${ADMIN_BOOTSTRAP_EMAIL}
     admin-password: ${ADMIN_BOOTSTRAP_PASSWORD}
+  ai:
+    agent-token: ${AGENT_INTERNAL_TOKEN}
   security:
+    cors-origins: ${CORS_ORIGINS}
     secret: ${JWT_SECRET}
   playback:
     secure-cookie: true

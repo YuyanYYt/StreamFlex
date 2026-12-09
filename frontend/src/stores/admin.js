@@ -18,9 +18,18 @@ function resolveErrorMessage(error, fallbackMessage) {
 const INDEX_POLL_INTERVAL = 1500
 const INDEX_POLL_MAX_FAILURES = 6
 
-function delay(milliseconds) {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, milliseconds)
+function delay(milliseconds, signal) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }, milliseconds)
+    function cancel() {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
   })
 }
 
@@ -37,6 +46,7 @@ export const useAdminStore = defineStore('admin', {
     },
     mediaLoading: false,
     mediaAnalytics: null,
+    analyticsSequence: 0,
     mediaAnalyticsLoading: false,
     savingMedia: false,
     deletingMediaIds: [],
@@ -61,6 +71,7 @@ export const useAdminStore = defineStore('admin', {
       hasMore: false,
       items: []
     },
+    commentsSequence: 0,
     commentsLoading: false,
     updatingCommentIds: [],
     deletingCommentIds: []
@@ -112,16 +123,23 @@ export const useAdminStore = defineStore('admin', {
       return null
     },
     async fetchMediaAnalytics(mediaId) {
+      const sequence = ++this.analyticsSequence
       this.mediaAnalyticsLoading = true
+      this.mediaAnalytics = null
       try {
         const { data } = await http.get(`/admin/media/${mediaId}/analytics`)
+        if (sequence !== this.analyticsSequence) return
         this.mediaAnalytics = data
         return data
+      } catch (error) {
+        if (sequence === this.analyticsSequence) throw new Error(resolveErrorMessage(error, '单视频分析加载失败'))
       } finally {
-        this.mediaAnalyticsLoading = false
+        if (sequence === this.analyticsSequence) this.mediaAnalyticsLoading = false
       }
     },
     clearMediaAnalytics() {
+      this.analyticsSequence += 1
+      this.mediaAnalyticsLoading = false
       this.mediaAnalytics = null
     },
     async createMedia(payload) {
@@ -180,7 +198,7 @@ export const useAdminStore = defineStore('admin', {
         throw new Error(resolveErrorMessage(error, '封面上传失败'))
       }
     },
-    async uploadVideo(file) {
+    async uploadVideo(file, signal) {
       const formData = new FormData()
       formData.append('file', file)
       this.videoUploadProgress = 0
@@ -193,14 +211,17 @@ export const useAdminStore = defineStore('admin', {
           },
           // The transfer may take longer than ten minutes for a full-length film.
           timeout: 0,
+          signal,
           onUploadProgress: (event) => {
             if (!event.total) {
               return
             }
+            if (signal?.aborted) return
             // One bar for the whole upload: the transfer takes the first fifth.
             this.videoUploadProgress = Math.max(1, Math.round((event.loaded / event.total) * 20))
           }
         })
+        signal?.throwIfAborted()
         this.videoUploadProgress = 20
         this.videoIndexJob = data
         const job = await this.waitForIndexJob(data.jobId, (current) => {
@@ -209,13 +230,14 @@ export const useAdminStore = defineStore('admin', {
             this.videoUploadProgress,
             20 + Math.round((current.progress || 0) * 0.8)
           )
-        })
+        }, signal)
         if (job.status !== 'READY' || !job.upload) {
           throw new Error(job.error || '视频解析失败，文件已回滚')
         }
         this.videoUploadProgress = 100
         return job.upload
       } catch (error) {
+        signal?.throwIfAborted()
         this.videoUploadProgress = 0
         this.videoIndexJob = null
         throw new Error(resolveErrorMessage(error, error.message || '视频上传失败'))
@@ -225,37 +247,42 @@ export const useAdminStore = defineStore('admin', {
       this.videoIndexJob = null
       this.videoUploadProgress = 0
     },
-    async waitForIndexJob(jobId, onUpdate) {
+    async waitForIndexJob(jobId, onUpdate, signal) {
       let failures = 0
       for (;;) {
-        await delay(INDEX_POLL_INTERVAL)
+        await delay(INDEX_POLL_INTERVAL, signal)
         let job
         try {
-          const { data } = await http.get(`/admin/uploads/video/jobs/${jobId}`)
+          const { data } = await http.get(`/admin/uploads/video/jobs/${jobId}`, { signal })
           job = data
           failures = 0
         } catch (error) {
+          signal?.throwIfAborted()
           failures += 1
           if (failures >= INDEX_POLL_MAX_FAILURES || [401, 403, 404].includes(error.response?.status)) {
             throw new Error(resolveErrorMessage(error, '无法获取视频解析进度'))
           }
           continue
         }
+        signal?.throwIfAborted()
         onUpdate?.(job)
         if (job.status === 'READY' || job.status === 'FAILED') {
           return job
         }
       }
     },
-    async reindexKnowledge(mediaId, { force = false } = {}) {
+    async reindexKnowledge(mediaId, { force = false, signal } = {}) {
+      let trackedJob
       try {
         const { data } = await http.post(`/admin/media/${mediaId}/knowledge/reindex`, null, {
-          params: { force }
+          params: { force }, signal
         })
+        signal?.throwIfAborted()
+        trackedJob = data.jobId
         this.reindexJobs = { ...this.reindexJobs, [mediaId]: data }
         const job = await this.waitForIndexJob(data.jobId, (current) => {
           this.reindexJobs = { ...this.reindexJobs, [mediaId]: current }
-        })
+        }, signal)
         if (job.status !== 'READY') {
           throw new Error(job.error || '知识库构建失败')
         }
@@ -263,8 +290,7 @@ export const useAdminStore = defineStore('admin', {
       } catch (error) {
         throw new Error(resolveErrorMessage(error, error.message || '知识库构建失败'))
       } finally {
-        const { [mediaId]: finished, ...rest } = this.reindexJobs
-        this.reindexJobs = rest
+        if (trackedJob && this.reindexJobs[mediaId]?.jobId === trackedJob) delete this.reindexJobs[mediaId]
       }
     },
     async fetchKnowledge(mediaId) {
@@ -311,13 +337,17 @@ export const useAdminStore = defineStore('admin', {
       }
     },
     async fetchComments(params = {}) {
+      const sequence = ++this.commentsSequence
       this.commentsLoading = true
       try {
         const { data } = await http.get('/admin/comments', { params })
+        if (sequence !== this.commentsSequence) return
         this.commentsPage = data
         return data
+      } catch (error) {
+        if (sequence === this.commentsSequence) throw new Error(resolveErrorMessage(error, '评论加载失败'))
       } finally {
-        this.commentsLoading = false
+        if (sequence === this.commentsSequence) this.commentsLoading = false
       }
     },
     async updateCommentStatus(commentId, status) {

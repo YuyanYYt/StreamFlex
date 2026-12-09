@@ -167,9 +167,7 @@ onMounted(async () => {
 watch(
   () => route.params.mediaId,
   () => {
-    if (!loadingSelection.value) {
-      syncAnalyticsFromRoute()
-    }
+    if (route.name === 'admin-analytics') syncAnalyticsFromRoute()
   }
 )
 
@@ -221,12 +219,13 @@ async function handleSelect() {
 
 async function fetchAnalytics(mediaId) {
   try {
-    await adminStore.fetchMediaAnalytics(mediaId)
+    const result = await adminStore.fetchMediaAnalytics(mediaId)
+    if (!result || selectedMediaId.value !== mediaId || route.name !== 'admin-analytics') return
     if (route.params.mediaId?.toString() !== mediaId) {
       router.replace({ name: 'admin-analytics', params: { mediaId } })
     }
   } catch (error) {
-    toastStore.error(error.message || '单视频分析加载失败')
+    if (selectedMediaId.value === mediaId && route.name === 'admin-analytics') toastStore.error(error.message || '单视频分析加载失败')
   }
 }
 

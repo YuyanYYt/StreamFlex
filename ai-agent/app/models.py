@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def to_camel(value: str) -> str:
@@ -29,14 +29,27 @@ class ChatResponse(ApiModel):
     model: str
 
 
-class StoryIndexRequest(ApiModel):
+class MediaSourceRequest(ApiModel):
+    video_url: str = ""
+    local_path: str = ""
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        self.video_url = self.video_url.strip()
+        if not self.local_path.strip():
+            self.local_path = ""
+        if bool(self.video_url) == bool(self.local_path):
+            raise ValueError("请提供一个本地视频路径或远程地址")
+        return self
+
+
+class StoryIndexRequest(MediaSourceRequest):
     force: bool = False
     title: str
-    local_path: str = ""
-    video_url: str = ""
 
 
 class StoryChatRequest(StoryIndexRequest):
+    run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
     playback_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     media_id: str = Field(min_length=1, max_length=120)
     anchor_seconds: int | None = Field(default=None, ge=0)
@@ -56,12 +69,10 @@ class StoryChatResponse(ChatResponse):
     citations: list[StoryCitation] = Field(default_factory=list)
 
 
-class VideoAnalysisRequest(ApiModel):
+class VideoAnalysisRequest(MediaSourceRequest):
     media_id: str
     title: str
     description: str = ""
-    video_url: str = ""
-    local_path: str = ""
     fps: float = Field(default=0.5, ge=0.2, le=5)
 
 
@@ -132,13 +143,11 @@ class VectorizeResponse(ApiModel):
     dimensions: int
 
 
-class IndexVideoRequest(ApiModel):
+class IndexVideoRequest(MediaSourceRequest):
     evidence_version: str = ""
     knowledge_id: str
     title: str
     description: str = ""
-    video_url: str = ""
-    local_path: str = ""
     fps: float = Field(default=0.5, ge=0.2, le=5)
 
 

@@ -150,11 +150,21 @@ def _encode_jpeg(image):
     return "data:image/jpeg;base64," + b64encode(buffer.getvalue()).decode("ascii")
 
 
+def frame_asset(path):
+    try:
+        frame = Path(path).resolve(strict=True)
+        if frame.is_relative_to(_story_root()) and frame.is_file() and frame.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+            return frame
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise IndexNotReady(INDEX_NOT_READY)
+
+
 def _thumbnail(path):
     try:
-        with Image.open(path) as image:
+        with Image.open(frame_asset(path)) as image:
             return _encode_jpeg(image)
-    except OSError:
+    except (IndexNotReady, OSError):
         return None
 
 
@@ -257,7 +267,7 @@ class PlaybackState(TypedDict, total=False):
     result: dict
 
 
-def answer_film(media_id, title, local_path, question, *, anchor_seconds=None, latest_question=None, comparison_model=None):
+def answer_film(media_id, title, local_path, question, *, anchor_seconds=None, latest_question=None, comparison_model=None, run_id=None):
     root = _story_root()
     source = _source(local_path, title)
     dsn, _ = _database_settings(root, start_local=False)
@@ -270,7 +280,16 @@ def answer_film(media_id, title, local_path, question, *, anchor_seconds=None, l
             raise IndexNotReady(INDEX_NOT_READY)
         if anchor_seconds is not None and anchor_seconds*1000 >= source.duration_ms:
             raise InvalidTimecode("这个时间已经超出本视频时长了。换个靠前一点的时间，我再帮你看。")
-        return {"version": current, "folder": root/"dialogue-answers"/source.sha256/uuid4().hex}
+        folder = root / "dialogue-answers" / source.sha256 / (run_id or uuid4().hex)
+        if run_id is not None:
+            from uuid import UUID
+            if str(UUID(run_id)) != run_id:
+                raise ValueError("无效的追踪标识")
+            marker = root / "dialogue-live" / run_id
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            with marker.open("x", encoding="ascii") as output:
+                output.write(source.sha256)
+        return {"version": current, "folder": folder}
 
     def ask(state):
         folder = state["folder"]
@@ -326,15 +345,18 @@ def catalog_material(request):
     path=story_source(request.local_path,request.video_url,indexed_only=True)
     source=_source(path,request.title)
     dsn,_=_database_settings(_story_root(),start_local=False)
-    with psycopg.connect(dsn) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        version=conn.execute("SELECT version_key FROM story_dialogue.film_version WHERE source_sha256=%s AND evidence_sha256=%s",
-                             (source.sha256,request.evidence_version)).fetchone()
-        if not version:
-            raise IndexNotReady(INDEX_NOT_READY)
-        rows=conn.execute("""SELECT kind,start_ms,end_ms,body,asset_path FROM story_dialogue.film_evidence
-                            WHERE version_key=%s AND kind IN ('scene','frame','asr') ORDER BY start_ms,id""",
-                          (version[0],)).fetchall()
+    try:
+        with psycopg.connect(dsn) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            version=conn.execute("SELECT version_key FROM story_dialogue.film_version WHERE source_sha256=%s AND evidence_sha256=%s",
+                                 (source.sha256,request.evidence_version)).fetchone()
+            if not version:
+                raise IndexNotReady(INDEX_NOT_READY)
+            rows=conn.execute("""SELECT kind,start_ms,end_ms,body,asset_path FROM story_dialogue.film_evidence
+                                WHERE version_key=%s AND kind IN ('scene','frame','asr') ORDER BY start_ms,id""",
+                              (version[0],)).fetchall()
+    except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName) as exc:
+        raise IndexNotReady(INDEX_NOT_READY) from exc
     segments=[]
     frames=[]
     for kind,start,end,body,asset in rows:

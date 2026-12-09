@@ -134,6 +134,15 @@ class RagPublicationTests {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.reply", containsString("超出本视频时长")))
             .andExpect(jsonPath("$.citations").isEmpty());
+        var payload = objectMapper.createObjectNode();
+        payload.put("mediaId", mediaId).put("anchorSeconds", 42);
+        var messages = payload.putArray("messages");
+        messages.addObject().put("role", "user").put("content", "这一幕在做什么？");
+        mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(payload.toString()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.reply").value("回看 42"));
+        messages.addObject().put("role", "assistant").put("content", "答复");
+        mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(payload.toString()))
+            .andExpect(status().isBadRequest());
         verify(agent, never()).vectorize(anyList());
     }
 
@@ -216,6 +225,26 @@ class RagPublicationTests {
         mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(id)))
             .andExpect(status().isForbidden());
         verify(agent, never()).storyChat(any());
+    }
+
+    @Test
+    void vipBindingsFollowTheCurrentReaderEvenWithAWarmIndex() throws Exception {
+        String admin = loginAdmin();
+        String id = createMedia(admin, "vip-fixture", "PUBLISHED");
+        index(id, TARGET_EVIDENCE, "[1.0,0.0]");
+        when(agent.vectorize(anyList())).thenReturn(
+            new AiAgentClient.AgentVectorizeResponse(List.of(List.of(1.0, 0.0)), VECTOR_MODEL, 2));
+        assertEquals(id, ragKnowledge.retrieve(QUERY, 1).get(0).mediaId());
+        jdbc.update("update media_items set vip_only = true where id = ?", id);
+        assertTrue(ragKnowledge.retrieve(QUERY, 1).isEmpty());
+        assertEquals(id, ragKnowledge.retrieve(QUERY, 1, true).get(0).mediaId());
+        mockMvc.perform(get("/api/media/{id}/outline", id)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/media/{id}/outline", id).header(HttpHeaders.AUTHORIZATION, admin))
+            .andExpect(status().isOk());
+        mockMvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(id)))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/search/semantic").queryParam("q", QUERY))
+            .andExpect(jsonPath("$.items").isEmpty());
     }
 
     @Test
@@ -307,6 +336,45 @@ class RagPublicationTests {
         return post("/api/recommendations").header(HttpHeaders.AUTHORIZATION, token)
             .contentType(MediaType.APPLICATION_JSON)
             .content("{\"query\":\"" + QUERY + "\",\"limit\":5}");
+    }
+
+    @Test
+    void bindingAnUploadToAnotherFilmPreservesOriginalDocumentAndChunks() {
+        String owner = "owner-fixture";
+        index(owner, PUBLIC_EVIDENCE, "[1.0,0.0]");
+        var document = documents.findByMediaId(owner).orElseThrow();
+        var rejected = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+            () -> ragKnowledge.bindToMedia(document.getUploadUrl(), "other-fixture", "Other film"));
+        assertEquals(409, rejected.getStatusCode().value());
+        assertEquals(document.getId(), documents.findByMediaId(owner).orElseThrow().getId());
+        assertTrue(documents.findByMediaId("other-fixture").isEmpty());
+        assertEquals(owner, chunks.findByKnowledgeIdOrderBySequenceNumber(document.getId()).get(0).getMediaId());
+    }
+
+    @Test
+    void completedVideoAnalysisCanBeQueuedAgainWithDetachedJpaEntities(
+        @Autowired com.streamflex.backend.repository.MediaAnalysisRepository analyses,
+        @Autowired com.streamflex.backend.service.ContentService content,
+        @Autowired com.streamflex.backend.service.MediaSourceResolver sources,
+        @Autowired AiProperties properties
+    ) {
+        var executor = org.mockito.Mockito.mock(org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor.class);
+        var worker = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        org.mockito.Mockito.doAnswer(call -> {
+            worker.set(call.getArgument(0));
+            return null;
+        }).when(executor).execute(any(Runnable.class));
+        var service = new com.streamflex.backend.service.VideoAnalysisService(
+            analyses, content, agent, properties, sources, objectMapper, executor);
+        when(agent.analyzeVideo(any())).thenReturn(new AiAgentClient.AgentVideoAnalysisResponse(
+            "summary", "", List.of(), List.of(), List.of(), List.of(), List.of(), 0, false, "", "model", "local", 1));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertEquals("QUEUED", service.queue("movie-1").status());
+            assertEquals("QUEUED", service.queue("movie-1").status());
+            worker.get().run();
+            assertEquals("COMPLETED", service.get("movie-1").status());
+        }
+        verify(agent, org.mockito.Mockito.times(2)).analyzeVideo(any());
     }
 
     private String chatBody(String mediaId) {

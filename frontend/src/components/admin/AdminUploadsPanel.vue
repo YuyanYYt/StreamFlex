@@ -296,12 +296,32 @@ const savingStatus = ref('')
 const videoPending = ref(false)
 const posterPending = ref(false)
 let editorGeneration = 0
+let editorController = new AbortController()
+let observationController
+let mounted = true
 const editorBusy = computed(() => Boolean(savingStatus.value) || adminStore.savingMedia || videoPending.value
   || posterPending.value || indexing.value || uploadingVideo.value || storyIndexPending.value)
 const canIndexSavedSource = computed(() => Boolean(editingId.value && savedVideoUrl.value
   && form.videoUrl.trim() === savedVideoUrl.value))
 const savedIndexJob = computed(() => adminStore.reindexJobs[editingId.value])
-onBeforeUnmount(() => { editorGeneration += 1 })
+function leaveEditor() {
+  editorGeneration += 1
+  editorController.abort()
+  observationController?.abort()
+  storyIndexPending.value = false
+  videoPending.value = false
+  adminStore.clearVideoIndexJob()
+}
+
+function changeEditor() {
+  leaveEditor()
+  editorController = new AbortController()
+}
+
+onBeforeUnmount(() => {
+  mounted = false
+  leaveEditor()
+})
 const saveButtonLabel = computed(() => {
   if (savingStatus.value === 'PUBLISHED' && form.status === 'PUBLISHED') return '发布中...'
   if (form.status === 'PUBLISHED') return '保存并发布'
@@ -353,7 +373,8 @@ onMounted(async () => {
 
 watch(
   () => route.params.mediaId,
-  async () => {
+  async (mediaId) => {
+    if (editingId.value && mediaId !== editingId.value) clearForm()
     await syncSelectionFromRoute()
   }
 )
@@ -425,19 +446,17 @@ function resetForm() {
 }
 
 function clearForm() {
-  editorGeneration += 1
+  changeEditor()
   editingId.value = ''
   savedVideoUrl.value = ''
   storyIndexMessage.value = ''
   posterUploadInfo.value = null
   videoUploadInfo.value = null
-  if (!indexing.value) {
-    adminStore.clearVideoIndexJob()
-  }
   Object.assign(form, createEmptyForm())
 }
 
 async function syncSelectionFromRoute() {
+  if (!mounted || route.name !== 'admin-uploads') return
   const targetId = route.params.mediaId?.toString()
 
   if (!targetId) {
@@ -460,13 +479,13 @@ async function syncSelectionFromRoute() {
     }
   }
 
-  if (target && route.params.mediaId?.toString() === targetId) {
+  if (target && mounted && route.name === 'admin-uploads' && route.params.mediaId?.toString() === targetId) {
     applyUploadItemToForm(target)
   }
 }
 
 function applyUploadItemToForm(item) {
-  editorGeneration += 1
+  changeEditor()
   editingId.value = item.id
   savedVideoUrl.value = item.videoUrl
   storyIndexMessage.value = ''
@@ -501,9 +520,6 @@ function loadItem(item) {
   // Upload details belong to the draft they were uploaded for.
   posterUploadInfo.value = null
   videoUploadInfo.value = null
-  if (!indexing.value) {
-    adminStore.clearVideoIndexJob()
-  }
   applyUploadItemToForm(item)
   router.replace({ name: 'admin-uploads', params: { mediaId: item.id } })
 }
@@ -567,32 +583,36 @@ async function saveMedia(event) {
 }
 
 async function observeSavedJob(mediaId, generation) {
+  observationController?.abort()
+  observationController = new AbortController()
+  const { signal } = observationController
   try {
-    const { data } = await http.get('/admin/media/' + encodeURIComponent(mediaId) + '/knowledge/job')
-    if (generation !== editorGeneration) return
+    const { data } = await http.get('/admin/media/' + encodeURIComponent(mediaId) + '/knowledge/job', { signal })
+    if (signal.aborted || generation !== editorGeneration) return
     storyIndexMessage.value = formatIndexProgress(data)
     if (!['READY', 'FAILED'].includes(data.status)) {
       await adminStore.waitForIndexJob(data.jobId, job => {
         if (generation === editorGeneration) storyIndexMessage.value = job.error || formatIndexProgress(job)
-      })
+      }, signal)
     } else if (data.error) storyIndexMessage.value = data.error
   } catch (error) {
-    if (generation === editorGeneration && error.response?.status !== 404) storyIndexMessage.value = '暂时无法读取建库状态'
+    if (!signal.aborted && generation === editorGeneration && error.response?.status !== 404) storyIndexMessage.value = '暂时无法读取建库状态'
   }
 }
 
 async function buildStoryIndex() {
   if (!canIndexSavedSource.value || storyIndexPending.value) return
+  observationController?.abort()
   const generation = editorGeneration
   storyIndexPending.value = true
   storyIndexMessage.value = '已提交后台建库任务'
   try {
-    await adminStore.reindexKnowledge(editingId.value, { force: true })
+    await adminStore.reindexKnowledge(editingId.value, { force: true, signal: editorController.signal })
     if (generation === editorGeneration) storyIndexMessage.value = '剧情证据库已就绪'
   } catch (error) {
     if (generation === editorGeneration) storyIndexMessage.value = error.message || '剧情证据库构建失败，请重试'
   } finally {
-    storyIndexPending.value = false
+    if (generation === editorGeneration) storyIndexPending.value = false
   }
 }
 
@@ -635,7 +655,7 @@ async function uploadVideo(event) {
       form.quality = meta.quality
     }
 
-    const result = await adminStore.uploadVideo(file)
+    const result = await adminStore.uploadVideo(file, editorController.signal)
     if (generation !== editorGeneration) return
     videoUploadInfo.value = {
       ...result,
@@ -649,7 +669,7 @@ async function uploadVideo(event) {
   } catch (error) {
     if (generation === editorGeneration) toastStore.error(error.message || '视频上传失败')
   } finally {
-    videoPending.value = false
+    if (generation === editorGeneration) videoPending.value = false
   }
 }
 
@@ -750,7 +770,8 @@ function suggestQuality(width, height) {
 }
 
 function formatDuration(rawSeconds) {
-  const totalSeconds = Math.max(0, Math.floor(rawSeconds || 0))
+  if (!Number.isFinite(rawSeconds) || rawSeconds <= 0) return ''
+  const totalSeconds = Math.floor(rawSeconds)
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60

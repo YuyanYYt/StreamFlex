@@ -16,6 +16,7 @@ from pathlib import Path
 import sqlite3
 import struct
 import subprocess
+import tempfile
 import sys
 from uuid import uuid4
 
@@ -60,7 +61,7 @@ def subtitles(folder, media, source):
     work.mkdir(exist_ok=True)
     subprocess.run([media.ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(source.path),
                     "-map", "0:v:0", "-vf", "fps=5:start_time=0,scale='min(1280,iw)':-2",
-                    "-q:v", "3", "-start_number", "0", str(work / "%09d.jpg")], check=True)
+                    "-q:v", "3", "-start_number", "0", str(work / "%09d.jpg")], check=True, timeout=max(600, source.duration_ms / 500))
     images = sorted(work.glob("*.jpg"))
     if not images:
         images = [media.frame(source.film, 0)]
@@ -70,23 +71,27 @@ def subtitles(folder, media, source):
     binary = folder.parent / ("vision-" + hashlib.sha256(swift.read_bytes()).hexdigest()[:16])
     if not binary.exists():
         staged = binary.with_suffix("." + uuid4().hex)
-        subprocess.run(["swiftc", "-parse-as-library", "-O", str(swift), "-o", str(staged)], check=True)
-        staged.replace(binary)
-    output = folder / ("ocr-" + uuid4().hex + ".jsonl")
-    subprocess.run([str(binary), str(listing), str(output)], check=True)
-    samples = []
-    with output.open() as stream:
-        for line in stream:
-            sample = json.loads(line)
-            if sample.get("error"):
-                raise RuntimeError("字幕识别失败：" + sample["error"])
-            parts = [r for r in sample["lines"] if r["confidence"] >= 0.35 and normalize(r["text"])]
-            if not parts or sample["ms"] >= source.duration_ms:
-                continue
-            parts.sort(key=lambda r: (-round(r["y"], 2), r["x"]))
-            text = " ".join(r["text"].strip() for r in parts)
-            samples.append(dict(ms=sample["ms"], path=sample["path"], text=text, key=normalize(text),
-                                confidence=min(r["confidence"] for r in parts)))
+        try:
+            subprocess.run(["swiftc", "-parse-as-library", "-O", str(swift), "-o", str(staged)], check=True, timeout=300)
+            staged.replace(binary)
+        finally:
+            staged.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix="ocr-") as workdir:
+        output = Path(workdir) / "results.jsonl"
+        subprocess.run([str(binary), str(listing), str(output)], check=True, timeout=max(600, source.duration_ms / 250))
+        samples = []
+        with output.open() as stream:
+            for line in stream:
+                sample = json.loads(line)
+                if sample.get("error"):
+                    raise RuntimeError("字幕识别失败：" + sample["error"])
+                parts = [r for r in sample["lines"] if r["confidence"] >= 0.35 and normalize(r["text"])]
+                if not parts or sample["ms"] >= source.duration_ms:
+                    continue
+                parts.sort(key=lambda r: (-round(r["y"], 2), r["x"]))
+                text = " ".join(r["text"].strip() for r in parts)
+                samples.append(dict(ms=sample["ms"], path=sample["path"], text=text, key=normalize(text),
+                                    confidence=min(r["confidence"] for r in parts)))
     rows = group_samples(samples, source.duration_ms, source.sha256)
     save(cached, rows)
     return rows
@@ -111,7 +116,8 @@ def speech(folder, media, source, root):
         if not Path(checkpoint).is_dir() and not os.environ.get("STORY_WHISPER_MODEL"):
             checkpoint = "mlx-community/whisper-large-v3-turbo-4bit"
         subprocess.run([os.getenv("STORY_WHISPER_PYTHON") or sys.executable,
-                        str(Path(__file__).with_name("whisper_worker.py")), str(folder), checkpoint], check=True)
+                        str(Path(__file__).with_name("whisper_worker.py")), str(folder), checkpoint], check=True,
+                       timeout=max(900, source.duration_ms / 250))
     return json.loads(target.read_text())["segments"]
 
 
@@ -385,11 +391,22 @@ def stage_events(db):
     return tuple(db.execute("SELECT id,start_ms,end_ms,body,vector FROM evidence WHERE kind='event' ORDER BY start_ms,end_ms,id"))
 
 
-def stage_entities(events, observations, provider, folder, workers, *, dialogue=()):
+def stage_entities(events, observations, provider, folder, workers, *, dialogue=(), stop=None):
     folder.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return prepare_entity_layer(events, observations, provider, LITE, folder / "relation-cache.sqlite3",
-                                    lambda job, pending: parallel_results(pool, job, pending, workers), dialogue=dialogue)
+        def schedule(job, pending):
+            for result in parallel_results(pool, job, takewhile(lambda _: stop is None or not stop.is_set(), pending), workers):
+                yield result
+            if stop is not None and stop.is_set():
+                raise InterruptedError("关联证据生成已随建库任务中止")
+
+        try:
+            return prepare_entity_layer(events, observations, provider, LITE, folder / "relation-cache.sqlite3",
+                                        schedule, dialogue=dialogue)
+        except InterruptedError:
+            if stop is None or not stop.is_set():
+                raise
+            return EntityLayer((), (), {})
 
 
 def build(root, folder, source, provider, progress):
@@ -401,7 +418,8 @@ def build(root, folder, source, provider, progress):
     path = folder / "evidence.sqlite3"
     stop = Event()
     chapters_ready = Event()
-    with closing(sqlite3.connect(path)) as db:
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
         db.executescript(SCHEMA)
     progress("STORY_ASR", 5, "提取同期原声、字幕与原画素材")
 
@@ -413,7 +431,7 @@ def build(root, folder, source, provider, progress):
 
     def align(state):
         progress("STORY_SUBTITLE", 12, "按时码对齐转写与字幕，复听疑难对白")
-        with closing(sqlite3.connect(path)) as db, ThreadPoolExecutor(max_workers=workers) as pool:
+        with closing(sqlite3.connect(path, timeout=30)) as db, ThreadPoolExecutor(max_workers=workers) as pool:
             words = dialogue_rows(db, source, media, provider, state["captions"], state["segments"], pool, workers)
         return {"words": words}
 
@@ -422,7 +440,7 @@ def build(root, folder, source, provider, progress):
 
     def register(state):
         progress("STORY_FRAME", 20, "关联原画帧、连续短片与同期对白")
-        with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(path, timeout=30)) as db:
             register_assets(db, state["words"], state["assets"])
         return {}
 
@@ -431,12 +449,12 @@ def build(root, folder, source, provider, progress):
                  f"写入原画帧向量 {finished}/{total}")
 
     def vector_counts():
-        with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(path, timeout=30)) as db:
             return db.execute("SELECT count(vector),count(*) FROM evidence WHERE kind='frame'").fetchone()
 
     def frame_vectors(_state):
-        finished, total = vector_counts()
         try:
+            finished, total = vector_counts()
             with ThreadPoolExecutor(max_workers=encoders) as pool:
                 embed_pending(path, provider, pool, encoders, stop=stop,
                               progress=lambda n: report_vectors(finished + n, total) if chapters_ready.is_set() else None)
@@ -466,6 +484,8 @@ def build(root, folder, source, provider, progress):
         return {}
 
     def relation_entities(_state):
+        if stop.is_set():
+            return {"entity_layer": EntityLayer((), (), {})}
         try:
             with closing(sqlite3.connect(path, timeout=30)) as db:
                 events = stage_events(db)
@@ -474,7 +494,7 @@ def build(root, folder, source, provider, progress):
                 if len(observed) < len(events):
                     dialogue = tuple(db.execute("""SELECT start_ms,end_ms,body FROM evidence
                         WHERE kind IN ('subtitle','asr') ORDER BY start_ms,end_ms,id"""))
-            return {"entity_layer": stage_entities(events, observed, provider, folder, encoders, dialogue=dialogue)}
+            return {"entity_layer": stage_entities(events, observed, provider, folder, encoders, dialogue=dialogue, stop=stop)}
         except Exception:
             stop.set()
             raise
@@ -482,7 +502,7 @@ def build(root, folder, source, provider, progress):
     def audit(state):
         report_vectors(*vector_counts())
         progress("STORY_RELATIONS", 95, "校验人、事、物关系及事件代表向量")
-        with closing(sqlite3.connect(path)) as db, db:
+        with closing(sqlite3.connect(path, timeout=30)) as db, db:
             # A pre-upgrade checkpoint may already hold vectors for other evidence types.
             db.execute("""UPDATE evidence SET vector=NULL,embedding_model=NULL,embedding_key=NULL
                           WHERE kind<>'frame' AND (vector IS NOT NULL OR embedding_model IS NOT NULL OR embedding_key IS NOT NULL)""")

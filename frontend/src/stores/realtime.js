@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { resolveViewerId } from '@/api/http'
+import { readToken, resolveAuthAudience } from '../utils/auth-session.js'
 
 const listeners = new Set()
 let socket = null
@@ -10,10 +10,7 @@ let reconnectAttempt = 0
 
 function realtimeUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const params = new URLSearchParams({
-    viewerId: resolveViewerId()
-  })
-  return `${protocol}//${window.location.host}/ws/realtime?${params.toString()}`
+  return `${protocol}//${window.location.host}/ws/realtime`
 }
 
 function notify(event) {
@@ -46,9 +43,13 @@ export const useRealtimeStore = defineStore('realtime', {
 
       manuallyClosed = false
       clearTimeout(reconnectTimer)
-      socket = new WebSocket(realtimeUrl())
+      const current = new WebSocket(realtimeUrl())
+      socket = current
 
-      socket.addEventListener('open', () => {
+      current.addEventListener('open', () => {
+        if (socket !== current) return
+        const token = readToken(resolveAuthAudience())
+        if (token) current.send(`Bearer ${token}`)
         reconnectAttempt = 0
         this.connected = true
         this.reconnecting = false
@@ -56,7 +57,8 @@ export const useRealtimeStore = defineStore('realtime', {
         this.startHeartbeat()
       })
 
-      socket.addEventListener('message', (message) => {
+      current.addEventListener('message', (message) => {
+        if (socket !== current) return
         try {
           const event = JSON.parse(message.data)
           this.lastEvent = event
@@ -67,7 +69,9 @@ export const useRealtimeStore = defineStore('realtime', {
         }
       })
 
-      socket.addEventListener('close', () => {
+      current.addEventListener('close', () => {
+        if (socket !== current) return
+        socket = null
         this.connected = false
         this.stopHeartbeat()
         if (!manuallyClosed) {
@@ -75,7 +79,8 @@ export const useRealtimeStore = defineStore('realtime', {
         }
       })
 
-      socket.addEventListener('error', () => {
+      current.addEventListener('error', () => {
+        if (socket !== current) return
         this.lastError = '实时连接异常'
       })
     },
@@ -83,8 +88,10 @@ export const useRealtimeStore = defineStore('realtime', {
       manuallyClosed = true
       clearTimeout(reconnectTimer)
       this.stopHeartbeat()
-      socket?.close()
+      const previous = socket
       socket = null
+      previous?.close()
+      this.lastEvent = null
       this.connected = false
       this.reconnecting = false
     },
@@ -112,6 +119,7 @@ export const useRealtimeStore = defineStore('realtime', {
       heartbeatTimer = null
     },
     scheduleReconnect() {
+      clearTimeout(reconnectTimer)
       this.reconnecting = true
       const delay = Math.min(10000, 800 + reconnectAttempt * 700)
       reconnectAttempt += 1
