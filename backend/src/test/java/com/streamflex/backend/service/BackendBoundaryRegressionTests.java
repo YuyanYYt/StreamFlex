@@ -6,6 +6,7 @@ import com.streamflex.backend.config.PaymentProperties;
 import com.streamflex.backend.config.StorageProperties;
 import com.streamflex.backend.dto.AdminMediaUpsertRequest;
 import com.streamflex.backend.dto.RegisterRequest;
+import com.streamflex.backend.model.MediaRecordEntity;
 import com.streamflex.backend.model.PaymentOrderEntity;
 import com.streamflex.backend.model.PaymentOrderStatus;
 import com.streamflex.backend.repository.CommentLikeRepository;
@@ -134,8 +135,10 @@ class BackendBoundaryRegressionTests {
         var repository = mock(MediaRecordRepository.class);
         var content = content(repository);
         var original = content.createMedia(media("Original", "中国大陆"));
+        when(repository.findLockedById(original.id())).thenReturn(Optional.of(MediaRecordEntity.from(original)));
         when(repository.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("storage unavailable"));
         assertThrows(DataIntegrityViolationException.class, () -> content.updateMedia(original.id(), media("Changed", "中国大陆")));
+        verify(repository, times(2)).saveAndFlush(any());
         assertEquals(original, content.requireMedia(original.id()));
     }
 

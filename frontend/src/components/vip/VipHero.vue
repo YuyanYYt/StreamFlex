@@ -9,8 +9,8 @@
           <li v-for="item in response.benefits" :key="item">{{ item }}</li>
         </ul>
         <div class="member-actions">
-          <button class="primary-button" type="button" :disabled="loading" @click="$emit('action')">
-            {{ loading ? '处理中...' : response.ctaLabel }}
+          <button class="primary-button" type="button" :disabled="loading || checkoutBlocked" @click="$emit('action')">
+            {{ checkoutBlocked ? '支付渠道暂不可用' : loading ? '处理中...' : response.ctaLabel }}
           </button>
           <RouterLink v-if="response.vipActive" to="/Flex/profile" class="ghost-button ghost-button--light">管理会员</RouterLink>
         </div>
@@ -31,14 +31,15 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import ExperimentCanvas from '@/components/lab/ExperimentCanvas.vue'
 import { experimentDefaults } from '@/components/lab/experimentRenderers'
 
 const ticketParams = experimentDefaults('exp-02')
 const ticketRef = ref(null)
-defineProps({ response: { type: Object, required: true }, loading: Boolean })
+const props = defineProps({ response: { type: Object, required: true }, loading: Boolean })
+const checkoutBlocked = computed(() => !props.response.vipActive && props.response.checkoutAvailable !== true)
 defineEmits(['action'])
 
 function tiltTicket(event) {

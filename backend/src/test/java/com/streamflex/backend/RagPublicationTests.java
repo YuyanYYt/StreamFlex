@@ -91,6 +91,16 @@ class RagPublicationTests {
     @MockitoBean
     private RedisSupportService redis;
 
+    @org.junit.jupiter.api.BeforeEach
+    void keepFixtureIndexingIndependentOfThePublishedTestDocuments() {
+        when(agent.submitStoryIndexJob(any())).thenAnswer(call -> {
+            AiAgentClient.AgentStoryIndexRequest request = call.getArgument(0);
+            return new AiAgentClient.AgentIndexJobResponse(request.clientJobId(), "QUEUED", "QUEUED", 0, "", "", null);
+        });
+        when(agent.getStoryIndexJob(anyString())).thenAnswer(call ->
+            new AiAgentClient.AgentIndexJobResponse(call.getArgument(0), "FAILED", "FAILED", 0, "", "fixture", null));
+    }
+
     @Test
     void explicitTimestampUsesOnlyCoveringEvidenceFromTheCurrentVideo() throws Exception {
         String token = loginAdmin();
@@ -251,10 +261,10 @@ class RagPublicationTests {
     void unindexedFilmLeavesEvidencePreparationToTheAdminUploadWorkflow() throws Exception {
         String id = createMedia(loginAdmin(), "new-film", "PUBLISHED");
         verify(agent, org.mockito.Mockito.timeout(4000)).submitStoryIndexJob(any());
-        when(agent.storyChat(any())).thenThrow(new AiAgentClient.StoryIndexNotReadyException("请在上传中心建立剧情证据库"));
         mockMvc.perform(post("/api/story-ai/chat").contentType(MediaType.APPLICATION_JSON).content(chatBody(id)))
             .andExpect(status().isConflict())
-            .andExpect(jsonPath("$.message").value("请在上传中心建立剧情证据库"));
+            .andExpect(jsonPath("$.message").value("剧情证据尚未就绪，请在上传中心查看建库进度"));
+        verify(agent, never()).storyChat(any());
         verify(agent, org.mockito.Mockito.times(1)).submitStoryIndexJob(any());
     }
 
@@ -282,6 +292,7 @@ class RagPublicationTests {
                 .thenAnswer(call -> actualClient.storyChat(call.getArgument(0)));
 
             String mediaId = createMedia(loginAdmin(), "chat-fixture", "PUBLISHED");
+            index(mediaId, TARGET_EVIDENCE, "[1.0,0.0]");
             for (String path : List.of("/api/assistant/chat", "/api/story-ai/chat")) {
                 mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(chatBody(mediaId)))
                     .andExpect(status().isTooManyRequests())

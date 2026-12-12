@@ -26,16 +26,6 @@
       <div class="wsg-world" :style="{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${fitScale})` }">
         <!-- Cubic Bezier Signal Wires + Travelling Orbs -->
         <svg class="wsg-svg" width="618" height="266" overflow="visible">
-          <defs>
-            <filter id="wsg-glow" x="-120%" y="-120%" width="340%" height="340%">
-              <feGaussianBlur stdDeviation="3.4" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-
           <g v-for="(wire, idx) in wires" :key="wire.id" :class="{ 'is-inactive': wire.state === 'idle' || wire.state === 'bypass' }">
             <path
               v-if="wire.state === 'active' || wire.state === 'done'"
@@ -53,14 +43,21 @@
               :stroke-dasharray="wire.dashed ? '4 4' : undefined"
               stroke-linecap="round"
             />
-            <circle
+            <g
               v-if="wire.state === 'active' || wire.state === 'done'"
-              :cx="orbAt(wire, idx).x"
-              :cy="orbAt(wire, idx).y"
-              :r="wire.state === 'active' ? 3.8 : 2.7"
+              class="wsg-orb"
               :fill="wire.orb"
-              filter="url(#wsg-glow)"
-            />
+            >
+              <circle :r="wire.state === 'active' ? 7 : 5" opacity="0.2" />
+              <circle :r="wire.state === 'active' ? 3.8 : 2.7" />
+              <animateMotion
+                :path="wire.d"
+                :begin="`-${idx * 0.31}s`"
+                dur="2s"
+                calcMode="paced"
+                repeatCount="indefinite"
+              />
+            </g>
           </g>
         </svg>
 
@@ -115,6 +112,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 const props = defineProps({
   steps: { type: Array, default: () => [] },
   activeStepIndex: { type: Number, default: 0 },
+  liveStatus: { type: String, default: '' },
+  stageSeconds: { type: Number, default: null },
   finished: { type: Boolean, default: false },
   selectedModuleId: { type: String, default: 'Q1' }
 })
@@ -150,19 +149,18 @@ const nodes = ref(BASE_NODES.map((n) => ({ ...n })))
 const stageRef = ref(null)
 const pan = reactive({ x: 8, y: 8 })
 const fitScale = ref(1)
-const clock = ref(0)
-let rafId = 0
 let resizeObs = null
 
 const activeModuleId = computed(() => {
   if (props.finished) return 'Q8'
-  return props.steps[props.activeStepIndex]?.moduleId || 'Q1'
+  return props.steps[props.activeStepIndex]?.moduleId
 })
 
 const hasReviewInRun = computed(() => props.steps.some((s) => s.moduleId === 'Q6'))
 const hasFallbackInRun = computed(() => props.steps.some((s) => s.moduleId === 'Q7'))
 
 const bottomModeChip = computed(() => {
+  if (props.activeStepIndex < 0) return 'STANDBY'
   if (hasFallbackInRun.value) return 'Q5 → Q7 EVIDENCE LOOP'
   if (hasReviewInRun.value) return 'Q5 ⇄ Q6 REVIEW LOOP'
   return 'FAST DIRECT PATH'
@@ -170,6 +168,7 @@ const bottomModeChip = computed(() => {
 
 const activeStatusLabel = computed(() => {
   if (props.finished) return 'ALL STAGES COMPLETE ✓'
+  if (props.liveStatus) return props.liveStatus
   const cur = props.steps[props.activeStepIndex]
   return cur ? `${cur.moduleId} · ${cur.title}` : 'READY'
 })
@@ -200,25 +199,28 @@ function nodeBadgeText(modId) {
     if (!props.finished) return 'STANDBY'
     return modId === 'Q7' ? '未触发兜底' : '免回看直通'
   }
-  if (entry.state === 'active') return 'RUNNING…'
+  if (entry.state === 'active') {
+    if (props.stageSeconds == null) return 'RUNNING…'
+    const stage = entry.step.packet?.stage
+    const label = stage === 'three_valves_synthesis_started' ? '等待首字'
+      : stage === 'three_valves_first_content' ? '生成中' : '执行中'
+    return `${label} ${props.stageSeconds.toFixed(1)}s`
+  }
   if (entry.state === 'done') {
     if (entry.step.isLiveSkeleton && !entry.step.isLiveReal) return 'DONE ✓'
     const m = entry.step.metric?.split('·')[0]?.trim() || 'DONE'
+    if (modId === 'Q1' && entry.step.packet?.stage === 'intent') return `意图 ${m} ✓`
     return `${m} ✓`
   }
-  return 'QUEUED'
+  return props.activeStepIndex < 0 ? 'STANDBY' : 'QUEUED'
 }
 
 function nodeSubText(node) {
   const entry = moduleStatusMap.value.get(node.id)
-  if (!entry || (entry.step.isLiveSkeleton && !entry.step.isLiveReal)) return node.defaultSub
+  if (!entry || entry.state === 'queued' || (entry.step.isLiveSkeleton && !entry.step.isLiveReal)) return node.defaultSub
+  if (entry.step.firstTraceSeconds != null) return `首条进度 ${entry.step.firstTraceSeconds.toFixed(2)}s`
   const parts = (entry.step.metric || '').split('·')
   return (parts[1] || parts[0] || node.defaultSub).trim()
-}
-
-function cubicAt(p0, p1, p2, p3, t) {
-  const u = 1 - t
-  return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
 }
 
 const wires = computed(() => {
@@ -316,7 +318,6 @@ const wires = computed(() => {
     return {
       id: w.id,
       d: `M ${x0} ${y0} C ${x1} ${y1}, ${x2} ${y2}, ${x3} ${y3}`,
-      pts: [x0, y0, x1, y1, x2, y2, x3, y3],
       state,
       dashed: (isReviewWire && !hasReviewInRun.value) || (isFallbackWire && !hasFallbackInRun.value),
       stroke,
@@ -325,16 +326,6 @@ const wires = computed(() => {
     }
   })
 })
-
-function orbAt(wire, idx) {
-  const [x0, y0, x1, y1, x2, y2, x3, y3] = wire.pts
-  const spd = wire.state === 'active' ? 0.68 : 0.3
-  const t = (clock.value * spd + idx * 0.19) % 1
-  return {
-    x: cubicAt(x0, x1, x2, x3, t),
-    y: cubicAt(y0, y1, y2, y3, t)
-  }
-}
 
 const drag = ref(null)
 
@@ -402,16 +393,9 @@ onMounted(() => {
   } else {
     window.addEventListener('resize', computeFit)
   }
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
-  const tick = (now) => {
-    clock.value = now * 0.001
-    if (!reduce.matches) rafId = requestAnimationFrame(tick)
-  }
-  rafId = requestAnimationFrame(tick)
 })
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId)
   resizeObs?.disconnect()
   window.removeEventListener('resize', computeFit)
 })
@@ -539,6 +523,12 @@ onBeforeUnmount(() => {
   opacity: 0.35;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .wsg-orb {
+    display: none;
+  }
+}
+
 .wsg-node {
   position: absolute;
   left: 0;
@@ -648,6 +638,7 @@ onBeforeUnmount(() => {
 
 .wsg-node__badge {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 8.5px;
   padding: 1px 4px;
   border-radius: 3px;

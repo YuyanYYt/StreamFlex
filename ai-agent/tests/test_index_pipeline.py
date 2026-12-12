@@ -109,7 +109,7 @@ class FakeArk:
                         {"start_seconds": 75, "end_seconds": 150, "title": "夜晚", "summary": "队员整理数据并休息。"},
                     ],
                     "highlights": [
-                        {"start_seconds": 30, "end_seconds": 45, "title": "日出", "reason": "画面变化最明显"},
+                        {"start_seconds": 30, "end_seconds": 45, "title": "日出", "reason": "画面变化最明显", "poster_candidate": True},
                         {"start_seconds": 900, "end_seconds": 910, "title": "越界看点", "reason": "应被丢弃"},
                     ],
                     "suggested_questions": ["科考站在做什么？", "影片的时间线是怎样的？"],
@@ -185,6 +185,8 @@ class IndexPipelineTests(unittest.TestCase):
         self.assertIn("片段理解笔记", fake.fusion_prompt)
         self.assertEqual("极地科考站的一天", result.suggested_title)
         self.assertEqual(["日出"], [item.title for item in result.highlights])
+        self.assertIn("poster_candidate", fake.fusion_prompt)
+        self.assertTrue(result.highlights[0].poster_candidate)
         self.assertEqual(2, len(result.suggested_questions))
 
         types = [chunk.chunk_type for chunk in result.chunks]

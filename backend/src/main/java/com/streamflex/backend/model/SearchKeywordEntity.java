@@ -6,7 +6,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
-/** Aggregated search queries, used for the "hot searches" list. */
+/** Legacy search statistics retained for compatibility with existing databases. */
 @Entity
 @Table(name = "search_keywords")
 public class SearchKeywordEntity {

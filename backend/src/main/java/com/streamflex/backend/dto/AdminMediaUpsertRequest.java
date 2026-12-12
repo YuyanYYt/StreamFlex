@@ -35,7 +35,6 @@ public record AdminMediaUpsertRequest(
     @Size(max = 40, message = "清晰度不能超过 40 个字符")
     String quality,
     boolean vipOnly,
-    @NotBlank(message = "封面地址不能为空")
     @Size(max = 1000, message = "封面地址不能超过 1000 个字符")
     String posterUrl,
     @NotBlank(message = "视频地址不能为空")
@@ -62,4 +61,9 @@ public record AdminMediaUpsertRequest(
     @Size(max = 80, message = "关注人数不能超过 80 个字符")
     String creatorFollowers
 ) {
+    public AdminMediaUpsertRequest withPoster(String url) {
+        return new AdminMediaUpsertRequest(type, title, subtitle, genres, year, region, rating, duration,
+            quality, vipOnly, url, videoUrl, description, tags, status, rankScore, publishedAt, releaseDate,
+            badge, creatorName, creatorFollowers);
+    }
 }

@@ -82,6 +82,16 @@ public class MediaRecordEntity {
     @Column(length = 40)
     private String updatedAt;
 
+    @Column(nullable = false)
+    private long sourceGeneration;
+
+    @Column(length = 40)
+    private String activeIndexJobId;
+
+    public long getSourceGeneration() { return sourceGeneration; }
+    public String getActiveIndexJobId() { return activeIndexJobId; }
+    public void assignIndexJob(String jobId) { activeIndexJobId = jobId; }
+
     protected MediaRecordEntity() {
     }
 
@@ -106,6 +116,10 @@ public class MediaRecordEntity {
         quality = item.quality();
         vipOnly = item.vipOnly();
         posterUrl = item.posterUrl();
+        if (videoUrl != null && !videoUrl.equals(item.videoUrl())) {
+            sourceGeneration++;
+            activeIndexJobId = null;
+        }
         videoUrl = item.videoUrl();
         descriptionText = item.description();
         tagsJson = JsonListCodec.write(item.tags());
@@ -150,6 +164,8 @@ public class MediaRecordEntity {
             updatedAt
         );
     }
+
+    public void setPosterUrl(String url) { posterUrl = url; }
 
     public String getId() {
         return id;

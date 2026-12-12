@@ -53,6 +53,7 @@ export const useAdminStore = defineStore('admin', {
     posterUploadProgress: 0,
     videoUploadProgress: 0,
     videoIndexJob: null,
+    pendingUploadId: null,
     reindexJobs: {},
     usersPage: {
       total: 0,
@@ -222,17 +223,29 @@ export const useAdminStore = defineStore('admin', {
           }
         })
         signal?.throwIfAborted()
+        this.pendingUploadId = data.jobId
+        return await this.resumeUpload(data.jobId, signal)
+      } catch (error) {
+        signal?.throwIfAborted()
+        this.clearVideoIndexJob()
+        throw new Error(resolveErrorMessage(error, error.message || '视频上传失败'))
+      }
+    },
+    async resumeUpload(jobId, signal) {
+      try {
+        signal?.throwIfAborted()
         this.videoUploadProgress = 20
-        this.videoIndexJob = data
-        const job = await this.waitForIndexJob(data.jobId, (current) => {
+        this.videoIndexJob = { jobId, stage: 'QUEUED', status: 'QUEUED', progress: 0 }
+        const job = await this.waitForIndexJob(jobId, (current) => {
           this.videoIndexJob = current
           this.videoUploadProgress = Math.max(
             this.videoUploadProgress,
             20 + Math.round((current.progress || 0) * 0.8)
           )
         }, signal)
+        if (this.pendingUploadId === jobId) this.pendingUploadId = null
         if (job.status !== 'READY' || !job.upload) {
-          throw new Error(job.error || '视频解析失败，文件已回滚')
+          throw new Error(job.error || '视频解析失败，请查看任务状态')
         }
         this.videoUploadProgress = 100
         return job.upload
@@ -254,6 +267,7 @@ export const useAdminStore = defineStore('admin', {
         let job
         try {
           const { data } = await http.get(`/admin/uploads/video/jobs/${jobId}`, { signal })
+          if (data.jobId !== jobId) throw new Error('返回的任务号不匹配')
           job = data
           failures = 0
         } catch (error) {
@@ -274,9 +288,18 @@ export const useAdminStore = defineStore('admin', {
     async reindexKnowledge(mediaId, { force = false, signal } = {}) {
       let trackedJob
       try {
-        const { data } = await http.post(`/admin/media/${mediaId}/knowledge/reindex`, null, {
-          params: { force }, signal
-        })
+        // A request interrupted by navigation can already have been accepted by the server.
+        const path = `/admin/media/${encodeURIComponent(mediaId)}/knowledge`
+        let data
+        try {
+          data = (await http.get(`${path}/job`, { signal })).data
+        } catch (error) {
+          if (error.response?.status !== 404) throw error
+        }
+        signal?.throwIfAborted()
+        if (!data || ['READY', 'FAILED'].includes(data.status)) {
+          data = (await http.post(`${path}/reindex`, null, { params: { force }, signal })).data
+        }
         signal?.throwIfAborted()
         trackedJob = data.jobId
         this.reindexJobs = { ...this.reindexJobs, [mediaId]: data }

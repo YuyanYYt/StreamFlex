@@ -1,0 +1,75 @@
+%%{init: {"theme": "base", "look": "classic", "flowchart": {"htmlLabels": true, "curve": "linear", "nodeSpacing": 18, "rankSpacing": 28}, "themeVariables": {"fontFamily": "PingFang SC, Microsoft YaHei, sans-serif", "fontSize": "14px", "primaryTextColor": "#17242d", "lineColor": "#435462", "clusterBkg": "#ffffff", "clusterBorder": "#6b7f8e"}}}%%
+flowchart TB
+  subgraph L1["展示与交互层 · Vue 3 + Vite + Pinia (Port 5173)"]
+    direction LR
+    U1["观众观影与互动门户<br/>首页/片库/语义搜索 · 放映厅续播与评论 · VIP与个人中心"]
+    U2["双模式悬浮 AI 助手与实验室<br/>全库观影推荐助手 · 播放页剧情AI(看点/跳帧引用) · LiveTrace实验室"]
+    U3["运营与媒资管理后台<br/>仪表盘与完播分析 · 异步上传入库与显式发布 · 媒资/用户/评论治理"]
+  end
+
+  subgraph L2["接入与安全网关层 · Spring Security & Realtime Gateway"]
+    direction LR
+    G1["JWT(HS256)认证与RBAC权限隔离"]
+    G2["分布式限流与上传并发防护"]
+    G3["Playback HttpOnly Cookie受控取流"]
+    G4["WebSocket(/ws/realtime)实时事件总线"]
+  end
+
+  subgraph L3["核心业务与编排层 · Spring Boot 4 (Port 8080)"]
+    direction LR
+    B1["片库编排与运营统计<br/>Content / MediaAnalytics"]
+    B2["用户体系与观影互动<br/>收藏 / 续播 / 点赞 / 楼中楼评论"]
+    B3["VIP会员与高并发幂等支付<br/>Idempotency-Key / 行锁预占 / 超时释放"]
+    B4["片库混合检索与推荐编排<br/>余弦+IDF融合 / 近重复抑制 / 版本缓存"]
+    B5["异步入库门禁与剧情代理<br/>SHA-256复用 / 失败回滚 / AiAgentClient"]
+  end
+
+  subgraph L4A["数据与外部网关适配"]
+    direction TB
+    D1["Spring Data JPA / HikariCP / Flyway(V1-V4)"]
+    D2["RedisSupportService 缓存与降级中心"]
+    D3["媒资文件流控与 HMAC-SHA256 回调验签"]
+  end
+
+  subgraph L4B["多模态智能引擎层 · Python FastAPI AI Agent (Port 8090 · LangGraph StateGraph 编排)"]
+    direction TB
+    subgraph E1["引擎一：平台片库多模态 RAG 引擎 (原生并发管线 StreamFlexAgent)"]
+      direction LR
+      R1["PyAV 15s动态抽帧 + 16kHz临时音轨概要"] --> R2["五层分块(摘要/梗概/章节/片段/看点) + 512D向量"] --> R3["全库推荐问答 / 历史偏好重排 / AI编目建议"]
+    end
+    subgraph E2["引擎二：三阀门因果叙事剧情问答引擎 (LangGraph 7组嵌套/循环 StateGraph 编排)"]
+      direction TB
+      S1["离线 DAG 图 (publish_film / build_evidence / align_dialogue / derive_scenes)<br/>A1-A5：SHA-256复用 → 转写/字幕并行对齐 + 2s帧/场景 → 阀门一(叙事关系图谱) → PG原子发布"]
+      S2["在线条件/循环图 (playback_chat / film_question / evidence_investigation)<br/>Q1-Q8：意图路由 + 双路召回 → 阀门二(二跳图谱与双槽装箱) → 阀门三(归属核验/≤8轮循环补证/跳帧卡)"]
+      S1 --> S2
+    end
+  end
+
+  subgraph L5["存储底座与外部云服务层"]
+    direction LR
+    ST1[("H2 / PostgreSQL<br/>业务表 + 512D知识分块")]
+    ST2[("Redis 分布式缓存<br/>限流 / 向量 / 推荐缓存")]
+    ST3[("共享媒资与外部支付<br/>原片/海报/采样帧 · Webhook")]
+    ST4[("SQLite + PG pgvector<br/>2048D帧索引与叙事关系图")]
+    ST5[["火山方舟大模型 & MLX<br/>Doubao-Seed / Embedding / GLM-5.4"]]
+  end
+
+  L1 -->|"REST / Cookie流 / WebSocket"| L2
+  L2 --> L3
+  B1 & B2 & B3 & B4 --> L4A
+  B4 & B5 -->|"HTTP + X-Agent-Token"| L4B
+  D1 --> ST1
+  D2 --> ST2
+  D3 --> ST3
+  L4B --> ST3
+  E2 --> ST4
+  E1 & E2 --> ST5
+
+  classDef client fill:#f0f5f9,stroke:#365b76,color:#17242d
+  classDef ai fill:#edf6f2,stroke:#357060,color:#17242d
+  classDef valve fill:#faf5ec,stroke:#8a6234,color:#17242d
+  classDef admin fill:#f4f2f9,stroke:#5c5184,color:#17242d
+  class U1,G1,G2,B1,B2,B3,D1,ST1 client
+  class U2,G3,B4,B5,R1,R2,R3,ST4 ai
+  class S1,S2,ST5 valve
+  class U3,G4,D3,ST3 admin

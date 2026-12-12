@@ -239,6 +239,60 @@ class ThreeValvesTests(unittest.TestCase):
         self.assertEqual(result["refs"], [actual])
         self.assertEqual(result["branch"], "three_valves")
 
+    def test_live_trace_records_first_content_before_stream_completion(self):
+        evidence = Evidence()
+        ref = evidence.add(row("line", "请等下一班。", 21000), "initial")
+        index = SimpleNamespace(duration=60000, idf={}, sha="film", by_kind={"scene":[]})
+        intent = QuestionIntent(evidence="dialogue", scope="whole", attitude_change=False)
+        content = json.dumps({"answer_parts":[{"text":"请等下一班。", "ref":ref}], "review":{"mode":"none"}})
+
+        def retrieve_once(index, query, embed):
+            embed(query)
+            return [], 0.123, 0.0
+
+        def trace():
+            return json.loads((Path(temp) / "trace.json").read_text())
+
+        def prepare(*args):
+            base = trace()[-1]
+            self.assertEqual(base["stage"], "three_valves_base_retrieved")
+            self.assertEqual(base["embedding_seconds"], 0.123)
+            return evidence, [ref], [], [], 0
+
+        def event(delta, finish=None):
+            payload = {"model":"glm-5.4", "choices":[{"delta":delta, "finish_reason":finish}]}
+            return ("data: " + json.dumps(payload) + "\n\n").encode()
+
+        def stream():
+            yield event({"reasoning_content":"private", "content":""})
+            self.assertEqual(trace()[-1]["stage"], "three_valves_synthesis_started")
+            yield event({"content":content[:1]})
+            first = trace()[-1]
+            self.assertEqual(first["stage"], "three_valves_first_content")
+            self.assertEqual(set(first), {"stage", "pass_number", "first_content_seconds", "at_seconds"})
+            self.assertEqual(first["pass_number"], 1)
+            self.assertGreaterEqual(first["first_content_seconds"], 0)
+            yield event({"content":content[1:]}, "stop")
+            yield b"data: [DONE]\n\n"
+
+        def handle(request):
+            return httpx.Response(200, content=stream())
+
+        with TemporaryDirectory() as temp, httpx.Client(transport=httpx.MockTransport(handle)) as client, \
+                patch.object(fast, "Index", return_value=index), \
+                patch.object(fast, "classify", return_value=(intent, "req")), \
+                patch("app.dialogue.three_valves.retrieve", side_effect=retrieve_once), \
+                patch("app.dialogue.three_valves.prepare", side_effect=prepare):
+            provider = Provider.__new__(Provider)
+            provider.http, provider.lock = client, threading.Lock()
+            provider.log_path = Path(temp) / "requests.jsonl"
+            provider.embed_query = Mock(return_value=[1.0]*2048)
+            fast.run(None, None, "他说了什么？", "glm-5.4", temp, provider,
+                     gate_model="doubao-seed-2.1-lite", pg_store=Mock(), relations=Mock(), separate_judgment=True)
+            steps = [ev["stage"] for ev in trace() if ev["stage"].startswith("three_valves_")]
+            self.assertEqual(steps, ["three_valves_base_retrieved", "three_valves_retrieval",
+                                     "three_valves_synthesis_started", "three_valves_first_content", "three_valves_final"])
+
     def test_dialogue_route_honors_a_request_to_review_original(self):
         evidence = Evidence()
         original = evidence.add(row("source", "有一段对话。", 60000), "initial")
@@ -248,12 +302,20 @@ class ThreeValvesTests(unittest.TestCase):
                                 center=lambda referenced, hint, at: referenced.mid)
         provider = Mock()
         provider.embed_query.return_value = [1.0] * 2048
-        provider.chat.side_effect = [
+        replies = iter([
             {"text":json.dumps({"answer_parts":[], "review":{"mode":"video","ref":original,
                                                             "hint":"确认递物动作","at_ms":-1}})},
             {"text":json.dumps({"answer_parts":[{"text":"把整只盒子递过去。","ref":"E2"}],
                                 "review":{"mode":"none","ref":"","hint":"","at_ms":-1}})},
-        ]
+        ])
+        record = Mock()
+
+        def synthesize(*args, on_first_content, **kwargs):
+            on_first_content(0.5)
+            on_first_content(0.8)  # same pass, retried transport
+            return next(replies)
+
+        provider.chat.side_effect = synthesize
 
         def retrieve_once(index, query, embed):
             embed(query)
@@ -266,7 +328,11 @@ class ThreeValvesTests(unittest.TestCase):
                       return_value=(observation, {"left":54000,"right":66000,"mode":"video"})) as review:
             result = answer(index, Path(temp), provider, "glm-5.4", "doubao-seed-2.1-lite",
                             QuestionIntent(evidence="dialogue",scope="whole",attitude_change=False),
-                            Mock(), "怎么递的？","怎么递的？","怎么递的？",Mock())
+                            Mock(), "怎么递的？","怎么递的？","怎么递的？",record)
+        self.assertEqual([(call.args[0], call.kwargs["pass_number"]) for call in record.call_args_list
+                          if "pass_number" in call.kwargs],
+                         [("three_valves_synthesis_started", 1), ("three_valves_first_content", 1),
+                          ("three_valves_synthesis_started", 2), ("three_valves_first_content", 2)])
         provider.embed_query.assert_called_once()
         review.assert_called_once()
         self.assertEqual(provider.chat.call_count, 2)

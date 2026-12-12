@@ -26,6 +26,7 @@ export const useAuthStore = defineStore('auth', {
   state: () => ({
     audience: resolveAuthAudience(typeof window !== 'undefined' ? window.location.pathname : ''),
     token: readToken(resolveAuthAudience(typeof window !== 'undefined' ? window.location.pathname : '')),
+    sessionGeneration: 0,
     user: null,
     loading: false,
     initialized: false,
@@ -34,7 +35,20 @@ export const useAuthStore = defineStore('auth', {
   getters: {
     isAuthenticated: (state) => Boolean(state.token && state.user),
     isVip: (state) => Boolean(state.user?.vipActive),
-    isAdmin: (state) => Boolean(state.user?.admin)
+    isAdmin: (state) => Boolean(state.user?.admin),
+    // Keep the sampled credential in this closure, out of request bodies and stored progress.
+    viewerSession(state) {
+      const { token, sessionGeneration } = state
+      const userId = state.user?.id
+      if (state.audience !== 'user' || !token || !userId) return null
+      return {
+        userId,
+        isCurrent: (storedToken = readToken('user')) => (
+          state.audience === 'user' && state.sessionGeneration === sessionGeneration &&
+          state.user?.id === userId && state.token === token && storedToken === token
+        )
+      }
+    }
   },
   actions: {
     setError(message) {
@@ -47,6 +61,7 @@ export const useAuthStore = defineStore('auth', {
       const storedAudience = user?.admin ? 'admin' : 'user'
       writeToken(storedAudience, token)
       if (this.audience === storedAudience) {
+        this.sessionGeneration += 1
         this.token = token
         this.user = user
       } else {
@@ -58,6 +73,7 @@ export const useAuthStore = defineStore('auth', {
     clearSession(audience = this.audience) {
       clearToken(audience)
       if (audience === this.audience) {
+        this.sessionGeneration += 1
         this.token = ''
         this.user = null
       }
@@ -69,19 +85,20 @@ export const useAuthStore = defineStore('auth', {
     },
     async initialize(audience = resolveAuthAudience(typeof window !== 'undefined' ? window.location.pathname : '')) {
       const nextAudience = audience === 'admin' ? 'admin' : 'user'
-      const audienceChanged = this.audience !== nextAudience
+      const nextToken = readToken(nextAudience)
+      const sessionChanged = this.audience !== nextAudience || this.token !== nextToken
       clearLegacyToken()
 
-      if (this.initialized && !audienceChanged && this.user && Boolean(this.user.admin) === (nextAudience === 'admin')) {
+      if (this.initialized && !sessionChanged && this.user && Boolean(this.user.admin) === (nextAudience === 'admin')) {
         return
       }
 
-      this.audience = nextAudience
-      this.token = readToken(nextAudience)
-
-      if (audienceChanged) {
+      if (sessionChanged) {
+        this.sessionGeneration += 1
         this.user = null
       }
+      this.audience = nextAudience
+      this.token = nextToken
 
       if (!this.token) {
         this.user = null
@@ -89,8 +106,8 @@ export const useAuthStore = defineStore('auth', {
         return
       }
 
-      const token = this.token
-      const isCurrent = () => this.audience === nextAudience && this.token === token && readToken(nextAudience) === token
+      const generation = this.sessionGeneration
+      const isCurrent = () => this.sessionGeneration === generation && readToken(nextAudience) === nextToken
       try {
         const { data } = await http.get('/auth/me', { authAudience: nextAudience })
         if (!isCurrent()) return
@@ -102,7 +119,7 @@ export const useAuthStore = defineStore('auth', {
       } catch (error) {
         if (isCurrent() && [401, 403].includes(error.response?.status)) this.clearSession(nextAudience)
       } finally {
-        if (this.audience === nextAudience) this.initialized = true
+        if (this.sessionGeneration === generation) this.initialized = true
       }
     },
     async fetchMe() {

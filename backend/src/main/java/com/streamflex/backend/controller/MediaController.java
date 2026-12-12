@@ -13,12 +13,13 @@ import com.streamflex.backend.security.AuthenticatedUser;
 import com.streamflex.backend.service.ContentService;
 import com.streamflex.backend.service.EngagementService;
 import com.streamflex.backend.service.RagKnowledgeService;
-import com.streamflex.backend.service.SearchService;
 import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.security.core.Authentication;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -38,22 +39,19 @@ public class MediaController {
     private final RealtimeEventService realtimeEventService;
     private final EngagementService engagementService;
     private final RagKnowledgeService ragKnowledgeService;
-    private final SearchService searchService;
 
     public MediaController(
         ContentService contentService,
         UserService userService,
         RealtimeEventService realtimeEventService,
         EngagementService engagementService,
-        RagKnowledgeService ragKnowledgeService,
-        SearchService searchService
+        RagKnowledgeService ragKnowledgeService
     ) {
         this.contentService = contentService;
         this.userService = userService;
         this.realtimeEventService = realtimeEventService;
         this.engagementService = engagementService;
         this.ragKnowledgeService = ragKnowledgeService;
-        this.searchService = searchService;
     }
 
     @GetMapping
@@ -67,13 +65,6 @@ public class MediaController {
         @RequestParam(defaultValue = "1") int page,
         @RequestParam(defaultValue = "24") int pageSize
     ) {
-        if (page <= 1) {
-            try {
-                searchService.recordSearch(keyword);
-            } catch (RuntimeException ignored) {
-                // Hot-keyword statistics must never fail a catalog request.
-            }
-        }
         return contentService.getCatalog(type, keyword, genre, year, region, sort, page, pageSize);
     }
 
@@ -100,6 +91,7 @@ public class MediaController {
     }
 
     /** AI outline built at ingestion time: summary, chapter navigation and highlights. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     @GetMapping("/{mediaId}/outline")
     public MediaOutlineResponse getOutline(@PathVariable String mediaId, Authentication authentication) {
         contentService.requireAccessibleMedia(mediaId, resolveUser(authentication));

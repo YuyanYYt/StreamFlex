@@ -6,6 +6,7 @@ public record VipPlanResponse(
     long amountCents,
     String currency,
     int durationDays,
-    int availableStock
+    int availableStock,
+    boolean checkoutAvailable
 ) {
 }

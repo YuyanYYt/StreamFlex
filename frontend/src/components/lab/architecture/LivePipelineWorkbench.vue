@@ -312,6 +312,8 @@
           <WorkbenchSignalGraph
             :steps="displayedSteps"
             :active-step-index="runMode === 'replay' ? currentStepIndex : liveStageIdx"
+            :live-status="liveStatus"
+            :stage-seconds="liveStageSeconds"
             :finished="answerReady"
             :selected-module-id="selectedGraphModuleId"
             @select-module="onSelectGraphModule"
@@ -397,10 +399,10 @@
             />
           </div>
           <div v-else class="answer-terminal__waiting">
-            <div class="pixel-loader" aria-hidden="true">
+            <div v-if="runMode === 'replay' || liveBusy" class="pixel-loader" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span>
             </div>
-            <p>正在执行 {{ activeStageBannerText }}…</p>
+            <p>{{ liveStatus || `正在执行 ${activeStageBannerText}…` }}</p>
           </div>
         </div>
       </div>
@@ -409,7 +411,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import http from '@/api/http'
 import { chatWithStoryAi, fetchStoryLiveTrace } from '@/api/assistant'
 import AssistantMarkdown from '@/components/assistant/AssistantMarkdown.vue'
@@ -520,8 +522,11 @@ const liveError = ref('')
 const liveElapsed = ref(0)
 const liveQuestion = ref('')
 const liveResult = ref(null)
-const liveTrace = ref(null)
-const liveStageIdx = ref(0)
+const liveTrace = shallowRef(null)
+const liveStageIdx = ref(-1)
+const liveStageStarted = ref(0)
+const firstTraceSeconds = ref(null)
+const traceInterrupted = ref(false)
 const lastSeekedReviewKey = ref('')
 let liveTicker = null
 let liveTracePoller = null
@@ -585,7 +590,7 @@ function titleIsExplicitReview(c) {
 
 function buildFallbackCompletedSteps(result) {
   const explicitRev = (result?.citations || []).find((c) => titleIsExplicitReview(c))
-  const base = LIVE_BOOT_STEPS.map((s) => ({ ...s, isLiveReal: true }))
+  const base = LIVE_BOOT_STEPS
   if (!explicitRev) return base
   const s = Number(explicitRev.startSeconds) || 0
   const e = Number(explicitRev.endSeconds) || s + 12
@@ -608,8 +613,16 @@ function buildFallbackCompletedSteps(result) {
 
 const displayedSteps = computed(() => {
   if (runMode.value === 'replay') return currentTrace.value.steps
-  if (liveTrace.value?.found && Array.isArray(liveTrace.value.steps) && liveTrace.value.steps.length) {
-    return liveTrace.value.steps
+  if (liveTrace.value?.found && (!liveResult.value || liveTrace.value.finished)
+      && Array.isArray(liveTrace.value.steps) && liveTrace.value.steps.length) {
+    const [intent, ...rest] = liveTrace.value.steps
+    if (intent.moduleId !== 'Q1' || firstTraceSeconds.value == null) return liveTrace.value.steps
+    const first = firstTraceSeconds.value.toFixed(2)
+    return [{
+      ...intent,
+      firstTraceSeconds: firstTraceSeconds.value,
+      detail: `发送后 ${first} 秒收到首条进度，包含片源与索引准备、服务响应和轮询等待。意图识别单独计时。${intent.detail || ''}`
+    }, ...rest]
   }
   if (liveResult.value) {
     return buildFallbackCompletedSteps(liveResult.value)
@@ -680,19 +693,27 @@ const reviewLegendLabel = computed(() => {
   return 'Q6 按需核验窗 (未触发)'
 })
 
-function stepState(idx) {
-  if (runMode.value === 'replay') {
-    if (replayFinished.value || idx < currentStepIndex.value) return 'done'
-    if (idx === currentStepIndex.value && isReplaying.value) return 'active'
-    if (idx === currentStepIndex.value && !replayFinished.value) return 'active'
-    return 'pending'
+const liveStageSeconds = computed(() => {
+  if (runMode.value !== 'live' || !liveBusy.value || liveResult.value || liveStageIdx.value < 0) return null
+  // Time observed in this stage. The server supplies the exact duration on completion.
+  return Math.max(0, liveElapsed.value - liveStageStarted.value)
+})
+
+const liveStatus = computed(() => {
+  if (runMode.value !== 'live' || liveResult.value) return ''
+  if (liveError.value) return '请求失败，可重新提问'
+  if (!liveBusy.value) return liveQuestion.value ? '已中止，可重新提问' : '等待提问'
+  if (traceInterrupted.value) return '进度同步中断，正在重试…'
+  if (liveStageIdx.value < 0) {
+    const pending = globalThis.crypto?.randomUUID ? '等待片源与索引就绪' : '进度不可用，等待回答'
+    return `${pending} · ${liveElapsed.value.toFixed(1)}s`
   }
-  if (liveResult.value) return 'done'
-  if (!liveBusy.value) return idx === 0 ? 'active' : 'pending'
-  if (idx < liveStageIdx.value) return 'done'
-  if (idx === liveStageIdx.value) return 'active'
-  return 'pending'
-}
+  if (liveTrace.value?.finished) return 'Q8 · 正在接收回答…'
+  const step = displayedSteps.value[liveStageIdx.value]
+  if (step?.packet?.stage === 'three_valves_synthesis_started') return 'Q5 · 等待模型返回首字'
+  if (step?.packet?.stage === 'three_valves_first_content') return 'Q5 · 正在生成回答'
+  return ''
+})
 
 const bypassedModuleInfo = ref(null)
 const showRawPacket = ref(false)
@@ -1092,6 +1113,8 @@ function setFilm(filmId) {
   videoDuration.value = 0
   liveResult.value = null
   liveTrace.value = null
+  liveStageIdx.value = -1
+  inspectedStepIndex.value = 0
   liveQuestion.value = ''
   lastSeekedReviewKey.value = ''
   bypassedModuleInfo.value = null
@@ -1151,7 +1174,9 @@ async function submitLiveQuestion(rawQuestion) {
   bypassedModuleInfo.value = null
   liveBusy.value = true
   liveElapsed.value = 0
-  liveStageIdx.value = 0
+  liveStageIdx.value = -1
+  firstTraceSeconds.value = null
+  traceInterrupted.value = false
   inspectedStepIndex.value = 0
   emit('active-module', 'Q1')
 
@@ -1170,13 +1195,19 @@ async function submitLiveQuestion(rawQuestion) {
   const readTrace = async () => {
     try {
       const snap = await fetchStoryLiveTrace({ traceId, mediaId }, controller.signal)
-      if (!controller.signal.aborted && snap?.found) {
+      if (controller.signal.aborted) return
+      traceInterrupted.value = !snap?.found && Boolean(liveTrace.value)
+      if (snap?.found) {
+        const changed = liveStageIdx.value !== snap.activeStepIndex
+          || liveTrace.value?.activeModuleId !== snap.activeModuleId
+        if (changed) liveStageStarted.value = (performance.now() - startedAt) / 1000
+        if (!liveTrace.value && !liveResult.value) firstTraceSeconds.value = liveStageStarted.value
         liveTrace.value = snap
         liveStageIdx.value = snap.activeStepIndex
-        if (!bypassedModuleInfo.value) {
+        if (changed && !bypassedModuleInfo.value) {
           inspectedStepIndex.value = snap.activeStepIndex
+          emit('active-module', snap.activeModuleId || 'Q1')
         }
-        emit('active-module', snap.activeModuleId || 'Q1')
 
         const targetWin = snap.reviewWindows?.find((w) => w.status === 'running')
           || snap.reviewWindows?.[snap.reviewWindows.length - 1]
@@ -1188,7 +1219,7 @@ async function submitLiveQuestion(rawQuestion) {
         }
       }
     } catch {
-      // ignore transient polling error
+      if (!controller.signal.aborted) traceInterrupted.value = true
     }
   }
 
@@ -1198,8 +1229,9 @@ async function submitLiveQuestion(rawQuestion) {
   }
 
   if (traceId) {
-    firstTraceTimer = setTimeout(pollLiveTrace, 240)
-    liveTracePoller = setInterval(pollLiveTrace, 650)
+    firstTraceTimer = setTimeout(pollLiveTrace, 120)
+    // One request at a time, within the live-trace endpoint's 180/minute limit.
+    liveTracePoller = setInterval(pollLiveTrace, 450)
   }
 
   try {
@@ -1217,7 +1249,7 @@ async function submitLiveQuestion(rawQuestion) {
     stopLivePolling()
     await pendingPoll
     if (controller.signal.aborted) return
-    if (traceId) await pollLiveTrace()
+    if (traceId && !liveTrace.value?.finished) await pollLiveTrace()
     if (controller.signal.aborted) return
     bypassedModuleInfo.value = null
     const finalSteps = displayedSteps.value
@@ -1250,6 +1282,12 @@ function cancelLiveRequest() {
   liveController = null
   stopLivePolling()
   liveBusy.value = false
+  if (!liveResult.value) {
+    liveTrace.value = null
+    liveStageIdx.value = -1
+    inspectedStepIndex.value = 0
+    bypassedModuleInfo.value = null
+  }
 }
 
 watch(playbackUrl, () => {

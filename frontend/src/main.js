@@ -3,8 +3,9 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { useAuthStore } from '@/stores/auth'
+import { useProfileStore } from '@/stores/profile'
 import { useRealtimeStore } from '@/stores/realtime'
-import { resolveAuthAudience } from '@/utils/auth-session'
+import { USER_TOKEN_STORAGE_KEY, readToken, resolveAuthAudience } from '@/utils/auth-session'
 import './styles.css'
 
 const app = createApp(App)
@@ -37,6 +38,18 @@ realtimeStore.subscribe((event) => {
 
 router.afterEach((to) => {
   authStore.initialize(resolveAuthAudience(to.path))
+})
+
+window.addEventListener('storage', (event) => {
+  if (event.key !== null && event.key !== USER_TOKEN_STORAGE_KEY) return
+  if (authStore.audience !== 'user' || readToken('user') === authStore.token) return
+  useProfileStore(pinia).reset()
+  // Private pages may still contain the previous account's fetched data and forms.
+  if (router.currentRoute.value.meta.requiresAuth) {
+    window.location.reload()
+    return
+  }
+  authStore.initialize('user')
 })
 
 window.addEventListener('streamflex:unauthorized', (event) => {

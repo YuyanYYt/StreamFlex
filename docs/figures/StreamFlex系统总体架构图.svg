@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="370mm" height="331mm" viewBox="0 0 1480 1324" role="img">
+  <title>StreamFlex 智能流媒体平台系统总体架构图</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.2" markerHeight="6.2" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="context-stroke"/>
+    </marker>
+    <marker id="arrow-rev" viewBox="0 0 8 8" refX="1" refY="4" markerWidth="6.2" markerHeight="6.2" orient="auto">
+      <path d="M8 0 L0 4 L8 8 Z" fill="context-stroke"/>
+    </marker>
+  </defs>
+  <style>
+    text {
+      font-family: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+    }
+  </style>
+  <rect width="1480" height="1324" fill="#ffffff"/>
+<text x="740.0" y="34" text-anchor="middle" font-size="23" font-weight="700" fill="#13232e">StreamFlex 智能流媒体平台系统总体架构图</text>
+<text x="740.0" y="56" text-anchor="middle" font-size="13.0" font-weight="450" fill="#4a5d6b">Vue 3 响应式交互前台与运营端  ·  Spring Boot 4 业务与流控网关  ·  Python 双引擎多模态 AI Agent (LangGraph 编排)  ·  混合向量存储与云端大模型底座</text>
+<rect x="24" y="72" width="1432" height="186" rx="8" fill="#ffffff" stroke="#365b76" stroke-width="1.35"/>
+<rect x="40" y="83" width="108" height="24" rx="4" fill="#365b76" stroke="#365b76" stroke-width="1.0"/>
+<text x="94" y="99.5" text-anchor="middle" font-size="12.5" font-weight="650" fill="#ffffff">展示与交互层</text>
+<text x="160" y="100" text-anchor="start" font-size="16.0" font-weight="650" fill="#365b76">Vue 3 + Vite + Pinia 前端应用（frontend · Port 5173）</text>
+<rect x="42" y="114" width="484" height="92" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="284.0" y="136.562" text-anchor="middle" font-size="15.4" font-weight="650" fill="#14222c">观众观影与互动门户（AppShell）</text>
+<text x="284.0" y="157.562" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">首页展厅 / 电影剧集片库 / 精选专区 / 热榜  ·  联想与片段级语义搜索</text>
+<text x="284.0" y="176.062" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">放映厅播放器（断点续播 · 时码分享 · 快捷键 · AI 章节导航）</text>
+<text x="284.0" y="194.562" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">视频点赞 · 两层楼中楼评论与排序 · VIP 会员中心与个人空间</text>
+<rect x="542" y="114" width="468" height="92" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<text x="776.0" y="136.562" text-anchor="middle" font-size="15.4" font-weight="650" fill="#152b23">双模式悬浮 AI 助手与影像实验室</text>
+<text x="776.0" y="157.562" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">全库观影助手（跨片自然语言推荐问答 · 个性化片单卡片跳转）</text>
+<text x="776.0" y="176.062" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">播放页剧情 AI（「AI 看点」摘要章节 · 「剧情对话」原片跳帧引用卡）</text>
+<text x="776.0" y="194.562" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">影像与架构实验室（三阀门拓扑蓝图 · LiveTrace 实时遥测工作台）</text>
+<rect x="1026" y="114" width="412" height="92" rx="6" fill="#f4f2f9" stroke="#5c5184" stroke-width="1.45"/>
+<text x="1232.0" y="136.562" text-anchor="middle" font-size="15.4" font-weight="650" fill="#211b36">运营与媒资管理后台（AdminShell）</text>
+<text x="1232.0" y="157.562" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">核心运营指标仪表盘 · 单视频与全站播放量/完播率趋势分析</text>
+<text x="1232.0" y="176.062" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">异步上传入库中心（实时阶段进度 · AI 编目建议 · 强门禁显式发布）</text>
+<text x="1232.0" y="194.562" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">视频库状态与权重管理 · 会员与用户状态干预 · 评论审核治理</text>
+<rect x="42" y="215" width="1396" height="32" rx="5" fill="#f8fafc" stroke="#7a8d9c" stroke-width="1.15" stroke-dasharray="4 2"/>
+<text x="740.0" y="235.5" text-anchor="middle" font-size="12.3" font-weight="550" fill="#2c4150">前端状态与统一代理网关：Pinia 状态仓库（auth / catalog / watch / profile / admin / realtime）   |   REST API (/api)   |   受控视频流 (/api/media/*/stream)   |   实时推送 (/ws/realtime)</text>
+<path d="M 284 258 V 306" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="211.0" y="270.5" width="146" height="21" rx="10.5" fill="#ffffff" stroke="#b9c8d3" stroke-width="1.0"/>
+<text x="284" y="284.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#2b4356">HTTPS REST / JSON</text>
+<path d="M 776 258 V 306" fill="none" stroke="#357060" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="690.0" y="270.5" width="172" height="21" rx="10.5" fill="#ffffff" stroke="#a9ccc0" stroke-width="1.0"/>
+<text x="776" y="284.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#255446">AI 问答 / 语义检索 / 遥测</text>
+<path d="M 1096 258 V 306" fill="none" stroke="#5c5184" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="1005.0" y="270.5" width="182" height="21" rx="10.5" fill="#ffffff" stroke="#c3bdd9" stroke-width="1.0"/>
+<text x="1096" y="284.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#473d6b">Cookie 受控取流 / 媒资上传</text>
+<path d="M 1332 258 V 306" fill="none" stroke="#365b76" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-start="url(#arrow-rev)" marker-end="url(#arrow)"/>
+<rect x="1257.0" y="270.5" width="150" height="21" rx="10.5" fill="#ffffff" stroke="#b9c8d3" stroke-width="1.0"/>
+<text x="1332" y="284.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#2b4356">WebSocket 双向事件</text>
+<rect x="24" y="306" width="1432" height="116" rx="8" fill="#fcfdfe" stroke="#42586b" stroke-width="1.35"/>
+<rect x="40" y="317" width="108" height="24" rx="4" fill="#42586b" stroke="#42586b" stroke-width="1.0"/>
+<text x="94" y="333.5" text-anchor="middle" font-size="12.5" font-weight="650" fill="#ffffff">接入与安全层</text>
+<text x="160" y="334" text-anchor="start" font-size="16.0" font-weight="650" fill="#42586b">Spring Security 认证过滤链、限流门禁与实时协议网关（backend/security &amp; config）</text>
+<rect x="42" y="348" width="336" height="62" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="210.0" y="373.644" text-anchor="middle" font-size="14.8" font-weight="650" fill="#14222c">JWT 认证与 RBAC 权限过滤</text>
+<text x="210.0" y="394.644" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">HS256 签名与 Issuer/Audience 校验 · BCrypt 散列</text>
+<rect x="395" y="348" width="336" height="62" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="563.0" y="373.644" text-anchor="middle" font-size="14.8" font-weight="650" fill="#14222c">分布式限流与上传并发防护</text>
+<text x="563.0" y="394.644" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">登录与 AI 接口速率限制 · Multipart 磁盘与并发门禁</text>
+<rect x="748" y="348" width="336" height="62" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<text x="916.0" y="373.644" text-anchor="middle" font-size="14.8" font-weight="650" fill="#14222c">Playback 流媒体取流鉴权</text>
+<text x="916.0" y="394.644" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">HttpOnly 严格域 Cookie 播放凭证 · VIP 与预览流保护</text>
+<rect x="1101" y="348" width="337" height="62" rx="6" fill="#f4f2f9" stroke="#5c5184" stroke-width="1.45"/>
+<text x="1269.5" y="373.644" text-anchor="middle" font-size="14.8" font-weight="650" fill="#14222c">Realtime WebSocket 事件网关</text>
+<text x="1269.5" y="394.644" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">来源白名单校验 · 评论/收藏/观看状态变更实时广播</text>
+<path d="M 171 422 V 456" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 443 422 V 456" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 719 422 V 456" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 1005 422 V 456" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 1298 422 V 456" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="24" y="456" width="1432" height="202" rx="8" fill="#ffffff" stroke="#365b76" stroke-width="1.35"/>
+<rect x="40" y="467" width="108" height="24" rx="4" fill="#365b76" stroke="#365b76" stroke-width="1.0"/>
+<text x="94" y="483.5" text-anchor="middle" font-size="12.5" font-weight="650" fill="#ffffff">核心业务层</text>
+<text x="160" y="484" text-anchor="start" font-size="16.0" font-weight="650" fill="#365b76">Spring Boot 4 流媒体业务与多模态知识编排后端（backend · Port 8080）</text>
+<rect x="42" y="498" width="258" height="106" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="171.0" y="526.812" text-anchor="middle" font-size="15.4" font-weight="650" fill="#14222c">片库编排与运营统计</text>
+<text x="171.0" y="547.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">Content / MediaAnalytics</text>
+<text x="171.0" y="566.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">首页专区 · 多维筛选 · 热度榜单</text>
+<text x="171.0" y="585.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">播放/完播趋势 · 搜索热词聚合</text>
+<rect x="314" y="498" width="258" height="106" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="443.0" y="526.812" text-anchor="middle" font-size="15.4" font-weight="650" fill="#14222c">用户体系与观影互动</text>
+<text x="443.0" y="547.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">User / EngagementService</text>
+<text x="443.0" y="566.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">资料鉴权 · 收藏夹 · 历史断点续播</text>
+<text x="443.0" y="585.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">视频点赞 · 楼中楼评论回复与审核</text>
+<rect x="586" y="498" width="266" height="106" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="719.0" y="526.812" text-anchor="middle" font-size="15.4" font-weight="650" fill="#14222c">VIP 会员与高并发支付</text>
+<text x="719.0" y="547.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">PaymentService</text>
+<text x="719.0" y="566.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">Idempotency-Key 幂等 · 原子库存预占</text>
+<text x="719.0" y="585.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">订单行锁防超售 · 重复回调去重与超时释放</text>
+<rect x="866" y="498" width="278" height="106" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<text x="1005.0" y="526.812" text-anchor="middle" font-size="15.4" font-weight="650" fill="#152b23">片库混合检索与推荐编排</text>
+<text x="1005.0" y="547.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">RagKnowledge / SearchService</text>
+<text x="1005.0" y="566.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">向量余弦 + IDF 关键词覆盖融合打分</text>
+<text x="1005.0" y="585.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">近重复抑制 · 版本化索引缓存 · 偏好重排</text>
+<rect x="1158" y="498" width="280" height="106" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<text x="1298.0" y="526.812" text-anchor="middle" font-size="15.4" font-weight="650" fill="#152b23">异步入库门禁与剧情代理</text>
+<text x="1298.0" y="547.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">VideoIndex / StoryAiService</text>
+<text x="1298.0" y="566.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">异步任务轮询 · SHA-256 校验和知识复用</text>
+<text x="1298.0" y="585.812" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">强门禁事务发布与失败回滚 · LiveTrace</text>
+<rect x="42" y="613" width="944" height="32" rx="5" fill="#f8fafc" stroke="#697d8e" stroke-width="1.15"/>
+<text x="514" y="633.5" text-anchor="middle" font-size="12.1" font-weight="550" fill="#253846">后端持久与缓存协调底座：Spring Data JPA / Hibernate  ·  HikariCP 连接池  ·  Flyway 自动迁移 (V1–V4)  ·  Redis 缓存适配与乐观锁/行锁控制</text>
+<rect x="1002" y="613" width="436" height="32" rx="5" fill="#e8f3ee" stroke="#357060" stroke-width="1.25"/>
+<text x="1220" y="633.5" text-anchor="middle" font-size="12.1" font-weight="600" fill="#193d31">AiAgentClient 内部调用  ·  X-Agent-Token (HMAC)  ·  分级超时隔离</text>
+<path d="M 214 658 V 706" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="130.0" y="670.5" width="168" height="21" rx="10.5" fill="#ffffff" stroke="#b9c8d3" stroke-width="1.0"/>
+<text x="214" y="684.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#2b4356">JPA / Redis / 文件与验签</text>
+<path d="M 1085 658 V 706" fill="none" stroke="#357060" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="990.0" y="670.5" width="190" height="21" rx="10.5" fill="#ffffff" stroke="#a7cabd" stroke-width="1.0"/>
+<text x="1085" y="684.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#214f40">片库切块 / 向量化 / 推荐对话</text>
+<path d="M 1325 658 V 706" fill="none" stroke="#8a6234" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="1232.0" y="670.5" width="186" height="21" rx="10.5" fill="#ffffff" stroke="#d8c1a3" stroke-width="1.0"/>
+<text x="1325" y="684.8" text-anchor="middle" font-size="11.5" font-weight="600" fill="#6c4920">剧情建库 / LangGraph 问答</text>
+<rect x="24" y="706" width="380" height="328" rx="8" fill="#ffffff" stroke="#42586b" stroke-width="1.35"/>
+<rect x="40" y="717" width="108" height="24" rx="4" fill="#42586b" stroke="#42586b" stroke-width="1.0"/>
+<text x="94" y="733.5" text-anchor="middle" font-size="12.5" font-weight="650" fill="#ffffff">数据与媒资层</text>
+<text x="160" y="734" text-anchor="start" font-size="16.0" font-weight="650" fill="#42586b">后端存储与外部网关适配</text>
+<rect x="42" y="752" width="344" height="78" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="214.0" y="776.312" text-anchor="middle" font-size="15.4" font-weight="650" fill="#14222c">关系型数据与知识库持久化</text>
+<text x="214.0" y="797.312" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">用户 / 媒资 / 互动 / 会员订单事务读写</text>
+<text x="214.0" y="816.312" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">片库 512D 分层知识块存储与按版本加载</text>
+<rect x="42" y="842" width="344" height="78" rx="6" fill="#fdf4f2" stroke="#9c4a3b" stroke-width="1.45"/>
+<text x="214.0" y="866.312" text-anchor="middle" font-size="15.4" font-weight="650" fill="#361813">Redis 缓存与自动降级中心</text>
+<text x="214.0" y="887.312" text-anchor="middle" font-size="12.5" font-weight="400" fill="#592c24">RedisSupportService · 目录前缀空间隔离</text>
+<text x="214.0" y="906.312" text-anchor="middle" font-size="12.5" font-weight="400" fill="#592c24">限流计数 · 向量/召回/推荐缓存 · 故障回退数据库</text>
+<rect x="42" y="932" width="344" height="84" rx="6" fill="#f4f2f9" stroke="#5c5184" stroke-width="1.45"/>
+<text x="214.0" y="959.312" text-anchor="middle" font-size="15.4" font-weight="650" fill="#211b36">媒资文件 I/O 与支付回调验签</text>
+<text x="214.0" y="980.312" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">规范化实路径防逃逸 · 图像内容校验与流式读取</text>
+<text x="214.0" y="999.312" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">HMAC-SHA256 支付回调验签与开发态模拟收银</text>
+<rect x="424" y="706" width="1032" height="328" rx="8" fill="#ffffff" stroke="#357060" stroke-width="1.35"/>
+<rect x="440" y="717" width="108" height="24" rx="4" fill="#357060" stroke="#357060" stroke-width="1.0"/>
+<text x="494" y="733.5" text-anchor="middle" font-size="12.5" font-weight="650" fill="#ffffff">智能引擎层</text>
+<text x="560" y="734" text-anchor="start" font-size="16.0" font-weight="650" fill="#357060">Python FastAPI 多模态 AI Agent（Port 8090 · LangGraph StateGraph 编排 · IndexJobManager）</text>
+<rect x="442" y="748" width="996" height="104" rx="6" fill="#f4faf7" stroke="#357060" stroke-width="1.3"/>
+<text x="458" y="768" text-anchor="start" font-size="14.0" font-weight="650" fill="#1e4d3d">引擎一：平台片库多模态 RAG 引擎（原生并发管线 StreamFlexAgent）</text>
+<text x="1422" y="768" text-anchor="end" font-size="11.5" font-weight="550" fill="#357060">/v1/index-jobs  ·  /v1/analyze-video  ·  /v1/vectorize  ·  /v1/recommend  ·  /v1/chat</text>
+<rect x="456" y="778" width="306" height="64" rx="6" fill="#ffffff" stroke="#357060" stroke-width="1.45"/>
+<text x="609.0" y="804.476" text-anchor="middle" font-size="14.2" font-weight="650" fill="#14222c">多模态动态采样与音画融合</text>
+<text x="609.0" y="825.476" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">PyAV 15s 动态抽帧 + 16kHz 临时 WAV 音轨概要</text>
+<path d="M 762 810 H 784" fill="none" stroke="#357060" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="784" y="778" width="312" height="64" rx="6" fill="#ffffff" stroke="#357060" stroke-width="1.45"/>
+<text x="940.0" y="804.476" text-anchor="middle" font-size="14.2" font-weight="650" fill="#14222c">五层知识切块与 512D 向量编码</text>
+<text x="940.0" y="825.476" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">摘要/梗概/章节/时间片段/看点 · 支持本地回退</text>
+<rect x="1114" y="778" width="308" height="64" rx="6" fill="#e6f3ed" stroke="#357060" stroke-width="1.45"/>
+<text x="1268.0" y="804.476" text-anchor="middle" font-size="14.2" font-weight="650" fill="#14222c">全库观影助手与个性化推荐重排</text>
+<text x="1268.0" y="825.476" text-anchor="middle" font-size="12.0" font-weight="400" fill="#314350">跨片推荐对话 · 融合历史收藏重排 · AI 编目建议</text>
+<rect x="442" y="862" width="996" height="158" rx="6" fill="#fdf9f1" stroke="#8a6234" stroke-width="1.3"/>
+<text x="458" y="882" text-anchor="start" font-size="14.0" font-weight="650" fill="#6b481e">引擎二：三阀门因果剧情问答引擎（LangGraph 7 组 StateGraph 编排）</text>
+<text x="1422" y="882" text-anchor="end" font-size="11.4" font-weight="550" fill="#8a6234">/v1/story-index-jobs (离线 A1–A5)  ·  /v1/story-chat (在线 Q1–Q8)</text>
+<rect x="456" y="892" width="306" height="56" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="609.0" y="915.502" text-anchor="middle" font-size="13.4" font-weight="650" fill="#14222c">A1–A3 并行抽取子图 (build_evidence)</text>
+<text x="609.0" y="936.502" text-anchor="middle" font-size="11.6" font-weight="400" fill="#314350">SHA-256 复用 · 转写/字幕并行对齐 · 2s 帧/场景</text>
+<path d="M 762 920 H 784" fill="none" stroke="#365b76" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="784" y="892" width="312" height="56" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="940.0" y="915.502" text-anchor="middle" font-size="13.4" font-weight="650" fill="#14222c">A4 阀门一：叙事图谱子图 (derive_scenes)</text>
+<text x="940.0" y="936.502" text-anchor="middle" font-size="11.6" font-weight="400" fill="#314350">过滤泛称与别名归并 · 2048D 帧向量均值池化事件</text>
+<path d="M 1096 920 H 1114" fill="none" stroke="#365b76" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="1114" y="892" width="308" height="56" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<text x="1268.0" y="915.502" text-anchor="middle" font-size="13.4" font-weight="650" fill="#14222c">A5 审计发布状态图 (publish_film)</text>
+<text x="1268.0" y="936.502" text-anchor="middle" font-size="11.6" font-weight="400" fill="#314350">7 类证据暂存与字节回读核验 · PG 不可变版本切换</text>
+<rect x="456" y="956" width="306" height="56" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<text x="609.0" y="979.418" text-anchor="middle" font-size="13.1" font-weight="650" fill="#14222c">Q1–Q2 路由状态图 (playback / film_question)</text>
+<text x="609.0" y="1000.418" text-anchor="middle" font-size="11.6" font-weight="400" fill="#314350">版本锁定 · 2.8s 极速意图路由 · 2048D 双路召回</text>
+<path d="M 762 984 H 784" fill="none" stroke="#357060" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="784" y="956" width="312" height="56" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<text x="940.0" y="979.502" text-anchor="middle" font-size="13.4" font-weight="650" fill="#14222c">Q3–Q4 阀门二：二跳图谱与双槽装箱</text>
+<text x="940.0" y="1000.502" text-anchor="middle" font-size="11.6" font-weight="400" fill="#314350">实体-事件二跳因果扩充 · 无挤占额度组装同场原话</text>
+<path d="M 1096 984 H 1114" fill="none" stroke="#8a6234" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="1114" y="956" width="308" height="56" rx="6" fill="#faf1e2" stroke="#8a6234" stroke-width="1.45"/>
+<text x="1268.0" y="979.418" text-anchor="middle" font-size="13.1" font-weight="650" fill="#14222c">Q5–Q8 阀门三与多轮取证环 (investigation)</text>
+<text x="1268.0" y="1000.418" text-anchor="middle" font-size="11.5" font-weight="400" fill="#314350">归属判断 · 12s 原片核验 · ≤8 轮条件循环补搜/跳帧卡</text>
+<path d="M 164 1034 V 1078" fill="none" stroke="#435462" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 356 1034 V 1078" fill="none" stroke="#9c4a3b" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 386 974 H 414 V 1054 H 662 V 1078" fill="none" stroke="#5c5184" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 610 1034 V 1054 H 704 V 1078" fill="none" stroke="#5c5184" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 971 1034 V 1078" fill="none" stroke="#357060" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M 1283 1034 V 1078" fill="none" stroke="#8a6234" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="24" y="1078" width="1432" height="200" rx="8" fill="#ffffff" stroke="#3d4f5f" stroke-width="1.35"/>
+<rect x="40" y="1089" width="108" height="24" rx="4" fill="#3d4f5f" stroke="#3d4f5f" stroke-width="1.0"/>
+<text x="94" y="1105.5" text-anchor="middle" font-size="12.5" font-weight="650" fill="#ffffff">存储与模型层</text>
+<text x="160" y="1106" text-anchor="start" font-size="16.0" font-weight="650" fill="#3d4f5f">持久化数据库、分布式缓存、媒资对象存储与火山方舟多模态大模型底座</text>
+<rect x="42" y="1122" width="252" height="140" rx="6" fill="#f0f5f9" stroke="#365b76" stroke-width="1.45"/>
+<rect x="64.16799999999995" y="1132" width="207.6640000000001" height="21" rx="10.5" fill="#e1ecf4" stroke="#365b76" stroke-width="1.0"/>
+<text x="168.0" y="1146.46" text-anchor="middle" font-size="11.0" font-weight="600" fill="#244761">H2 (本地) / PostgreSQL (生产)</text>
+<text x="168.0" y="1172" text-anchor="middle" font-size="15.4" font-weight="650" fill="#14222c">业务与片库数据库</text>
+<text x="168.0" y="1193.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">用户 · 收藏 · 观看历史 · 点赞评论</text>
+<text x="168.0" y="1212.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">会员套餐 · 幂等订单 · 支付事件表</text>
+<text x="168.0" y="1231.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#314350">片库文档 · 512D 知识分块 · 入库任务</text>
+<rect x="308" y="1122" width="230" height="140" rx="6" fill="#fdf4f2" stroke="#9c4a3b" stroke-width="1.45"/>
+<rect x="337.18" y="1132" width="171.64000000000001" height="21" rx="10.5" fill="#fae5e0" stroke="#9c4a3b" stroke-width="1.0"/>
+<text x="423.0" y="1146.46" text-anchor="middle" font-size="11.0" font-weight="600" fill="#7d3326">Redis 6+ · 命名空间隔离</text>
+<text x="423.0" y="1172" text-anchor="middle" font-size="15.4" font-weight="650" fill="#361813">Redis 分布式缓存</text>
+<text x="423.0" y="1193.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#592c24">登录与 AI 接口分布式限流器</text>
+<text x="423.0" y="1212.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#592c24">版本绑定向量索引与召回缓存</text>
+<text x="423.0" y="1231.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#592c24">个性化推荐缓存（无 Redis 回退）</text>
+<rect x="552" y="1122" width="262" height="140" rx="6" fill="#f4f2f9" stroke="#5c5184" stroke-width="1.45"/>
+<rect x="594.672" y="1132" width="176.65600000000006" height="21" rx="10.5" fill="#e8e4f4" stroke="#5c5184" stroke-width="1.0"/>
+<text x="683.0" y="1146.46" text-anchor="middle" font-size="11.0" font-weight="600" fill="#453a6e">本地存储 / HTTPS 对象存储</text>
+<text x="683.0" y="1172" text-anchor="middle" font-size="15.4" font-weight="650" fill="#211b36">媒资文件与支付网关</text>
+<text x="683.0" y="1193.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">原片视频与封面库 (storage / OSS)</text>
+<text x="683.0" y="1212.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">原画采样帧缩略图与临时音频切片</text>
+<text x="683.0" y="1231.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#3c3556">外部支付平台 HMAC-SHA256 回调</text>
+<rect x="828" y="1122" width="286" height="140" rx="6" fill="#edf6f2" stroke="#357060" stroke-width="1.45"/>
+<rect x="867.6239999999999" y="1132" width="206.75200000000012" height="21" rx="10.5" fill="#dceee6" stroke="#357060" stroke-width="1.0"/>
+<text x="971.0" y="1146.46" text-anchor="middle" font-size="11.0" font-weight="600" fill="#215242">SQLite + PostgreSQL pgvector</text>
+<text x="971.0" y="1172" text-anchor="middle" font-size="15.4" font-weight="650" fill="#152b23">剧情证据与向量图谱库</text>
+<text x="971.0" y="1193.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">SQLite 离线建库暂存与嵌入缓存</text>
+<text x="971.0" y="1212.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">story_dialogue 不可变版本快照表</text>
+<text x="971.0" y="1231.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#28453b">2048D 原画帧 HNSW 与叙事关系图谱</text>
+<rect x="1128" y="1122" width="310" height="140" rx="6" fill="#faf5ec" stroke="#8a6234" stroke-width="1.45"/>
+<rect x="1175.9759999999999" y="1132" width="214.04800000000014" height="21" rx="10.5" fill="#f3e6d0" stroke="#8a6234" stroke-width="1.0"/>
+<text x="1283.0" y="1146.46" text-anchor="middle" font-size="11.0" font-weight="600" fill="#6e4b20">火山方舟 Ark API + MLX-Whisper</text>
+<text x="1283.0" y="1172" text-anchor="middle" font-size="15.4" font-weight="650" fill="#332310">云端大模型与本地语音推理</text>
+<text x="1283.0" y="1193.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#523b1e">doubao-seed-evolving（对话/重排/视觉）</text>
+<text x="1283.0" y="1212.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#523b1e">doubao-seed-2.1-lite（音轨/复听/意图门控）</text>
+<text x="1283.0" y="1231.0" text-anchor="middle" font-size="12.5" font-weight="400" fill="#523b1e">doubao-embedding-vision · GLM-5.4 · MLX</text>
+<text x="740.0" y="1304" text-anchor="middle" font-size="11.8" font-weight="450" fill="#526472">注：蓝色域表示核心流媒体业务与离线索引链路，绿色域表示双模态在线检索与 AI 协同链路，琥珀色域表示基于 LangGraph 编排的三阀门剧情核验与大模型底座，紫色域表示运营媒资与受控流交付。</text>
+</svg>

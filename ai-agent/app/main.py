@@ -11,13 +11,15 @@ from typing import Callable, TypeVar
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse, Response
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env.local", override=False)
 
 from .agent import StreamFlexAgent
 from .chunking import PIPELINE_VERSION
-from .jobs import IndexJobManager, JobQueueFullError, JobState
+from .jobs import IndexJobManager, JobConflict, JobQueueFullError, JobState, check_cancelled
 from .story_media import AgentInputError
+from .poster import generate_poster
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -32,6 +34,7 @@ from .models import (
     StoryIndexJobResponse,
     VideoAnalysisRequest,
     VideoAnalysisResponse,
+    VideoPosterRequest,
     VectorizeRequest,
     VectorizeResponse,
 )
@@ -79,13 +82,31 @@ def describe_agent_error(exception: BaseException) -> str:
     return f"方舟模型调用失败（{type(exception).__name__}），请检查 Agent 日志"
 
 
+@app.exception_handler(JobConflict)
+async def job_conflict(_request, exception: JobConflict):
+    return JSONResponse(status_code=409, content={"detail": str(exception)})
+
+
+def job_ledger(name: str) -> Path:
+    root = Path(os.getenv("STORY_DATA_DIR", "~/.local/share/streamflex/causal-story")).expanduser()
+    return root / "index-jobs" / (name + ".sqlite3")
+
+
+def build_catalog_index(request: IndexVideoRequest, progress) -> dict:
+    result = get_agent().index_video(request, progress)
+    # catalog_material verifies both the source hash and the exact database version before projection.
+    return {"result": result.model_dump(mode="json"), "source_sha256": request.source_sha256,
+            "evidence_version": request.evidence_version or None}
+
+
 @lru_cache(maxsize=1)
 def get_index_jobs() -> IndexJobManager:
     return IndexJobManager(
-        lambda request, progress: get_agent().index_video(request, progress),
+        build_catalog_index,
         max_workers=int(os.environ.get("INDEX_MAX_CONCURRENT_JOBS", "2")),
         max_pending=int(os.environ.get("INDEX_MAX_PENDING_JOBS", "16")),
         describe_error=describe_agent_error,
+        ledger_path=job_ledger("catalog"),
     )
 
 
@@ -94,17 +115,23 @@ def build_story_index(request: StoryIndexRequest, progress) -> dict:
     from .story_media import story_source
 
     progress("STORY_SOURCE", 1, "读取影片原片")
+    cancelled = getattr(progress, "cancelled", None)
+    candidate = request.client_job_id is not None
     try:
-        source = story_source(request.local_path, request.video_url)
+        source = story_source(request.local_path, request.video_url, candidate=candidate, cancelled=cancelled)
     except (OSError, ValueError) as exception:
         raise ValueError("无法读取剧情证据库的影片原片，请检查媒体源") from exception
-    return index_film(request.title, source, progress, force=request.force)
+    check_cancelled(cancelled)
+    return index_film(request.title, source, progress, force=request.force, candidate=candidate,
+                      source_sha256=request.source_sha256, evidence_version=request.evidence_version,
+                      cancelled=cancelled)
 
 
 @lru_cache(maxsize=1)
 def get_story_index_jobs() -> IndexJobManager:
     return IndexJobManager(
         build_story_index,
+        ledger_path=job_ledger("story"),
         max_workers=int(os.environ.get("INDEX_MAX_CONCURRENT_JOBS", "2")),
         max_pending=int(os.environ.get("INDEX_MAX_PENDING_JOBS", "16")),
         describe_error=lambda exception: (
@@ -121,7 +148,7 @@ def to_job_response(job: JobState) -> IndexJobResponse:
         progress=job.progress,
         message=job.message,
         error=job.error,
-        result=job.result,
+        **(job.result or {}),
     )
 
 
@@ -214,17 +241,23 @@ def answer_current_film(request: StoryChatRequest) -> StoryChatResponse:
     if len(request.messages) > 1:
         context = "\n".join(f"{msg.role}: {msg.content[:600]}" for msg in request.messages[-5:-1])
         question = f"对话上文（仅用于理解指代，事实需要回看原片核对）\n{context}\n本轮观众问题：{question}"
+    def resolve_source():
+        return story_source(request.local_path, request.video_url, indexed_only=True,
+                            playback_digest=request.playback_digest, source_sha256=request.source_sha256,
+                            revalidate=not (request.playback_digest or request.source_sha256))
+
     try:
-        source = story_source(request.local_path, request.video_url, indexed_only=True,
-                              playback_digest=request.playback_digest, revalidate=not request.playback_digest)
+        source = resolve_source()
     except IndexNotReady as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="无法读取当前影片原片，请检查媒体源") from exc
     try:
-        result = answer_film(request.media_id, request.title, source, question, anchor_seconds=request.anchor_seconds, latest_question=request.messages[-1].content, run_id=request.run_id)
-        if request.video_url and source != story_source("",request.video_url,indexed_only=True,
-                playback_digest=request.playback_digest,revalidate=not request.playback_digest):
+        result = answer_film(request.media_id, request.title, source, question,
+                             anchor_seconds=request.anchor_seconds, latest_question=request.messages[-1].content,
+                             run_id=request.run_id, source_sha256=request.source_sha256,
+                             evidence_version=request.evidence_version)
+        if request.video_url and source != resolve_source():
             raise IndexNotReady("回答期间片源发生变化，请刷新影片后再问。")
         citations = [
             StoryCitation(
@@ -251,10 +284,10 @@ def answer_current_film(request: StoryChatRequest) -> StoryChatResponse:
     status_code=202,
     dependencies=[Depends(verify_internal_token)],
 )
-def submit_story_index_job(request: StoryIndexRequest) -> IndexJobResponse:
+def submit_story_index_job(request: StoryIndexRequest) -> StoryIndexJobResponse:
     try:
         job = get_story_index_jobs().submit(request)
-        return StoryIndexJobResponse(job_id=job.job_id,status=job.status,stage=job.stage,progress=job.progress,message=job.message)
+        return story_job_response(job)
     except JobQueueFullError as exception:
         raise HTTPException(status_code=429, detail=str(exception)) from exception
 
@@ -264,12 +297,28 @@ def submit_story_index_job(request: StoryIndexRequest) -> IndexJobResponse:
     response_model=StoryIndexJobResponse,
     dependencies=[Depends(verify_internal_token)],
 )
-def get_story_index_job(job_id: str) -> IndexJobResponse:
-    job = get_story_index_jobs().snapshot(job_id)
+def get_story_index_job(job_id: str) -> StoryIndexJobResponse:
+    return story_job_response(get_story_index_jobs().snapshot(job_id))
+
+
+@app.post("/v1/story-index-jobs/{job_id}/cancel", response_model=StoryIndexJobResponse,
+          dependencies=[Depends(verify_internal_token)])
+def cancel_story_index_job(job_id: str) -> StoryIndexJobResponse:
+    return story_job_response(get_story_index_jobs().cancel(job_id))
+
+
+def story_job_response(job: JobState | None) -> StoryIndexJobResponse:
     if job is None:
         raise HTTPException(status_code=404, detail="剧情证据建库任务不存在或已过期")
     return StoryIndexJobResponse(job_id=job.job_id, status=job.status, stage=job.stage,
                                  progress=job.progress, message=job.message, error=job.error, **(job.result or {}))
+
+
+@app.post("/video/poster", dependencies=[Depends(verify_internal_token)], response_class=Response,
+          responses={200: {"content": {"image/jpeg": {}}}})
+async def video_poster(request: VideoPosterRequest) -> Response:
+    jpeg = await run_agent_call(lambda: generate_poster(**request.model_dump()))
+    return Response(content=jpeg, media_type="image/jpeg")
 
 
 @app.post(
@@ -304,17 +353,23 @@ async def vectorize(request: VectorizeRequest) -> VectorizeResponse:
     response_model=IndexJobResponse,
     dependencies=[Depends(verify_internal_token)],
 )
-async def submit_index_job(request: IndexVideoRequest) -> IndexJobResponse:
+def submit_index_job(request: IndexVideoRequest) -> IndexJobResponse:
     """Queue understanding + chunking + embedding of one video."""
 
-    try:
-        get_agent()  # Fail fast when the API key is missing instead of inside the job.
-    except RuntimeError as exception:
-        raise HTTPException(status_code=503, detail=str(exception)) from exception
+    if not request.client_job_id:
+        try:
+            get_agent()  # Preserve the original synchronous configuration check for legacy callers.
+        except RuntimeError as exception:
+            raise HTTPException(status_code=503, detail=str(exception)) from exception
     try:
         return to_job_response(get_index_jobs().submit(request))
     except JobQueueFullError as exception:
         raise HTTPException(status_code=429, detail=str(exception)) from exception
+
+
+@app.get("/v1/index-jobs/capabilities", dependencies=[Depends(verify_internal_token)])
+def index_capabilities():
+    return {"candidatePublication": True, "cancellation": True}
 
 
 @app.get(
@@ -322,8 +377,17 @@ async def submit_index_job(request: IndexVideoRequest) -> IndexJobResponse:
     response_model=IndexJobResponse,
     dependencies=[Depends(verify_internal_token)],
 )
-async def get_index_job(job_id: str) -> IndexJobResponse:
+def get_index_job(job_id: str) -> IndexJobResponse:
     job = get_index_jobs().snapshot(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="视频解析任务不存在或已过期")
+    return to_job_response(job)
+
+
+@app.post("/v1/index-jobs/{job_id}/cancel", response_model=IndexJobResponse,
+          dependencies=[Depends(verify_internal_token)])
+def cancel_index_job(job_id: str) -> IndexJobResponse:
+    job = get_index_jobs().cancel(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="视频解析任务不存在或已过期")
     return to_job_response(job)

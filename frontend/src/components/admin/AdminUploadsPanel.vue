@@ -2,7 +2,7 @@
   <section class="content-card admin-panel">
     <SectionHeader
       title="上传中心"
-      description="集中上传封面和视频文件，创建草稿并维护待发布内容。"
+      description="上传视频后，AI 会自动选取封面并填写影片资料。"
     >
       <template #action>
         <button class="ghost-button" type="button" :disabled="loadingLists" @click="loadReferenceLists">
@@ -37,7 +37,7 @@
 
           <div v-if="!loadingLists && !draftItems.length" class="empty-state empty-state--compact">
             <h3>还没有草稿</h3>
-            <p>上传封面和视频后，这里会显示待发布内容。</p>
+            <p>保存草稿后，这里会显示待发布的视频。</p>
           </div>
         </section>
       </aside>
@@ -155,18 +155,23 @@
           <div class="admin-upload-grid">
             <section class="admin-upload-card">
               <div>
-                <h3>封面上传</h3>
-                <p>支持 JPG、PNG、WEBP、SVG，服务端限制 2MB。</p>
+                <h3>视频封面</h3>
+                <p>默认从视频中自动选帧。也可上传不超过 2 MB 的 JPG、PNG、WEBP 或 SVG 图片。</p>
               </div>
-              <div v-if="form.posterUrl" class="admin-upload-card__preview">
-                <img :src="form.posterUrl" alt="封面预览">
+              <div v-if="posterUrl" class="admin-upload-card__preview">
+                <img :src="posterUrl" alt="封面预览">
               </div>
+              <p v-if="posterStatus" class="admin-upload-note" role="status">{{ posterStatus }}</p>
               <input ref="posterInput" class="admin-hidden-input" type="file" accept="image/*" @change="uploadPoster">
               <div class="admin-upload-card__actions">
-                <button class="ghost-button" type="button" @click="posterInput?.click()">选择封面</button>
-                <input v-model="form.posterUrl" type="text" placeholder="或直接填写封面 URL">
+                <button class="ghost-button" type="button" :disabled="posterPending || !!savingStatus"
+                  @click="posterInput?.click()">{{ posterUrl ? '更换封面' : '选择封面' }}</button>
+                <input v-model="form.posterUrl" type="text" placeholder="自定义封面 URL（可选）"
+                  :disabled="posterPending || !!savingStatus" @input="posterUploadInfo = null">
+                <button v-if="customPosterUrl && autoPosterUrl" class="ghost-button" type="button"
+                  :disabled="posterPending || !!savingStatus" @click="useAutoPoster">使用自动封面</button>
               </div>
-              <div v-if="adminStore.posterUploadProgress > 0" class="admin-upload-progress">
+              <div v-if="posterPending && adminStore.posterUploadProgress > 0" class="admin-upload-progress">
                 <span :style="{ width: `${adminStore.posterUploadProgress}%` }"></span>
               </div>
               <p v-if="posterUploadInfo" class="admin-upload-note">
@@ -188,8 +193,11 @@
               </div>
               <input ref="videoInput" class="admin-hidden-input" type="file" accept="video/mp4,video/webm" @change="uploadVideo">
               <div class="admin-upload-card__actions">
-                <button class="ghost-button" type="button" @click="videoInput?.click()">选择视频</button>
-                <input v-model="form.videoUrl" type="text" placeholder="或直接填写视频 URL">
+                <button class="ghost-button" type="button" :disabled="editorBusy" @click="videoInput?.click()">选择视频</button>
+                <button v-if="adminStore.pendingUploadId && !editorBusy" class="ghost-button" type="button"
+                  @click="resumeUpload">继续查看上次上传并使用结果</button>
+                <input v-model="form.videoUrl" type="text" placeholder="或直接填写视频 URL"
+                  :disabled="videoPending || storyIndexPending || !!savingStatus" @input="videoUploadInfo = null">
               </div>
               <div v-if="adminStore.videoUploadProgress > 0" class="admin-upload-progress">
                 <span :style="{ width: `${adminStore.videoUploadProgress}%` }"></span>
@@ -208,7 +216,7 @@
               </p>
               <div v-if="canIndexSavedSource" class="admin-upload-card__actions">
                 <button class="ghost-button" type="button" data-testid="build-story-index"
-                  :disabled="editorBusy" @click="buildStoryIndex">
+                  :disabled="editorBusy || observingIndex" @click="buildStoryIndex">
                   {{ storyIndexPending ? '正在建立剧情证据库…' : '建立或更新剧情证据库' }}
                 </button>
               </div>
@@ -256,6 +264,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import http from '@/api/http'
+import { isDemoPoster } from '@/components/gallery/posters'
 import SectionHeader from '@/components/shared/SectionHeader.vue'
 import { usePlaybackAccess } from '@/composables/usePlaybackAccess'
 import { REALTIME_EVENTS, debounceRefresh, useRealtimeRefresh } from '@/composables/useRealtimeRefresh'
@@ -275,12 +284,39 @@ const videoInput = ref(null)
 const editingId = ref('')
 const savedVideoUrl = ref('')
 const storyIndexPending = ref(false)
+const observingIndex = ref(false)
 const storyIndexMessage = ref('')
 const loadingLists = ref(false)
 const draftItems = ref([])
 const posterUploadInfo = ref(null)
 const videoUploadInfo = ref(null)
+const videoPending = ref(false)
 const form = reactive(createEmptyForm())
+// Keep the automatic choice attached to its source. Manual edits take precedence
+// even if an upload or a background reindex completes after the edit.
+const autoPoster = ref(null)
+const autoPosterUrl = computed(() => autoPoster.value?.url === form.videoUrl.trim() ? autoPoster.value.posterUrl : '')
+const customPosterUrl = computed(() => isDemoPoster(form.posterUrl.trim()) ? '' : form.posterUrl.trim())
+const posterUrl = computed(() => customPosterUrl.value || autoPosterUrl.value)
+const posterStatus = computed(() => {
+  if (customPosterUrl.value) return ''
+  if (videoPending.value) return '视频解析完成后会在这里预览封面。'
+  if (autoPosterUrl.value) return '已使用自动封面'
+  return videoUploadInfo.value?.url === form.videoUrl.trim() ? '暂未生成封面，保存时会重试，也可手动选择。' : ''
+})
+
+function rememberAutoPoster(upload) {
+  const url = upload?.posterUrl?.trim()
+  if (url && !isDemoPoster(url) && upload.url === form.videoUrl.trim()) {
+    autoPoster.value = { url: upload.url, posterUrl: url }
+  }
+}
+
+function useAutoPoster() {
+  form.posterUrl = ''
+  posterUploadInfo.value = null
+}
+
 const {
   url: previewUrl,
   error: previewError,
@@ -293,7 +329,6 @@ const {
   300
 )
 const savingStatus = ref('')
-const videoPending = ref(false)
 const posterPending = ref(false)
 let editorGeneration = 0
 let editorController = new AbortController()
@@ -308,8 +343,13 @@ function leaveEditor() {
   editorGeneration += 1
   editorController.abort()
   observationController?.abort()
+  observingIndex.value = false
   storyIndexPending.value = false
   videoPending.value = false
+  posterPending.value = false
+  autoPoster.value = null
+  posterUploadInfo.value = null
+  videoUploadInfo.value = null
   adminStore.clearVideoIndexJob()
 }
 
@@ -356,6 +396,10 @@ const INDEX_STAGE_LABELS = {
   FUSION: '融合生成摘要与章节',
   CHUNKING: '构建知识分块',
   EMBEDDING: '向量化',
+  CATALOG: '生成影片资料',
+  CANCELLING: '正在停止解析',
+  RECONCILING: '正在核对任务状态',
+  POSTER: '根据看点与章节选取封面',
   STORING: '写入知识库',
   DONE: '入库完成',
   FAILED: '解析失败'
@@ -363,7 +407,9 @@ const INDEX_STAGE_LABELS = {
 
 function formatIndexProgress(job) {
   const stage = INDEX_STAGE_LABELS[job.stage] || job.stage
-  return `${job.message || stage} · ${job.progress}%`
+  if (job.status === 'FAILED' && job.error) return job.error
+  const stopping = ['CANCELLING', 'RECONCILING'].includes(job.stage)
+  return `${stopping ? stage : job.message || stage} · ${job.progress}%`
 }
 
 onMounted(async () => {
@@ -450,8 +496,6 @@ function clearForm() {
   editingId.value = ''
   savedVideoUrl.value = ''
   storyIndexMessage.value = ''
-  posterUploadInfo.value = null
-  videoUploadInfo.value = null
   Object.assign(form, createEmptyForm())
 }
 
@@ -489,7 +533,8 @@ function applyUploadItemToForm(item) {
   editingId.value = item.id
   savedVideoUrl.value = item.videoUrl
   storyIndexMessage.value = ''
-  void observeSavedJob(item.id, editorGeneration)
+  const poster = item.posterUrl?.trim() || ''
+  const generated = /^\/uploads\/posters\/auto-[0-9a-f]{64}\.jpg$/.test(poster)
   Object.assign(form, {
     type: item.type,
     status: item.status,
@@ -502,7 +547,7 @@ function applyUploadItemToForm(item) {
     duration: item.duration,
     quality: item.quality,
     vipOnly: item.vipOnly,
-    posterUrl: item.posterUrl,
+    posterUrl: generated || isDemoPoster(poster) ? '' : poster,
     videoUrl: item.videoUrl,
     description: item.description,
     tags: item.tags.join(', '),
@@ -513,13 +558,12 @@ function applyUploadItemToForm(item) {
     creatorName: item.creatorName || '',
     creatorFollowers: item.creatorFollowers || ''
   })
+  if (generated) rememberAutoPoster({ url: item.videoUrl, posterUrl: poster })
+  void observeSavedJob(item.id, editorGeneration)
 }
 
 function loadItem(item) {
   if (editorBusy.value) return
-  // Upload details belong to the draft they were uploaded for.
-  posterUploadInfo.value = null
-  videoUploadInfo.value = null
   applyUploadItemToForm(item)
   router.replace({ name: 'admin-uploads', params: { mediaId: item.id } })
 }
@@ -541,7 +585,7 @@ async function saveMedia(event) {
     duration: form.duration.trim(),
     quality: form.quality.trim(),
     vipOnly: Boolean(form.vipOnly),
-    posterUrl: form.posterUrl.trim(),
+    posterUrl: posterUrl.value,
     videoUrl: form.videoUrl.trim(),
     description: form.description.trim(),
     tags: splitToList(form.tags),
@@ -565,6 +609,7 @@ async function saveMedia(event) {
     if (generation !== editorGeneration) return
     editingId.value = saved.id
     savedVideoUrl.value = saved.videoUrl
+    if (!payload.posterUrl) rememberAutoPoster({ url: saved.videoUrl, posterUrl: saved.posterUrl })
     if (previousVideoUrl !== saved.videoUrl) {
       storyIndexMessage.value = ''
       void observeSavedJob(saved.id, generation)
@@ -586,29 +631,37 @@ async function observeSavedJob(mediaId, generation) {
   observationController?.abort()
   observationController = new AbortController()
   const { signal } = observationController
+  observingIndex.value = true
   try {
     const { data } = await http.get('/admin/media/' + encodeURIComponent(mediaId) + '/knowledge/job', { signal })
     if (signal.aborted || generation !== editorGeneration) return
     storyIndexMessage.value = formatIndexProgress(data)
     if (!['READY', 'FAILED'].includes(data.status)) {
-      await adminStore.waitForIndexJob(data.jobId, job => {
-        if (generation === editorGeneration) storyIndexMessage.value = job.error || formatIndexProgress(job)
+      const job = await adminStore.waitForIndexJob(data.jobId, job => {
+        if (!signal.aborted && generation === editorGeneration) storyIndexMessage.value = formatIndexProgress(job)
       }, signal)
-    } else if (data.error) storyIndexMessage.value = data.error
+      if (!signal.aborted && generation === editorGeneration && job.status === 'READY') rememberAutoPoster(job.upload)
+    } else if (data.status === 'READY') {
+      rememberAutoPoster(data.upload)
+    }
   } catch (error) {
     if (!signal.aborted && generation === editorGeneration && error.response?.status !== 404) storyIndexMessage.value = '暂时无法读取建库状态'
+  } finally {
+    if (!signal.aborted && generation === editorGeneration) observingIndex.value = false
   }
 }
 
 async function buildStoryIndex() {
-  if (!canIndexSavedSource.value || storyIndexPending.value) return
+  if (!canIndexSavedSource.value || storyIndexPending.value || observingIndex.value) return
   observationController?.abort()
   const generation = editorGeneration
   storyIndexPending.value = true
   storyIndexMessage.value = '已提交后台建库任务'
   try {
-    await adminStore.reindexKnowledge(editingId.value, { force: true, signal: editorController.signal })
-    if (generation === editorGeneration) storyIndexMessage.value = '剧情证据库已就绪'
+    const job = await adminStore.reindexKnowledge(editingId.value, { force: true, signal: editorController.signal })
+    if (generation !== editorGeneration) return
+    rememberAutoPoster(job.upload)
+    storyIndexMessage.value = '剧情证据库已就绪'
   } catch (error) {
     if (generation === editorGeneration) storyIndexMessage.value = error.message || '剧情证据库构建失败，请重试'
   } finally {
@@ -619,7 +672,7 @@ async function buildStoryIndex() {
 async function uploadPoster(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (!file || editorBusy.value) return
+  if (!file || posterPending.value || savingStatus.value) return
   const generation = editorGeneration
   posterPending.value = true
 
@@ -633,7 +686,32 @@ async function uploadPoster(event) {
   } catch (error) {
     if (generation === editorGeneration) toastStore.error(error.message || '封面上传失败')
   } finally {
-    posterPending.value = false
+    if (generation === editorGeneration) posterPending.value = false
+  }
+}
+
+function applyUploadedVideo(result, meta) {
+  videoUploadInfo.value = { ...result, meta }
+  form.videoUrl = result.url
+  rememberAutoPoster(result)
+  const filled = applyAiMetadata(result.suggestion)
+  if (!customPosterUrl.value && autoPosterUrl.value) filled.push('封面')
+  return filled
+}
+
+async function resumeUpload() {
+  if (editorBusy.value || !adminStore.pendingUploadId) return
+  const generation = editorGeneration
+  videoPending.value = true
+  try {
+    const result = await adminStore.resumeUpload(adminStore.pendingUploadId, editorController.signal)
+    if (generation !== editorGeneration) return
+    applyUploadedVideo(result)
+    toastStore.success('已载入上次上传的视频')
+  } catch (error) {
+    if (generation === editorGeneration) toastStore.error(error.message || '暂时无法读取上传任务')
+  } finally {
+    if (generation === editorGeneration) videoPending.value = false
   }
 }
 
@@ -657,12 +735,7 @@ async function uploadVideo(event) {
 
     const result = await adminStore.uploadVideo(file, editorController.signal)
     if (generation !== editorGeneration) return
-    videoUploadInfo.value = {
-      ...result,
-      meta
-    }
-    form.videoUrl = result.url
-    const filled = applyAiMetadata(result.suggestion)
+    const filled = applyUploadedVideo(result, meta)
     toastStore.success(filled.length
       ? `视频上传成功，已根据 AI 理解填写${filled.join('、')}`
       : '视频上传成功')

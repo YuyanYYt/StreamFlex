@@ -231,7 +231,7 @@ class Provider:
             async with httpx.AsyncClient(headers=self.http.headers, follow_redirects=False) as client:
                 return await client.post(url, json=payload)
 
-    def _stream_reply(self, url, payload, started):
+    def _stream_reply(self, url, payload, started, *, on_first_content=None):
         chunks = []
         data = {}
         finish_reason = None
@@ -267,11 +267,13 @@ class Provider:
                     if isinstance(content, str) and content:
                         if not chunks:
                             data["first_content_seconds"] = time.monotonic() - started
+                            if on_first_content is not None:
+                                on_first_content(data["first_content_seconds"])
                         chunks.append(content)
         data["choices"] = [{"message":{"content":"".join(chunks)}, "finish_reason":finish_reason}]
         return response, data
 
-    def _send(self, route, payload, stage):
+    def _send(self, route, payload, stage, *, on_first_content=None):
         model = payload["model"]
         if not ((route == "chat/completions" and model in CHAT_ALLOWED)
                 or (route == "embeddings/multimodal" and model == EMBED_MODEL)):
@@ -301,7 +303,7 @@ class Provider:
                         except TimeoutError as exc:
                             raise ArkError(0, "IntentTimeout", "Intent classification deadline exceeded") from exc
                     elif payload.get("stream"):
-                        response, data = self._stream_reply(url, payload, started)
+                        response, data = self._stream_reply(url, payload, started, on_first_content=on_first_content)
                     else:
                         response = self.http.post(url, json=payload)
                 entry["status"] = response.status_code
@@ -382,7 +384,7 @@ class Provider:
         return vector
 
     def chat(self, model, prompt, *, stage, images=(), video=None, audio=None, low=False, synthesis_effort=None,
-             explain_change=False):
+             explain_change=False, on_first_content=None):
         if model not in CHAT_ALLOWED:
             raise ValueError(f"Disallowed model: {model}")
         parts = [{"type": "text", "text": prompt}]
@@ -412,8 +414,10 @@ class Provider:
         streamed = stage in ("valves_final", "index_relation_names", "index_relation_extract")
         if streamed:
             payload.update(stream=True, stream_options={"include_usage": True})
+        # Keep the observer local to this call, outside the provider's JSON payload.
+        options = {"on_first_content": on_first_content} if on_first_content is not None else {}
         try:
-            reply, req_id, seconds = self._send("chat/completions", payload, stage)
+            reply, req_id, seconds = self._send("chat/completions", payload, stage, **options)
         except ArkError as exc:
             message = exc.message.lower()
             if not (exc.status == 400 and "response_format" in payload and
@@ -423,7 +427,7 @@ class Provider:
             if stage == "intent":
                 raise ArkError(400, "IntentFormatUnsupported", "Intent schema unsupported", exc.request_id) from exc
             del payload["response_format"]
-            reply, req_id, seconds = self._send("chat/completions", payload, stage)
+            reply, req_id, seconds = self._send("chat/completions", payload, stage, **options)
         choice = reply["choices"][0]
         message = choice.get("message")
         text = message.get("content") if isinstance(message, dict) else None

@@ -10,10 +10,13 @@ import re
 import socket
 import ssl
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import av
+
+from .jobs import check_cancelled
 
 PROJECT = Path(__file__).resolve().parents[2]
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts", ".flv", ".mpeg", ".mpg"}
@@ -52,9 +55,12 @@ def local_media_path(raw, roots):
     return path
 
 
-def remote_metadata(directory):
+def remote_metadata(directory, *, candidate=False):
     try:
-        meta = json.loads((directory / "source.json").read_text())
+        path = directory / ("download.json" if candidate else "source.json")
+        if path.is_symlink():
+            return {}
+        meta = json.loads(path.read_text())
         if isinstance(meta, dict) and isinstance(meta.get("digest"), str) and re.fullmatch(r"[0-9a-f]{64}", meta["digest"]):
             return meta
     except (OSError, ValueError):
@@ -63,22 +69,36 @@ def remote_metadata(directory):
 
 
 def story_source(local_path: str, video_url: str, *, indexed_only: bool = False,
-                 playback_digest: str | None = None, revalidate: bool = False) -> Path:
+                 playback_digest: str | None = None, revalidate: bool = False,
+                 candidate: bool = False, source_sha256: str | None = None, cancelled=None) -> Path:
+    from .causal import INDEX_NOT_READY, IndexNotReady
+    from .causal.cloud import file_digest
+
+    check_cancelled(cancelled)
     if bool(local_path) == bool(video_url):
         raise ValueError("缺少可回看的影片原片")
-    if not local_path:
-        if indexed_only:
-            directory = _remote_directory(video_url)
-            key = remote_metadata(directory).get("digest")
-            if key and (playback_digest is None or key == playback_digest):
-                cached = directory / (key + ".mp4")
-                if cached.is_file():
-                    return _remote_source(video_url) if revalidate else cached
-            from .causal import INDEX_NOT_READY, IndexNotReady
-
+    if source_sha256 and playback_digest and source_sha256 != playback_digest:
+        raise IndexNotReady(INDEX_NOT_READY)
+    if local_path:
+        path = local_media_path(local_path, allowed_media_roots())
+        if source_sha256 and file_digest(path) != source_sha256:
             raise IndexNotReady(INDEX_NOT_READY)
-        return _remote_source(video_url)
-    return local_media_path(local_path, allowed_media_roots())
+        return path
+    if not indexed_only:
+        return _remote_source(video_url, candidate=candidate, cancelled=cancelled)
+
+    directory = _remote_directory(video_url)
+    key = source_sha256 or remote_metadata(directory).get("digest")
+    if not key or not re.fullmatch(r"[0-9a-f]{64}", key) or (playback_digest and key != playback_digest):
+        raise IndexNotReady(INDEX_NOT_READY)
+    cached = directory / (key + ".mp4")
+    if not cached.is_file() or cached.is_symlink() or (source_sha256 and file_digest(cached) != key):
+        raise IndexNotReady(INDEX_NOT_READY)
+    # Legacy clients without a playback digest may check freshness, but a question
+    # must never promote an unindexed download to the active playback version.
+    if revalidate and not source_sha256 and _remote_source(video_url, candidate=True, cancelled=cancelled) != cached:
+        raise IndexNotReady(INDEX_NOT_READY)
+    return cached
 
 
 def public_address(raw):
@@ -121,13 +141,23 @@ def _remote_directory(url: str) -> Path:
     return root / hashlib.sha256(url.encode()).hexdigest()
 
 
-def _remote_source(url: str) -> Path:
+def _remote_source(url: str, *, candidate=False, cancelled=None) -> Path:
+    from .causal.cloud import file_digest
+
     directory = _remote_directory(url)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "source.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        meta_file = directory / "source.json"
-        meta = remote_metadata(directory)
+        while True:
+            check_cancelled(cancelled)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.1)
+        # The download validator is never a playback pointer. It can refer to an
+        # unpublished candidate. A 304 still requires the matching, intact bytes.
+        meta_file = directory / ("download.json" if candidate else "source.json")
+        meta = (remote_metadata(directory, candidate=True) if candidate else {}) or remote_metadata(directory)
         cached = directory / (meta.get("digest", "") + ".mp4")
         headers = {}
         if cached.is_file():
@@ -135,12 +165,16 @@ def _remote_source(url: str) -> Path:
                 headers["If-None-Match"] = meta["etag"]
         current_url = url
         for _ in range(6):
+            check_cancelled(cancelled)
             connection, target = _public_connection(current_url)
             try:
                 validators = headers if current_url == meta.get("effective_url",url) else {}
                 connection.request("GET", target, headers=validators)
                 response = connection.getresponse()
+                check_cancelled(cancelled)
                 if response.status == 304 and validators and cached.is_file():
+                    if cached.is_symlink() or file_digest(cached) != meta["digest"]:
+                        raise AgentInputError("已缓存影片与记录的校验值不一致")
                     return cached
                 if response.status in {301, 302, 303, 307, 308} and response.getheader("Location"):
                     current_url = urljoin(current_url, response.getheader("Location"))
@@ -156,6 +190,7 @@ def _remote_source(url: str) -> Path:
                     digest = hashlib.sha256()
                     with tmp.open("wb") as output:
                         while chunk := response.read(1024 * 1024):
+                            check_cancelled(cancelled)
                             if output.tell() + len(chunk) > limit:
                                 raise ValueError("远程影片文件超过可缓存大小")
                             output.write(chunk)
@@ -166,11 +201,16 @@ def _remote_source(url: str) -> Path:
                             raise ValueError("远程文件中没有可回看的视频")
                     key = digest.hexdigest()
                     path = directory / (key + ".mp4")
+                    check_cancelled(cancelled)
                     if not path.exists():
                         tmp.replace(path)
-                    next_meta = directory / "source.next.json"
-                    next_meta.write_text(json.dumps({"digest": key, "effective_url":current_url, "etag": response.getheader("ETag"),
-                                                    "modified": response.getheader("Last-Modified")}))
+                    elif path.is_symlink() or file_digest(path) != key:
+                        raise AgentInputError("已缓存影片与记录的校验值不一致")
+                    check_cancelled(cancelled)
+                    with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as output:
+                        next_meta = Path(output.name)
+                        json.dump({"digest": key, "effective_url": current_url, "etag": response.getheader("ETag"),
+                                   "modified": response.getheader("Last-Modified")}, output)
                     next_meta.replace(meta_file)
                     return path
                 finally:

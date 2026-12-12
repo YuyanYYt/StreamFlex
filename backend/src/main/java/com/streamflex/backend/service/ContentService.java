@@ -322,7 +322,7 @@ public class ContentService {
         return new RankingResponse(Instant.now().toString(), overall, movies, series);
     }
 
-    public VipResponse getVip(UserAccount userAccount) {
+    public VipResponse getVip(UserAccount userAccount, boolean checkoutAvailable) {
         boolean vipActive = userAccount != null && userAccount.isVipActive();
         String vipExpireAt = userAccount != null && userAccount.getVipExpireAt() != null
             ? userAccount.getVipExpireAt().toString()
@@ -335,6 +335,9 @@ public class ContentService {
             ? "你已解锁全站会员权益，继续探索 4K、杜比视界与独家剧集。"
             : "成为 Pro 会员，解锁独家首播、4K 影院与更完整的观影体验。";
         String ctaLabel = vipActive ? "立即看片" : "立即开通 Pro";
+        if (!vipActive && !checkoutAvailable) {
+            ctaLabel = "支付渠道暂不可用";
+        }
 
         List<HomeSection> sections = List.of(
             new HomeSection(
@@ -354,6 +357,7 @@ public class ContentService {
         return new VipResponse(
             userAccount != null,
             vipActive,
+            checkoutAvailable,
             vipExpireAt,
             heroTitle,
             heroDescription,
@@ -451,7 +455,7 @@ public class ContentService {
             request.duration().trim(),
             request.quality().trim(),
             request.vipOnly(),
-            request.posterUrl().trim(),
+            safeText(request.posterUrl()),
             request.videoUrl().trim(),
             request.description().trim(),
             normalizeList(request.tags()),
@@ -471,8 +475,15 @@ public class ContentService {
         return mediaItem;
     }
 
+    public MediaRecordEntity lockForEdit(String mediaId) {
+        return mediaRecordRepository.findLockedById(mediaId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "内容不存在"));
+    }
+
+    @Transactional
     public MediaItem updateMedia(String mediaId, AdminMediaUpsertRequest request) {
-        MediaItem existing = requireMedia(mediaId);
+        MediaRecordEntity row = lockForEdit(mediaId);
+        MediaItem existing = row.toModel();
         String normalizedType = normalizeType(request.type());
         MediaStatus normalizedStatus = normalizeStatus(request.status());
         MediaItem updated = new MediaItem(
@@ -487,7 +498,7 @@ public class ContentService {
             request.duration().trim(),
             request.quality().trim(),
             request.vipOnly(),
-            request.posterUrl().trim(),
+            VideoPosterService.selectPoster(existing, request),
             request.videoUrl().trim(),
             request.description().trim(),
             normalizeList(request.tags()),
@@ -502,9 +513,23 @@ public class ContentService {
             existing.createdAt(),
             Instant.now().toString()
         );
-        mediaRecordRepository.saveAndFlush(MediaRecordEntity.from(updated));
+        row.update(updated);
+        mediaRecordRepository.saveAndFlush(row);
         afterCommit(() -> mediaById.put(mediaId, updated));
         return updated;
+    }
+
+    /** Applies only the cover, leaving publication, source generation, ranking and edit time intact. */
+    @Transactional
+    public boolean fillMissingPoster(String mediaId, String expectedSource, String posterUrl) {
+        MediaRecordEntity row = lockForEdit(mediaId);
+        MediaItem current = row.toModel();
+        if (!current.videoUrl().equals(expectedSource) || !VideoPosterService.missing(current.posterUrl())
+                || !StringUtils.hasText(posterUrl)) return false;
+        row.setPosterUrl(posterUrl);
+        MediaItem updated = row.toModel();
+        afterCommit(() -> mediaById.replace(mediaId, current, updated));
+        return true;
     }
 
     @Transactional

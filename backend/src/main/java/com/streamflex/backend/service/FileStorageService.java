@@ -66,6 +66,32 @@ public class FileStorageService {
         return store(file, posterDirectory, "/uploads/posters/", format.extension(), format.contentType()).response();
     }
 
+    String automaticPoster(String checksum) {
+        if (checksum == null || !checksum.matches("[a-f0-9]{64}")) return null;
+        String name = "auto-" + checksum + ".jpg";
+        return Files.isRegularFile(posterDirectory.resolve(name), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            ? "/uploads/posters/" + name : null;
+    }
+
+    String storeAutomaticPoster(String checksum, byte[] jpeg) {
+        if (checksum == null || !checksum.matches("[a-f0-9]{64}") || jpeg == null
+                || jpeg.length == 0 || jpeg.length > 2 * 1024 * 1024) throw invalidPoster();
+        validatePoster(jpeg, "image/jpeg");
+        String name = "auto-" + checksum + ".jpg";
+        try {
+            Path temporary = Files.createTempFile(posterDirectory, ".cover-", ".part");
+            try {
+                Files.write(temporary, jpeg);
+                Files.move(temporary, posterDirectory.resolve(name), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+            return "/uploads/posters/" + name;
+        } catch (IOException failure) {
+            throw new IllegalStateException("自动封面保存失败", failure);
+        }
+    }
+
     public StoredUpload storeVideoForValidation(MultipartFile file) {
         validateVideo(file);
         String type = file.getContentType().toLowerCase(Locale.ROOT);
@@ -103,8 +129,14 @@ public class FileStorageService {
             return;
         }
         Path target = videoDirectory.resolve(uploadUrl.substring(prefix.length())).normalize();
-        if (target.startsWith(videoDirectory)) {
-            deleteStoredFile(target);
+        if (!videoDirectory.equals(target.getParent()) || Files.isSymbolicLink(target)
+                || !target.getFileName().toString().matches("[0-9a-f]{32}[.](mp4|webm)")) {
+            throw new IllegalArgumentException("无法确认待回收文件路径");
+        }
+        try {
+            Files.deleteIfExists(target);
+        } catch (IOException exception) {
+            throw new java.io.UncheckedIOException("视频回收失败，稍后重试", exception);
         }
     }
 

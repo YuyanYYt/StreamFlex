@@ -27,6 +27,7 @@ import com.streamflex.backend.service.RealtimeEventService;
 import com.streamflex.backend.service.UserService;
 import com.streamflex.backend.service.VideoAnalysisService;
 import com.streamflex.backend.service.VideoIndexService;
+import com.streamflex.backend.service.VideoPosterService;
 import com.streamflex.backend.service.ValidatedVideoUploadService;
 import com.streamflex.backend.service.RagKnowledgeService;
 import jakarta.validation.Valid;
@@ -56,6 +57,7 @@ public class AdminController {
     private final RagKnowledgeService ragKnowledgeService;
     private final VideoIndexService videoIndexService;
     private final ContentService contentService;
+    private final VideoPosterService posters;
 
     public AdminController(
         AdminService adminService,
@@ -66,10 +68,12 @@ public class AdminController {
         ValidatedVideoUploadService validatedVideoUploadService,
         RagKnowledgeService ragKnowledgeService,
         VideoIndexService videoIndexService,
+        VideoPosterService posters,
         ContentService contentService
     ) {
         this.videoIndexService = videoIndexService;
         this.contentService = contentService;
+        this.posters = posters;
         this.adminService = adminService;
         this.userService = userService;
         this.fileStorageService = fileStorageService;
@@ -150,10 +154,22 @@ public class AdminController {
         return videoIndexService.recentJobs();
     }
 
+    @PostMapping("/media/{mediaId}/poster")
+    public java.util.Map<String, String> fillPoster(@PathVariable String mediaId, Authentication authentication) {
+        requireAdmin(authentication);
+        var item = contentService.requireMedia(mediaId);
+        String poster = posters.fillMissing(item);
+        if (!poster.equals(item.posterUrl())) {
+            realtimeEventService.publishMediaChanged("updated", mediaId, item.status().isPubliclyVisible());
+        }
+        return java.util.Map.of("posterUrl", poster);
+    }
+
     @PostMapping("/media")
     public AdminMediaView createMedia(@Valid @RequestBody AdminMediaUpsertRequest request, Authentication authentication) {
+        requireAdmin(authentication);
+        request = posters.prepareSave(request, null);
         synchronized (contentService) {
-            requireAdmin(authentication);
             AdminMediaView media = adminService.createMedia(request);
             realtimeEventService.publishMediaChanged("created", media.id(), false);
             return media;
@@ -166,8 +182,9 @@ public class AdminController {
         @Valid @RequestBody AdminMediaUpsertRequest request,
         Authentication authentication
     ) {
+        requireAdmin(authentication);
+        request = posters.prepareSave(request, mediaId);
         synchronized (contentService) {
-            requireAdmin(authentication);
             boolean wasPublic = contentService.findPublicMedia(mediaId).isPresent();
             AdminMediaView media = adminService.updateMedia(mediaId, request);
             realtimeEventService.publishMediaChanged("updated", media.id(), wasPublic);

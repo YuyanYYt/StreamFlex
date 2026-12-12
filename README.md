@@ -18,6 +18,9 @@ StreamFlex 是 Vue 3 前端、Spring Boot 业务后端和 Python AI Agent 组成
 - 支付订单幂等、数据库原子库存预占、订单行锁、签名回调、重复事件去重和超时库存释放。
 - 火山方舟官方 Python SDK Agent：聊天、视频理解、向量化与 AI 推荐重排，默认模型为
   `doubao-seed-evolving`。
+- 自动封面与标题、简介同步回填。模型在生成影片资料时标记适合做封面的看点，Agent 根据片名、摘要和标签
+  匹配看点与章节，在对应时间段内从原片挑选曝光合适、细节清晰的画面。优先避开片头片尾和剧透场景。
+  手动选择的封面优先，选帧失败不影响已完成的建库，保存时会重试。
 - 管理端视频上传采用强门禁：只有文件保存、AI 解析、分层切块、向量化和 RAG 数据库事务全部成功，
   才返回 `ready=true`；任一步失败会删除知识数据和已保存文件。
 - 上传即自动切块向量化：视频按时间窗逐段做多模态理解（代表帧 + 重叠的音轨概要），融合出摘要、
@@ -28,7 +31,7 @@ StreamFlex 是 Vue 3 前端、Spring Boot 业务后端和 Python AI Agent 组成
 - 播放页悬浮球里的剧情 AI 有“看点 / 对话”两个页签：看点展示入库时生成的摘要、看点和章节导航，
   点击跳转；对话的回答附带可点击的时间引用和追问建议。搜索除标题匹配外，还会在已解析视频的内容里找到相关片段并定位到时间点。
 - 观看互动：视频点赞、评论楼中楼回复与最新/最热排序、键盘快捷键、续播、带时间点的分享链接、
-  搜索联想与热搜。播放器始终完整显示在一屏内。
+  搜索联想与热门影片。播放器始终完整显示在一屏内。
 - 大视频由 PyAV 按时间均匀抽取代表帧，小视频或 HTTPS 视频使用方舟原生 `video_url`。解析只发生在入库时，
   后续聊天和推荐直接读取本地知识表，不会每次重新分析视频。
 - 本地视频音轨会被临时解码为 16 kHz 单声道 WAV 分段，只用于生成一次性的“这一段讲了什么”概要并与
@@ -108,8 +111,9 @@ npm run dev:frontend
 - `GET /api/payments/orders/{orderId}`
 - `POST /api/payments/webhooks/{provider}`，签名头为 `X-Payment-Signature`
 
-回调签名是 `HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, 原始请求体)` 的小写十六进制。开发环境的旧版
-“立即开通”按钮通过模拟支付保持可用；`prod` 配置会关闭模拟支付，真实支付平台应在支付成功后调用签名回调。
+回调签名是 `HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, 原始请求体)` 的小写十六进制。
+会员页和套餐接口通过 `checkoutAvailable` 表示当前能否开通。开发环境使用已启用的模拟渠道。
+`prod` 关闭模拟支付，当前没有真实收银台适配器，新订单请求返回 503，不占库存。已存在的订单仍可查询和处理签名回调。
 
 ## 视频分析 API
 
@@ -118,7 +122,11 @@ npm run dev:frontend
 - `POST /api/admin/uploads/video/jobs`：保存文件并启动后台入库任务，立即返回 `jobId`。
 - `GET /api/admin/uploads/video/jobs/{jobId}`：任务阶段（校验和、音轨概要、多模态片段理解、融合、
   切块、向量化、写库）、进度百分比；`READY` 时带回分块数、片段数、向量模型和 AI 建议的片名、
-  简介、分类与标签，`FAILED` 时带回原因且文件已回滚。
+  简介、分类与标签，`FAILED` 时带回原因。仅在确认工作已停止、上传文件独占且没有知识或影片引用时回收原片。
+  推送失败不会撤销已完成的建库结果，可按任务号查询状态。
+  任务完成后的 `upload.posterUrl` 是自动封面地址。相同原片按 SHA-256 复用 JPEG 文件，无须重复调用模型。
+- `POST /api/admin/media/{mediaId}/poster`：管理员为已建库的影片补缺失封面。只读取该片已存的分析和原片，
+  保留自定义封面、草稿状态及发布时间。没有可用的看点或章节时，按全片多个时间点选帧。
 - `POST /api/admin/uploads/video`：同一条管线的同步版本，阻塞到入库完成；响应中的
   `ready` 必须为 `true` 才可继续发布。
 - `POST /api/admin/media/{mediaId}/knowledge/reindex`：为已有影片重建知识库（`force=true` 跳过
@@ -152,7 +160,7 @@ npm run dev:frontend
 - `GET /api/media/{mediaId}/outline`：AI 看点（摘要、章节、看点、建议问题），供悬浮球的“看点”页签
   使用，未入库时 `ready=false`。
 - `GET /api/search/semantic?q=`：内容级语义搜索，返回匹配影片及最相关片段的起止时间。
-- `GET /api/search/suggestions?q=`：搜索联想与热搜词。
+- `GET /api/search/suggestions?q=` 返回搜索联想和热门影片。兼容字段 `hotKeywords` 按热度列出最多 6 个已发布片名，最近搜索保存在当前浏览器。
 
 播放页剧情问答调用 `POST /api/story-ai/chat`，响应中的 `citations` 是回答所依据片段的时间范围，
 `suggestions` 是追问建议。播放器按已发布影片的 `mediaId` 和原片校验值读取对应的剧情索引。

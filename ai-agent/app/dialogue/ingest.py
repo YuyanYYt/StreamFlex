@@ -18,11 +18,13 @@ import struct
 import subprocess
 import tempfile
 import sys
+import time
 from uuid import uuid4
 
 import numpy as np
 
 from ..causal.media import Media, intervals
+from ..jobs import check_cancelled
 from .alignment import adjacent_pair, differences
 from .captions import group_samples, normalize
 from .provider import DIMENSIONS, EMBED_MODEL, data_url
@@ -36,32 +38,64 @@ FINAL_MODEL = "doubao-seed-2.0-mini"
 PACK = struct.Struct(f"<{DIMENSIONS}f")
 
 
-def parallel_results(pool, function, items, limit):
+def parallel_results(pool, function, items, limit, *, cancelled=None):
     """Run only a bounded number of pending tasks and refill as workers finish."""
+    def invoke(item):
+        # Queued workers can start after the producer's last cancellation check.
+        check_cancelled(cancelled)
+        return function(item)
+
     items = iter(items)
-    pending = {pool.submit(function, item) for item in islice(items, limit)}
+    check_cancelled(cancelled)
+    pending = {pool.submit(invoke, item) for item in islice(items, limit)}
     try:
         while pending:
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            done, _ = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+            check_cancelled(cancelled)
             # Read the completed batch before launching more work, so a failure stops new requests.
             results = [future.result() for future in done]
             pending.difference_update(done)
-            pending.update(pool.submit(function, item) for item in islice(items, len(done)))
+            pending.update(pool.submit(invoke, item) for item in islice(items, len(done)))
             yield from results
     finally:
         for future in pending:
             future.cancel()
 
 
-def subtitles(folder, media, source):
+def run_process(command, *, timeout, cancelled):
+    """Reap subprocesses before reporting a cancelled index as terminal."""
+    check_cancelled(cancelled)
+    with subprocess.Popen(command) as process:
+        deadline = time.monotonic() + timeout
+        try:
+            while process.poll() is None:
+                check_cancelled(cancelled)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    process.wait(timeout=min(remaining, 0.5))
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def subtitles(folder, media, source, cancelled=None):
+    check_cancelled(cancelled)
     cached = folder / "subtitles.json"
     if cached.exists():
         return json.loads(cached.read_text())
     work = folder / "subtitle-frames"
     work.mkdir(exist_ok=True)
-    subprocess.run([media.ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(source.path),
+    run_process([media.ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(source.path),
                     "-map", "0:v:0", "-vf", "fps=5:start_time=0,scale='min(1280,iw)':-2",
-                    "-q:v", "3", "-start_number", "0", str(work / "%09d.jpg")], check=True, timeout=max(600, source.duration_ms / 500))
+                    "-q:v", "3", "-start_number", "0", str(work / "%09d.jpg")],
+                cancelled=cancelled, timeout=max(600, source.duration_ms / 500))
     images = sorted(work.glob("*.jpg"))
     if not images:
         images = [media.frame(source.film, 0)]
@@ -72,13 +106,14 @@ def subtitles(folder, media, source):
     if not binary.exists():
         staged = binary.with_suffix("." + uuid4().hex)
         try:
-            subprocess.run(["swiftc", "-parse-as-library", "-O", str(swift), "-o", str(staged)], check=True, timeout=300)
+            run_process(["swiftc", "-parse-as-library", "-O", str(swift), "-o", str(staged)],
+                        cancelled=cancelled, timeout=300)
             staged.replace(binary)
         finally:
             staged.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix="ocr-") as workdir:
         output = Path(workdir) / "results.jsonl"
-        subprocess.run([str(binary), str(listing), str(output)], check=True, timeout=max(600, source.duration_ms / 250))
+        run_process([str(binary), str(listing), str(output)], cancelled=cancelled, timeout=max(600, source.duration_ms / 250))
         samples = []
         with output.open() as stream:
             for line in stream:
@@ -97,7 +132,23 @@ def subtitles(folder, media, source):
     return rows
 
 
-def speech(folder, media, source, root):
+async def transcribe_with_cancellation(folder, cancelled):
+    from . import seed_asr
+
+    task = asyncio.create_task(seed_asr.transcribe(folder))
+    try:
+        while not task.done():
+            check_cancelled(cancelled)
+            await asyncio.wait({task}, timeout=0.5)
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def speech(folder, media, source, root, cancelled=None):
+    check_cancelled(cancelled)
     if not source.has_audio:
         return []
     engine = os.environ.get("STORY_ASR_ENGINE","seed").strip().lower()
@@ -109,15 +160,16 @@ def speech(folder, media, source, root):
                        "-af", "aresample=16000:async=1:first_pts=0", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
         if engine=="seed":
             from . import seed_asr
-            rows=asyncio.run(seed_asr.transcribe(folder))
+            rows = asyncio.run(transcribe_with_cancellation(folder, cancelled))
+            check_cancelled(cancelled)
             save(target,{"model":seed_asr.MODEL,"segments":rows})
             return rows
         checkpoint = os.environ.get("STORY_WHISPER_MODEL") or str(root / "models/whisper-turbo-4bit")
         if not Path(checkpoint).is_dir() and not os.environ.get("STORY_WHISPER_MODEL"):
             checkpoint = "mlx-community/whisper-large-v3-turbo-4bit"
-        subprocess.run([os.getenv("STORY_WHISPER_PYTHON") or sys.executable,
-                        str(Path(__file__).with_name("whisper_worker.py")), str(folder), checkpoint], check=True,
-                       timeout=max(900, source.duration_ms / 250))
+        run_process([os.getenv("STORY_WHISPER_PYTHON") or sys.executable,
+                     str(Path(__file__).with_name("whisper_worker.py")), str(folder), checkpoint],
+                    cancelled=cancelled, timeout=max(900, source.duration_ms / 250))
     return json.loads(target.read_text())["segments"]
 
 
@@ -149,7 +201,7 @@ def generated(db, ident, kind, start, end, provider, model, prompt, path, childr
     return body
 
 
-def dialogue_rows(db, source, media, provider, captions, segments, pool, workers):
+def dialogue_rows(db, source, media, provider, captions, segments, pool, workers, *, cancelled=None):
     duration = source.duration_ms
     word_spans = []
     with db:
@@ -193,8 +245,10 @@ def dialogue_rows(db, source, media, provider, captions, segments, pool, workers
         pending_reviews.append((ident, start, end, refs))
 
     def listen(target):
+        check_cancelled(cancelled)
         ident, start, end, refs = target
         path = media.asr_audio(source.film, start, end)
+        check_cancelled(cancelled)
         reply = provider.chat(
             LITE,
             "只复听这段原声，逐字记录。返回 JSON，含 transcript、clarity（clear/partial/inaudible）、uncertainty。听不清的字保留未知。",
@@ -205,7 +259,7 @@ def dialogue_rows(db, source, media, provider, captions, segments, pool, workers
             raise ValueError("原声复听未返回有效记录")
         return ident, start, end, refs, path, reply, data
 
-    for ident, start, end, refs, path, reply, data in parallel_results(pool, listen, pending_reviews, workers):
+    for ident, start, end, refs, path, reply, data in parallel_results(pool, listen, pending_reviews, workers, cancelled=cancelled):
         body = data["transcript"] or "听不清"
         if data.get("uncertainty"):
             body += "（复听不确定处：" + str(data["uncertainty"]) + "）"
@@ -223,13 +277,14 @@ def overlap(db, kinds, start, end):
     return list(db.execute(f"SELECT id,body FROM evidence WHERE kind IN ({marks}) AND start_ms<? AND end_ms>? ORDER BY start_ms,id",(*kinds,end,start)))
 
 
-def prepare_assets(source, media, workers):
+def prepare_assets(source, media, workers, *, cancelled=None):
     film, duration = source.film, source.duration_ms
     frames = (("frame", start, min(duration, start + 1))
               for start in range(source.video_start_ms, source.picture_end, 2000))
     clips = (("clip", start, end) for start, end in source.picture_windows(2000, 1000))
 
     def make_asset(spec):
+        check_cancelled(cancelled)
         kind, start, end = spec
         path = media.frame(film, start) if kind == "frame" else media.embedding_video(film, start, end)
         return kind, start, end, path
@@ -238,7 +293,7 @@ def prepare_assets(source, media, workers):
         return list(map(make_asset, chain(frames, clips)))
     tasks = (item for pair in zip_longest(frames, clips) for item in pair if item is not None)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(parallel_results(pool, make_asset, tasks, workers))
+        return list(parallel_results(pool, make_asset, tasks, workers, cancelled=cancelled))
 
 
 def register_assets(db, words, assets):
@@ -255,20 +310,23 @@ def register_assets(db, words, assets):
             save_row(db, ident, kind, start, end, dialogue, path, "原片短片及同期词级转写", ident)
             link(db, ident, [row[0] for row in overlap(db, ("subtitle", "asr"), start, end)])
 
-def generate_windows(database, source, media, provider, progress, pool, workers, stop):
+def generate_windows(database, source, media, provider, progress, pool, workers, stop, *, cancelled=None):
     film = source.film
 
     def describe_window(window):
+        check_cancelled(cancelled)
         # A SQLite connection belongs to one thread. generated() holds a transaction only for its writes.
         start, end = window
         with closing(sqlite3.connect(database, timeout=30)) as connection:
             rows = overlap(connection, ("subtitle", "asr"), start, end)
             refs = [row[0] for row in rows] + [row[0] for row in overlap(connection, ("frame",), start, end)]
             path = media.cut(film, start, end, index=True).video
+            check_cancelled(cancelled)
             text = "\n".join(row[1] for row in rows)
             dialogue = "\n".join(f"{'原声' if ident.startswith(('asr:', 'listen:')) else '字幕'}：{body}" for ident, body in rows)
             scene = generated(connection, f"scene:{start}", "scene", start, end, provider, LITE,
                               "按先后概述原画中可见的人物与行动，标出不确定的说话人。同期文字：\n" + text, path, refs)
+            check_cancelled(cancelled)
             generated(connection, f"event:{start}", "event", start, end, provider, EVENT_MODEL,
                       "提取本段可核实的事件、行动人和对象，保留关键原词及详细经过。"
                       "在 entities 中单列有依据的人物及关键物品，保留该段实际使用的称呼和作用。"
@@ -280,14 +338,14 @@ def generate_windows(database, source, media, provider, progress, pool, workers,
 
     plans = source.picture_windows(27000, 24000)
     progress("STORY_SCENE", 30, "提取场景与事件")
-    for completed, _ in enumerate(parallel_results(pool, describe_window, plans, workers), 1):
+    for completed, _ in enumerate(parallel_results(pool, describe_window, plans, workers, cancelled=cancelled), 1):
         if stop.is_set():
             return
         progress("STORY_SCENE", 30 + int(22 * completed / len(plans)), f"提取场景与事件 {completed}/{len(plans)}")
 
 
 
-def generate_chapters(database, source, provider, progress, pool, workers):
+def generate_chapters(database, source, provider, progress, pool, workers, *, cancelled=None):
     duration = source.duration_ms
 
     def describe_chapter(start):
@@ -296,12 +354,13 @@ def generate_chapters(database, source, provider, progress, pool, workers):
             rows = overlap(connection, ("scene", "event"), start, end)
             if end > source.picture_end:
                 rows += overlap(connection, ("asr",), max(start, source.picture_end), end)
+            check_cancelled(cancelled)
             generated(connection, f"chapter:{start}", "chapter", start, end, provider, LITE,
                       "根据带出处的场景与事件记录，按顺序写章节概要：\n" + "\n".join(row[1] for row in rows),
                       None, [row[0] for row in rows])
 
     progress("STORY_SCENE", 52, "生成章节概要")
-    for _ in parallel_results(pool, describe_chapter, range(0, duration, 120000), workers):
+    for _ in parallel_results(pool, describe_chapter, range(0, duration, 120000), workers, cancelled=cancelled):
         pass
 
 
@@ -311,14 +370,14 @@ def embed_frame(row, provider):
     return ident, PACK.pack(*provider.embed(parts, stage="index_embed_frame"))
 
 
-def embed_pending(database, provider, pool, workers, *, progress=None, stop=None):
+def embed_pending(database, provider, pool, workers, *, progress=None, stop=None, cancelled=None):
     # The producer has committed these rows before this stage starts. Hold no
     # read cursor or write transaction across a provider call.
     with closing(sqlite3.connect(database, timeout=30)) as db:
         rows = db.execute("SELECT id,asset_path FROM evidence WHERE kind='frame' AND vector IS NULL ORDER BY id").fetchall()
         pending = takewhile(lambda _: not stop.is_set(), rows) if stop is not None else rows
         for completed, (ident, vector) in enumerate(
-            parallel_results(pool, lambda row: embed_frame(row, provider), pending, workers), 1
+            parallel_results(pool, lambda row: embed_frame(row, provider), pending, workers, cancelled=cancelled), 1
         ):
             with db:
                 db.execute("UPDATE evidence SET vector=?,embedding_model=? WHERE id=? AND vector IS NULL",
@@ -391,11 +450,13 @@ def stage_events(db):
     return tuple(db.execute("SELECT id,start_ms,end_ms,body,vector FROM evidence WHERE kind='event' ORDER BY start_ms,end_ms,id"))
 
 
-def stage_entities(events, observations, provider, folder, workers, *, dialogue=(), stop=None):
+def stage_entities(events, observations, provider, folder, workers, *, dialogue=(), stop=None, cancelled=None):
+    check_cancelled(cancelled)
     folder.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         def schedule(job, pending):
-            for result in parallel_results(pool, job, takewhile(lambda _: stop is None or not stop.is_set(), pending), workers):
+            tasks = takewhile(lambda _: stop is None or not stop.is_set(), pending)
+            for result in parallel_results(pool, job, tasks, workers, cancelled=cancelled):
                 yield result
             if stop is not None and stop.is_set():
                 raise InterruptedError("关联证据生成已随建库任务中止")
@@ -409,7 +470,8 @@ def stage_entities(events, observations, provider, folder, workers, *, dialogue=
             return EntityLayer((), (), {})
 
 
-def build(root, folder, source, provider, progress):
+def build(root, folder, source, provider, progress, *, cancelled=None):
+    check_cancelled(cancelled)
     workers = max(1, min(10, int(os.getenv("STORY_GENERATION_WORKERS", "10"))))
     encoders = max(1, min(10, int(os.getenv("STORY_INDEX_WORKERS", "10"))))
     asset_workers = 1 if workers == 1 else max(1, min(10, int(os.getenv("STORY_ASSET_WORKERS", "10"))))
@@ -424,19 +486,20 @@ def build(root, folder, source, provider, progress):
     progress("STORY_ASR", 5, "提取同期原声、字幕与原画素材")
 
     def transcribe(_state):
-        return {"segments": speech(folder, media, source, root)}
+        return {"segments": speech(folder, media, source, root, cancelled)}
 
     def read_captions(_state):
-        return {"captions": subtitles(folder, media, source)}
+        return {"captions": subtitles(folder, media, source, cancelled)}
 
     def align(state):
         progress("STORY_SUBTITLE", 12, "按时码对齐转写与字幕，复听疑难对白")
         with closing(sqlite3.connect(path, timeout=30)) as db, ThreadPoolExecutor(max_workers=workers) as pool:
-            words = dialogue_rows(db, source, media, provider, state["captions"], state["segments"], pool, workers)
+            words = dialogue_rows(db, source, media, provider, state["captions"], state["segments"], pool, workers,
+                                  cancelled=cancelled)
         return {"words": words}
 
     def sample(_state):
-        return {"assets": prepare_assets(source, media, asset_workers)}
+        return {"assets": prepare_assets(source, media, asset_workers, cancelled=cancelled)}
 
     def register(state):
         progress("STORY_FRAME", 20, "关联原画帧、连续短片与同期对白")
@@ -456,7 +519,7 @@ def build(root, folder, source, provider, progress):
         try:
             finished, total = vector_counts()
             with ThreadPoolExecutor(max_workers=encoders) as pool:
-                embed_pending(path, provider, pool, encoders, stop=stop,
+                embed_pending(path, provider, pool, encoders, stop=stop, cancelled=cancelled,
                               progress=lambda n: report_vectors(finished + n, total) if chapters_ready.is_set() else None)
         except Exception:
             stop.set()
@@ -466,7 +529,7 @@ def build(root, folder, source, provider, progress):
     def scenes(_state):
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                generate_windows(path, source, media, provider, progress, pool, workers, stop)
+                generate_windows(path, source, media, provider, progress, pool, workers, stop, cancelled=cancelled)
         except Exception:
             stop.set()
             raise
@@ -476,7 +539,7 @@ def build(root, folder, source, provider, progress):
         if not stop.is_set():
             try:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    generate_chapters(path, source, provider, progress, pool, workers)
+                    generate_chapters(path, source, provider, progress, pool, workers, cancelled=cancelled)
                 chapters_ready.set()
             except Exception:
                 stop.set()
@@ -494,7 +557,8 @@ def build(root, folder, source, provider, progress):
                 if len(observed) < len(events):
                     dialogue = tuple(db.execute("""SELECT start_ms,end_ms,body FROM evidence
                         WHERE kind IN ('subtitle','asr') ORDER BY start_ms,end_ms,id"""))
-            return {"entity_layer": stage_entities(events, observed, provider, folder, encoders, dialogue=dialogue, stop=stop)}
+            return {"entity_layer": stage_entities(events, observed, provider, folder, encoders, dialogue=dialogue,
+                                                    stop=stop, cancelled=cancelled)}
         except Exception:
             stop.set()
             raise
@@ -509,6 +573,7 @@ def build(root, folder, source, provider, progress):
             checked = seal(db, source, embedding_scope=FRAME_ONLY)
             frames = tuple(db.execute("SELECT start_ms,vector FROM evidence WHERE kind='frame' ORDER BY start_ms,id"))
             checked["relations"] = assemble_relations(stage_events(db), frames, state["entity_layer"])
+            check_cancelled(cancelled)
             values={"ready":"1","source_sha256":source.sha256,"duration_ms":str(source.duration_ms),"embedding_model":EMBED_MODEL,
                     "embedding_scope": FRAME_ONLY,
                     "asr_engine":os.environ.get("STORY_ASR_ENGINE","seed").strip().lower() if source.has_audio else "none",
@@ -574,4 +639,5 @@ def build(root, folder, source, provider, progress):
     graph.add_edge("register", "derive_scenes")
     graph.add_edge("audit", END)
     result = graph.compile(name="build_evidence").invoke({})
+    check_cancelled(cancelled)
     return path, result["checked"]

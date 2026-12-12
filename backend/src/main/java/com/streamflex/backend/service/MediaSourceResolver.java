@@ -1,6 +1,7 @@
 package com.streamflex.backend.service;
 
 import java.security.DigestInputStream;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 import com.streamflex.backend.config.StorageProperties;
@@ -100,8 +101,12 @@ public class MediaSourceResolver {
         }
     }
 
-    /** The agent atomically updates this manifest after storing the complete original. */
+    /** Only unpaired legacy films resolve the URL's shared manifest. */
     public Path remoteSnapshot(String url) {
+        return remoteSnapshot(url, null);
+    }
+
+    public Path remoteSnapshot(String url, String sourceSha256) {
         if (!url.startsWith("https://") && !url.startsWith("http://")) return null;
         Path root = Path.of(System.getenv().getOrDefault("STREAMFLEX_STORY_SOURCE_CACHE",
             Path.of(storageProperties.rootPath(), "story-sources").toString()));
@@ -109,16 +114,39 @@ public class MediaSourceResolver {
             String key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(url.getBytes(StandardCharsets.UTF_8)));
             Path directory = root.resolve(key);
-            Path metadata = directory.resolve("source.json");
-            if (!Files.isRegularFile(metadata)) return null;
-            String digest = JSON.readTree(metadata.toFile()).path("digest").asText();
+            if (Files.isSymbolicLink(directory)) return null;
+            String digest = sourceSha256;
+            if (digest == null) {
+                Path metadata = directory.resolve("source.json");
+                if (!Files.isRegularFile(metadata, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null;
+                var manifest = JSON.readTree(metadata.toFile());
+                if (manifest == null) return null;
+                digest = manifest.path("digest").asText();
+            }
             if (!digest.matches("[0-9a-f]{64}")) return null;
             Path file = directory.resolve(digest + ".mp4");
-            return Files.isRegularFile(file) ? file : null;
+            return Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                && Files.isReadable(file) && Files.size(file) > 0 ? file : null;
         } catch (IOException exception) {
             return null;
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException(exception);
+        }
+    }
+
+    static String sha256(Path path) {
+        try (InputStream input = Files.newInputStream(path)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                if (read > 0) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (Exception exception) {
+            throw new IllegalStateException("视频校验和计算失败", exception);
         }
     }
 

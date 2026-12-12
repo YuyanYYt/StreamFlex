@@ -156,7 +156,7 @@ public class AdminService {
         MediaItem media = contentService.createMedia(request);
         playbackService.validatePublication(media);
         if (isUploadedVideo(videoUrl)) {
-            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
+            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title(), 0L);
         } else {
             events.publishEvent(videoIndexService.registerSavedSource(media));
         }
@@ -166,7 +166,8 @@ public class AdminService {
     @Transactional
     public AdminMediaView updateMedia(String mediaId, AdminMediaUpsertRequest request) {
         String videoUrl = request.videoUrl().trim();
-        boolean videoChanged = !contentService.requireMedia(mediaId).videoUrl().equals(videoUrl);
+        var row = contentService.lockForEdit(mediaId);
+        boolean videoChanged = !row.toModel().videoUrl().equals(videoUrl);
         // Metadata edits can keep existing knowledge. A newly attached upload must be indexed.
         if (videoChanged) {
             requireIndexedUpload(videoUrl);
@@ -174,7 +175,7 @@ public class AdminService {
         MediaItem media = contentService.updateMedia(mediaId, request);
         playbackService.validatePublication(media);
         if (isUploadedVideo(videoUrl) && ragKnowledgeService.hasKnowledge(videoUrl)) {
-            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title());
+            ragKnowledgeService.bindToMedia(videoUrl, media.id(), media.title(), row.getSourceGeneration());
         } else if (videoChanged) {
             ragKnowledgeService.deleteByMediaId(mediaId);
             events.publishEvent(videoIndexService.registerSavedSource(media));
@@ -190,7 +191,9 @@ public class AdminService {
     }
 
     private void requireIndexedUpload(String videoUrl) {
-        if (isUploadedVideo(videoUrl) && !ragKnowledgeService.hasKnowledge(videoUrl)) {
+        if (!isUploadedVideo(videoUrl)) return;
+        videoIndexService.lockUploadForBinding(videoUrl);
+        if (!ragKnowledgeService.hasKnowledge(videoUrl)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "视频尚未完成解析和 RAG 入库，不能保存或发布");
         }
     }

@@ -65,19 +65,19 @@
         </div>
       </template>
 
-      <template v-if="hotKeywords.length">
-        <p class="app-search__label">热门搜索</p>
+      <template v-if="popularTitles.length">
+        <p class="app-search__label">热门影片</p>
         <div class="app-search__chips">
           <button
-            v-for="(keyword, index) in hotKeywords"
-            :key="keyword"
+            v-for="(title, index) in popularTitles"
+            :key="title"
             class="filter-chip"
             type="button"
             data-testid="app-search-hot"
-            @click="submitSearch(keyword)"
+            @click="submitSearch(title)"
           >
             <span class="app-search__rank" :class="{ 'app-search__rank--top': index < 3 }">{{ index + 1 }}</span>
-            {{ keyword }}
+            {{ title }}
           </button>
         </div>
       </template>
@@ -117,14 +117,14 @@ const router = useRouter()
 const rootRef = ref(null)
 const isOpen = ref(false)
 const suggestions = ref([])
-const hotKeywords = ref([])
+const popularTitles = ref([])
 const history = ref(readHistory())
 let debounceTimer
 let requestSequence = 0
 
 const hasContent = computed(() => (
   suggestions.value.length > 0 ||
-  hotKeywords.value.length > 0 ||
+  popularTitles.value.length > 0 ||
   (!props.modelValue.trim() && history.value.length > 0)
 ))
 
@@ -155,6 +155,7 @@ function open() {
   if (!props.suggest) {
     return
   }
+  popularTitles.value = []
   isOpen.value = true
   loadSuggestions(props.modelValue)
 }
@@ -172,10 +173,11 @@ async function loadSuggestions(query) {
       return
     }
     suggestions.value = data.suggestions ?? []
-    hotKeywords.value = data.hotKeywords ?? []
+    popularTitles.value = data.hotKeywords ?? []
   } catch (error) {
     if (sequence === requestSequence) {
       suggestions.value = []
+      popularTitles.value = []
     }
   }
 }

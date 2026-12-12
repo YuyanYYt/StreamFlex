@@ -6,8 +6,11 @@ import com.streamflex.backend.model.UserAccount;
 import com.streamflex.backend.repository.MediaRecordRepository;
 import com.streamflex.backend.security.TokenService;
 import com.streamflex.backend.security.TokenService.PlaybackToken;
+import com.streamflex.backend.service.RagKnowledgeService.Publication;
+import com.streamflex.backend.service.RagKnowledgeService.PublicationState;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -18,6 +21,8 @@ import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriUtils;
 
@@ -32,19 +37,22 @@ public class PlaybackService {
     private final UserService userService;
     private final MediaSourceResolver sourceResolver;
     private final TokenService tokenService;
+    private final RagKnowledgeService knowledge;
 
     public PlaybackService(
         ContentService contentService,
         MediaRecordRepository mediaRecordRepository,
         UserService userService,
         MediaSourceResolver sourceResolver,
-        TokenService tokenService
+        TokenService tokenService,
+        RagKnowledgeService knowledge
     ) {
         this.contentService = contentService;
         this.mediaRecordRepository = mediaRecordRepository;
         this.userService = userService;
         this.sourceResolver = sourceResolver;
         this.tokenService = tokenService;
+        this.knowledge = knowledge;
     }
 
     public void validatePublication(MediaItem media) {
@@ -67,31 +75,51 @@ public class PlaybackService {
         return media;
     }
 
+    public record PlayableVersion(MediaItem media, Publication publication) {}
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PlayableVersion requirePlayableVersion(String mediaId, String userId) {
+        MediaItem media = requirePlayableMedia(mediaId, userId);
+        var state = knowledge.publicationState(mediaId);
+        if (state.awaitingPublication()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "剧情证据尚未就绪，请在上传中心查看建库进度");
+        }
+        return new PlayableVersion(media, state.publication());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Access issuePlayback(String mediaId, String userId) {
         MediaItem media = requirePlayableMedia(mediaId, userId);
-        if (!isManagedSource(media.videoUrl())) {
-            var snapshot = sourceResolver.remoteSnapshot(media.videoUrl());
-            if (snapshot != null) {
-                String version = snapshotVersion(media, snapshot);
-                return signedAccess(streamPath(mediaId, version), userId, version);
-            }
-            return externalAccess(media.videoUrl());
-        }
-        localResource(media.videoUrl());
-        String version = sourceVersion(media);
+        var state = knowledge.publicationState(mediaId);
+        var snapshot = playbackSnapshot(media, state);
+        if (isManagedSource(media.videoUrl())) localResource(media.videoUrl());
+        else if (snapshot == null) return externalAccess(media.videoUrl());
+        String version = playbackVersion(media, state.publication(), snapshot);
         return signedAccess(streamPath(mediaId, version), userId, version);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Resource openPlayback(String mediaId, String version, String credential) {
         MediaItem media = contentService.requirePublicMedia(mediaId);
-        var snapshot = sourceResolver.remoteSnapshot(media.videoUrl());
-        String expected = snapshot == null ? sourceVersion(media) : snapshotVersion(media, snapshot);
+        var state = knowledge.publicationState(mediaId);
+        var snapshot = playbackSnapshot(media, state);
+        String expected = playbackVersion(media, state.publication(), snapshot);
         if ((!isManagedSource(media.videoUrl()) && snapshot == null) || !expected.equals(version)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "播放资源已变更");
         }
         PlaybackToken grant = requireGrant(credential, streamPath(mediaId, version));
         requireVipIfNeeded(media, grant.userId());
         return snapshot == null ? localResource(media.videoUrl()) : new FileSystemResource(snapshot);
+    }
+
+    private Path playbackSnapshot(MediaItem media, PublicationState state) {
+        if (isManagedSource(media.videoUrl()) || state.awaitingPublication()) return null;
+        if (state.publication() == null) return sourceResolver.remoteSnapshot(media.videoUrl());
+        Path snapshot = sourceResolver.remoteSnapshot(media.videoUrl(), state.publication().sourceSha256());
+        if (snapshot == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "已发布的影片快照不可用");
+        }
+        return snapshot;
     }
 
     public Access issuePreview(String videoUrl, String userId) {
@@ -176,12 +204,15 @@ public class PlaybackService {
         return videoUrl.startsWith(MediaSourceResolver.UPLOADED_VIDEO_PREFIX);
     }
 
-    private String sourceVersion(MediaItem media) {
-        return fingerprint(media.videoUrl() + "\n" + media.updatedAt());
-    }
-
-    private String snapshotVersion(MediaItem media, java.nio.file.Path snapshot) {
-        return sourceVersion(media) + "-" + snapshot.getFileName().toString().substring(0, 64);
+    private String playbackVersion(MediaItem media, Publication publication, Path snapshot) {
+        String identity = media.videoUrl() + "\n" + media.updatedAt();
+        if (publication != null) {
+            identity += "\n" + publication.sourceGeneration() + "\n" + publication.sourceSha256()
+                + "\n" + publication.evidenceVersion();
+        }
+        String version = fingerprint(identity);
+        // The player sends the remote source digest back with story questions.
+        return snapshot == null ? version : version + "-" + snapshot.getFileName().toString().substring(0, 64);
     }
 
     private String streamPath(String mediaId, String version) {

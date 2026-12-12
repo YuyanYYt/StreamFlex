@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
-import http from '@/api/http'
+import http from '../api/http.js'
+import { queueHistoryRequest } from '../api/history.js'
 
 let seekNonce = 0
-let historyQueue = Promise.resolve()
 
 export const useWatchStore = defineStore('watch', {
   state: () => ({
@@ -234,14 +234,12 @@ export const useWatchStore = defineStore('watch', {
       this.pendingCompletions.set(mediaId, request)
       return request
     },
-    async saveHistory(payload) {
-      // Serialize writes so a slow old position cannot overwrite the latest seek.
+    async saveHistory(payload, session) {
+      if (!session?.isCurrent()) return
       this.historyWrites += 1
       this.savingHistory = true
-      const pending = historyQueue.catch(() => {}).then(() => http.post('/users/me/history', payload))
-      historyQueue = pending
       try {
-        await pending
+        await queueHistoryRequest(session, config => http.post('/users/me/history', payload, config))
       } finally {
         this.historyWrites -= 1
         this.savingHistory = this.historyWrites > 0

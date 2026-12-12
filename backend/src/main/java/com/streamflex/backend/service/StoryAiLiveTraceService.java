@@ -36,10 +36,16 @@ public class StoryAiLiveTraceService {
         this.objectMapper = objectMapper;
     }
 
-    record Grant(String mediaId, String videoUrl, String updatedAt, String owner, UUID runId, Instant expires) {}
+    record Grant(String mediaId, String videoUrl, String updatedAt, String owner, UUID runId, Instant expires,
+                 RagKnowledgeService.Publication publication) {}
     private final Map<UUID, Grant> grants = new LinkedHashMap<>();
 
-    synchronized String register(UUID traceId, MediaItem media, String owner, long timeoutSeconds) {
+    String register(UUID traceId, MediaItem media, String owner, long timeoutSeconds) {
+        return register(traceId, media, owner, timeoutSeconds, null);
+    }
+
+    synchronized String register(UUID traceId, MediaItem media, String owner, long timeoutSeconds,
+                                 RagKnowledgeService.Publication publication) {
         Instant now = Instant.now();
         grants.values().removeIf(grant -> !grant.expires().isAfter(now));
         if (grants.containsKey(traceId)) {
@@ -49,7 +55,8 @@ public class StoryAiLiveTraceService {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "追踪请求过多，请稍后重试");
         }
         UUID runId = UUID.randomUUID();
-        grants.put(traceId, new Grant(media.id(), media.videoUrl(), media.updatedAt(), owner, runId, now.plusSeconds(timeoutSeconds + 120)));
+        grants.put(traceId, new Grant(media.id(), media.videoUrl(), media.updatedAt(), owner, runId,
+            now.plusSeconds(timeoutSeconds + 120), publication));
         return runId.toString();
     }
 
@@ -62,11 +69,19 @@ public class StoryAiLiveTraceService {
         return grant;
     }
 
+    Map<String, Object> buildSnapshot(Grant grant) {
+        return buildSnapshot(resolveStoryRoot(), grant.runId(), grant.publication());
+    }
+
     Map<String, Object> buildSnapshot(UUID runId) {
         return buildSnapshot(resolveStoryRoot(), runId);
     }
 
     Map<String, Object> buildSnapshot(Path root, UUID runId) {
+        return buildSnapshot(root, runId, null);
+    }
+
+    Map<String, Object> buildSnapshot(Path root, UUID runId, RagKnowledgeService.Publication publication) {
         // The Agent records the verified source digest for this server-generated run.
         String sha;
         try {
@@ -77,6 +92,9 @@ public class StoryAiLiveTraceService {
             return Map.of("found", false, "phase", "initializing");
         }
         if (!sha.matches("[0-9a-f]{64}")) return Map.of("found", false, "phase", "initializing");
+        if (publication != null && !publication.sourceSha256().equals(sha)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "追踪记录对应的片源已变更");
+        }
         Path runDir = root.resolve("dialogue-answers").resolve(sha).resolve(runId.toString());
         if (!Files.isDirectory(runDir)) return Map.of("found", false, "phase", "initializing");
         List<Map<String, Object>> trace = readList(runDir.resolve("trace.json"));
@@ -87,6 +105,10 @@ public class StoryAiLiveTraceService {
             latestDelivery = firstDelivery;
         }
         Map<String, Object> viewerResult = readMap(runDir.resolve("viewer-result.json"));
+        if (publication != null && viewerResult != null
+            && !publication.evidenceVersion().equals(viewerResult.get("evidence_version"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "追踪记录对应的证据版本已变更");
+        }
         boolean finished = viewerResult != null;
 
         Map<String, Map<String, Object>> windowMap = new LinkedHashMap<>();
@@ -126,17 +148,22 @@ public class StoryAiLiveTraceService {
         }
 
         Map<String, Object> intentEv = findFirstStage(trace, "intent");
+        Map<String, Object> baseEv = findFirstStage(trace, "three_valves_base_retrieved");
         Map<String, Object> retEv = findFirstStage(trace, "three_valves_retrieval");
         List<Map<String, Object>> finalEvs = findAllStages(trace, "three_valves_final");
+        Map<String, Object> firstProgress = synthesisProgress(trace, 1);
+        Map<String, Object> secondProgress = synthesisProgress(trace, 2);
         Map<String, Object> fallbackEv = findFirstStage(trace, "fallback");
         if (fallbackEv == null) {
             fallbackEv = findFirstStage(trace, "evidence_path");
         }
-        List<Map<String, Object>> loopJudges = findAllStages(loopTrace, "judge");
+        long judgeRounds = loopTrace.stream()
+            .filter(event -> "gate".equals(event.get("stage")) || "judge".equals(event.get("stage")))
+            .count();
         Map<String, Object> loopFinal = findFirstStage(loopTrace, "final");
 
         String intentEvidence = intentEv != null ? String.valueOf(intentEv.getOrDefault("evidence", "dialogue")) : "";
-        boolean hasReview = !reviewWindows.isEmpty()
+        boolean hasReview = !reviewWindows.isEmpty() || lastLocation != null
             || AV_INTENTS.contains(intentEvidence)
             || finalEvs.stream().anyMatch(e -> {
                 Object rev = e.get("review");
@@ -179,22 +206,25 @@ public class StoryAiLiveTraceService {
             intentEv != null ? intentEv : Map.of("stage", "Q1_intent", "status", "running")
         ));
 
+        Map<String, Object> baseResult = retEv != null ? retEv : baseEv;
+        double baseSeconds = baseResult == null ? 0.0
+            : asDouble(baseResult.getOrDefault("embedding_seconds", baseResult.get("seconds")), 0.0);
         steps.add(stepMap(
             "Q2",
-            retEv != null || !loopTrace.isEmpty(),
+            baseResult != null || !loopTrace.isEmpty(),
             false,
             null,
-            retEv != null ? Math.round(asDouble(retEv.get("embedding_seconds"), 0.45) * 1000) : 450L,
+            baseResult != null ? Math.round(baseSeconds * 1000) : 450L,
             "帧向量与本地词项双路初筛",
             retEv != null
-                ? String.format(Locale.ROOT, "%.2fs · %,d 基础条",
-                    asDouble(retEv.getOrDefault("embedding_seconds", retEv.get("seconds")), 0.0),
-                    asLong(retEv.get("base_rows"), 0L))
+                ? String.format(Locale.ROOT, "%.2fs · %,d 基础条", baseSeconds, asLong(retEv.get("base_rows"), 0L))
+                : baseEv != null ? String.format(Locale.ROOT, "%.2fs · 初筛完成", baseSeconds)
                 : (hasFallback ? "多轮检索激活" : "等待双路召回"),
             retEv != null
                 ? "从 PostgreSQL + pgvector 召回 " + asLong(retEv.get("base_rows"), 0L) + " 条基础时序与对白候选。"
+                : baseEv != null ? "帧向量与本地词项初筛已完成，正在扩展关联原话。"
                 : "并行执行 2048D 帧向量 HNSW 检索与本地分层倒排扫描…",
-            retEv != null ? retEv : Map.of("stage", "Q2_base_hybrid", "status", "queued")
+            baseResult != null ? baseResult : Map.of("stage", "Q2_base_hybrid", "status", "queued")
         ));
 
         steps.add(stepMap(
@@ -204,11 +234,12 @@ public class StoryAiLiveTraceService {
             null,
             200L,
             "阀门二 · 人事物图谱两跳扩展",
-            retEv != null ? "+" + asLong(retEv.get("graph_originals"), 0L) + " 图谱原话" : "等待图谱扩展",
+            retEv != null ? "+" + asLong(retEv.get("graph_originals"), 0L) + " 图谱原话"
+                : baseEv != null ? "图谱扩展中" : "等待图谱扩展",
             retEv != null
                 ? "本地人事物关系图两跳扩展补充 " + asLong(retEv.get("graph_originals"), 0L) + " 条跨场关联原话。"
                 : "通过片内实体与关系线索进行两跳事件扩展…",
-            retEv != null ? retEv : Map.of("stage", "Q3_valve2_graph", "status", "queued")
+            retEv != null ? retEv : Map.of("stage", "Q3_valve2_graph", "status", baseEv != null ? "running" : "queued")
         ));
 
         steps.add(stepMap(
@@ -227,68 +258,43 @@ public class StoryAiLiveTraceService {
             Map.of("stage", "Q4_context_pack", "submitted_refs", submittedCount, "material_chars", materialChars)
         ));
 
-        boolean upfrontVisual = AV_INTENTS.contains(intentEvidence) && !hasFallback;
-        if (upfrontVisual) {
+        Map<String, Object> firstFinal = finalEvs.isEmpty() ? null : finalEvs.get(0);
+        // A dialogue question can also trigger a targeted source check before the first writing call.
+        boolean upfrontReview = !hasFallback && (AV_INTENTS.contains(intentEvidence)
+            || (hasReview && (firstFinal == null || "none".equals(firstFinal.get("review")))));
+        boolean secondPass = hasReview && !upfrontReview && !hasFallback;
+        boolean reviewDone = !reviewWindows.isEmpty()
+            && reviewWindows.stream().allMatch(window -> "done".equals(window.get("status")));
+        if (upfrontReview) {
             steps.add(buildQ6Step(reviewWindows));
-            Map<String, Object> f1 = finalEvs.isEmpty() ? null : finalEvs.get(0);
+        }
+        steps.add(buildQ5Step(firstFinal, firstProgress,
+            upfrontReview ? "阀门三 · 融合原片实帧观察成文"
+                : secondPass ? "阀门三（首轮）· 归属核定与发起回看" : "阀门三 · 说话人归属核定与回答生成",
+            upfrontReview ? "融合 Q6 原片观察记录与 Q4 同场原话一次成文。"
+                : "结合话轮、称呼与同场概要完成归属判断并决定是否需要触发 Q6 原片核验。",
+            latestDelivery != null, hasFallback, upfrontReview ? 8000L : 12000L));
+        if (secondPass) {
+            steps.add(buildQ6Step(reviewWindows));
+            steps.add(buildQ5Step(finalEvs.size() > 1 ? finalEvs.get(1) : null, secondProgress,
+                "阀门三（二次收束）· 融合核验观察成文",
+                "结合 Q4 保底原话与 Q6 实帧核验记录完成二次成文。",
+                reviewDone, false, 9000L));
+        }
+        if (hasFallback) {
             steps.add(stepMap(
-                "Q5",
-                f1 != null,
+                "Q7",
+                true,
                 false,
                 null,
-                f1 != null ? Math.round(asDouble(f1.get("seconds"), 8.0) * 1000) : 8000L,
-                "阀门三 · 融合原片实帧观察成文",
-                f1 != null ? String.format(Locale.ROOT, "%.2fs · 成文完毕", asDouble(f1.get("seconds"), 0.0)) : "GLM-5.4 推理中",
-                "融合 Q6 原片观察记录与 Q4 同场原话一次成文。",
-                f1 != null ? f1 : Map.of("stage", "Q5_valve3_synthesis", "status", "running")
+                15000L,
+                "慢思考多轮证据循环兜底",
+                loopFinal != null ? "共 " + judgeRounds + " 轮补证 · 收束" : "第 " + Math.max(1, judgeRounds) + " 轮补证中",
+                "转入 Q7 独立证据判断循环，已完成 " + judgeRounds + " 轮缺口检验。",
+                Map.of("stage", "Q7_full_evidence_loop", "judge_rounds", judgeRounds)
             ));
-        } else {
-            Map<String, Object> f1 = finalEvs.isEmpty() ? null : finalEvs.get(0);
-            steps.add(stepMap(
-                "Q5",
-                f1 != null,
-                false,
-                null,
-                f1 != null ? Math.round(asDouble(f1.get("seconds"), 12.0) * 1000) : 12000L,
-                hasReview && !hasFallback ? "阀门三（首轮）· 归属核定与发起回看" : "阀门三 · 说话人归属核定与回答生成",
-                f1 != null
-                    ? String.format(Locale.ROOT, "%.2fs · 首字 %.2fs",
-                        asDouble(f1.get("seconds"), 0.0),
-                        asDouble(f1.get("first_content_seconds"), 0.0))
-                    : "GLM-5.4 推理中",
-                "结合话轮、称呼与同场概要完成归属判断并决定是否需要触发 Q6 原片核验。",
-                f1 != null ? f1 : Map.of("stage", "Q5_valve3_synthesis", "status", "running")
-            ));
-            if (hasReview && !hasFallback) {
+            if (!reviewWindows.isEmpty()) {
                 steps.add(buildQ6Step(reviewWindows));
-                Map<String, Object> f2 = finalEvs.size() > 1 ? finalEvs.get(1) : null;
-                steps.add(stepMap(
-                    "Q5",
-                    f2 != null,
-                    false,
-                    null,
-                    f2 != null ? Math.round(asDouble(f2.get("seconds"), 9.0) * 1000) : 9000L,
-                    "阀门三（二次收束）· 融合核验观察成文",
-                    f2 != null ? String.format(Locale.ROOT, "%.2fs · 二次收束", asDouble(f2.get("seconds"), 0.0)) : "二次收束成文中",
-                    "结合 Q4 保底原话与 Q6 实帧核验记录完成二次成文。",
-                    f2 != null ? f2 : Map.of("stage", "Q5_pass2_synthesis", "status", "running")
-                ));
-            }
-            if (hasFallback) {
-                steps.add(stepMap(
-                    "Q7",
-                    true,
-                    false,
-                    null,
-                    15000L,
-                    "慢思考多轮证据循环兜底",
-                    loopFinal != null ? "共 " + loopJudges.size() + " 轮补证 · 收束" : "第 " + Math.max(1, loopJudges.size()) + " 轮补证中",
-                    "转入 Q7 独立证据判断循环，已完成 " + loopJudges.size() + " 轮缺口检验。",
-                    Map.of("stage", "Q7_full_evidence_loop", "judge_rounds", loopJudges.size())
-                ));
-                if (!reviewWindows.isEmpty()) {
-                    steps.add(buildQ6Step(reviewWindows));
-                }
             }
         }
 
@@ -306,25 +312,26 @@ public class StoryAiLiveTraceService {
         ));
 
         int activeStepIndex;
-        if (finished) {
+        if (finished || loopFinal != null) {
             activeStepIndex = steps.size() - 1;
+        } else if (hasFallback) {
+            boolean runningReview = reviewWindows.stream().anyMatch(window ->
+                "evidence_loop".equals(window.get("scope")) && "running".equals(window.get("status")));
+            activeStepIndex = indexOfModule(steps, runningReview ? "Q6" : "Q7");
         } else if (intentEv == null) {
             activeStepIndex = 0;
-        } else if (retEv == null && !hasFallback) {
-            activeStepIndex = 1;
-        } else if (hasFallback) {
-            boolean runningRev = reviewWindows.stream().anyMatch(w -> "running".equals(w.get("status")));
-            int q6Idx = indexOfModule(steps, "Q6");
-            int q7Idx = indexOfModule(steps, "Q7");
-            activeStepIndex = runningRev && q6Idx >= 0 ? q6Idx : (q7Idx >= 0 ? q7Idx : steps.size() - 2);
-        } else if (upfrontVisual) {
-            boolean allRevDone = !reviewWindows.isEmpty() && reviewWindows.stream().allMatch(w -> "done".equals(w.get("status")));
-            activeStepIndex = !allRevDone ? 4 : (finalEvs.isEmpty() ? 5 : steps.size() - 1);
-        } else if (finalEvs.isEmpty()) {
-            activeStepIndex = 4;
-        } else if (hasReview) {
-            boolean allRevDone = !reviewWindows.isEmpty() && reviewWindows.stream().allMatch(w -> "done".equals(w.get("status")));
-            activeStepIndex = !allRevDone ? 5 : (finalEvs.size() < 2 ? 6 : steps.size() - 1);
+        } else if (retEv == null) {
+            activeStepIndex = baseEv == null ? 1 : 2;
+        } else if (firstFinal == null) {
+            if (firstProgress != null || latestDelivery != null) {
+                activeStepIndex = indexOfModule(steps, "Q5");
+            } else if (upfrontReview) {
+                activeStepIndex = indexOfModule(steps, reviewDone ? "Q5" : "Q6");
+            } else {
+                activeStepIndex = 3;
+            }
+        } else if (secondPass && finalEvs.size() < 2) {
+            activeStepIndex = reviewDone || secondProgress != null ? steps.size() - 2 : indexOfModule(steps, "Q6");
         } else {
             activeStepIndex = steps.size() - 1;
         }
@@ -344,6 +351,52 @@ public class StoryAiLiveTraceService {
         result.put("reviewWindows", reviewWindows);
         result.put("steps", steps);
         return result;
+    }
+
+    private Map<String, Object> synthesisProgress(List<Map<String, Object>> trace, int pass) {
+        for (int i = trace.size() - 1; i >= 0; i--) {
+            Map<String, Object> event = trace.get(i);
+            if (asLong(event.get("pass_number"), 0) == pass
+                && ("three_valves_synthesis_started".equals(event.get("stage"))
+                    || "three_valves_first_content".equals(event.get("stage")))) {
+                return event;
+            }
+        }
+        return null;
+    }
+
+    private Map<String, Object> buildQ5Step(
+        Map<String, Object> completed, Map<String, Object> progress, String title, String detail,
+        boolean ready, boolean fallback, long durationMs
+    ) {
+        Map<String, Object> packet;
+        String metric;
+        if (completed != null) {
+            packet = completed;
+            double seconds = asDouble(completed.get("seconds"), 0);
+            durationMs = Math.round(seconds * 1000);
+            metric = String.format(Locale.ROOT, "%.2fs", seconds);
+            if (completed.get("first_content_seconds") != null) {
+                metric += String.format(Locale.ROOT, " · 首字 %.2fs", asDouble(completed.get("first_content_seconds"), 0));
+            }
+        } else if (fallback) {
+            metric = "已转入补证";
+            packet = Map.of("stage", "Q5_valve3_synthesis", "status", "fallback");
+        } else if (progress != null) {
+            packet = progress;
+            if ("three_valves_first_content".equals(progress.get("stage"))) {
+                metric = String.format(Locale.ROOT, "正在生成 · 首字 %.2fs", asDouble(progress.get("first_content_seconds"), 0));
+                detail = "已收到模型首字，正在生成回答并关联原片引用。";
+            } else {
+                metric = "等待首字";
+                detail = "已向模型提交证据材料，正在等待首字返回。";
+            }
+        } else {
+            metric = ready ? "推理中" : "等待成文";
+            packet = Map.of("stage", "Q5_valve3_synthesis", "status", ready ? "running" : "queued");
+        }
+        return stepMap("Q5", completed != null || progress != null, false, null,
+            durationMs, title, metric, detail, packet);
     }
 
     private Map<String, Object> buildQ6Step(List<Map<String, Object>> reviewWindows) {

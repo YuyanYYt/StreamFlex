@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.streamflex.backend.dto.AiCitation;
 import com.streamflex.backend.service.AiAgentClient;
+import com.streamflex.backend.service.RealtimeEventService;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -31,6 +32,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,6 +64,15 @@ class VideoIndexPipelineTests {
     private static final int DIMENSIONS = 64;
 
     @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @Autowired
+    private com.streamflex.backend.service.VideoIndexService indexService;
+
+    @Autowired
+    private com.streamflex.backend.service.RagKnowledgeService rag;
+
+    @Autowired
     private MockMvc mockMvc;
 
     @Autowired
@@ -67,9 +81,13 @@ class VideoIndexPipelineTests {
     @MockitoBean
     private AiAgentClient aiAgentClient;
 
+    @MockitoBean
+    private RealtimeEventService realtime;
+
+    private final java.util.concurrent.atomic.AtomicReference<String> digest = new java.util.concurrent.atomic.AtomicReference<>();
+
     @BeforeEach
     void stubEmbeddings() {
-        var digest = new java.util.concurrent.atomic.AtomicReference<String>();
         when(aiAgentClient.submitStoryIndexJob(any())).thenAnswer(invocation -> {
             AiAgentClient.AgentStoryIndexRequest request = invocation.getArgument(0);
             byte[] bytes = request.localPath().isEmpty() ? new byte[]{1} : Files.readAllBytes(Path.of(request.localPath()));
@@ -224,6 +242,42 @@ class VideoIndexPipelineTests {
     }
 
     @Test
+    void notificationFailureCannotDeleteCommittedUploadOrItsReusedCopy() throws Exception {
+        String token = loginAdmin();
+        stubAgentJob("notify", false);
+        doThrow(new IllegalStateException("broadcast unavailable"))
+            .when(realtime).publishKnowledgeChanged(eq("READY"), isNull(), any());
+        for (boolean reuse : List.of(false, true)) {
+            var submitted = upload(token, "notify.mp4", "same-upload".getBytes());
+            String id = submitted.get("jobId").asText();
+            verify(realtime, timeout(5000).times(2)).publishKnowledgeChanged("READY", null, id);
+            var ready = awaitJob(token, id);
+            assertEquals("READY", ready.get("status").asText(), ready.toString());
+            assertEquals(reuse, ready.get("reused").asBoolean());
+            assertEquals(6, ready.at("/upload/ragChunkCount").asInt());
+            assertTrue(Files.isRegularFile(Path.of("target/test-storage/videos", ready.get("filename").asText())));
+            verify(realtime, times(0)).publishKnowledgeChanged("FAILED", null, id);
+        }
+        verify(aiAgentClient, times(1)).submitIndexJob(any());
+    }
+
+    @Test
+    void lostAgentContactDoesNotProveUploadIsSafeToDelete() throws Exception {
+        String token = loginAdmin();
+        when(aiAgentClient.getStoryIndexJob("story-index-test"))
+            .thenThrow(new AiAgentClient.AgentJobLostException("unknown job"));
+        var submitted = upload(token, "lost.mp4", "not-confirmed-stopped".getBytes());
+        String id = submitted.get("jobId").asText();
+        verify(aiAgentClient, timeout(5000)).cancelStoryIndexJob("story-index-test");
+        mockMvc.perform(get("/api/admin/uploads/video/jobs/{id}", id)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("RUNNING"))
+            .andExpect(jsonPath("$.stage").value("RECONCILING"));
+        assertTrue(Files.isRegularFile(Path.of("target/test-storage/videos", submitted.get("filename").asText())));
+    }
+
+    @Test
     void uploadRemainsUnreadyWhenTheStoryEvidenceJobFails() throws Exception {
         String adminToken = loginAdmin();
         when(aiAgentClient.getStoryIndexJob("story-index-test"))
@@ -249,6 +303,7 @@ class VideoIndexPipelineTests {
         assertEquals("FAILED", failed.get("status").asText(), failed.toString());
         assertEquals("未能从视频中解码出任何画面", failed.get("error").asText());
         assertTrue(failed.get("upload").isNull());
+        verify(realtime, timeout(5000)).publishKnowledgeChanged("FAILED", null, submitted.get("jobId").asText());
         Path stored = Path.of("target/test-storage/videos", submitted.get("filename").asText());
         assertFalse(Files.exists(stored), "failed upload must not leave a file behind");
 
@@ -304,6 +359,106 @@ class VideoIndexPipelineTests {
             .andExpect(jsonPath("$.chunkCount").value(6));
     }
 
+    @Test
+    void failingTheFinalReadyWriteRollsBackTheReplacementAndAllBindings() throws Exception {
+        String token = loginAdmin();
+        stubAgentJob("atomic-test", false);
+        var first = indexService.submitReindex("movie-3", true);
+        assertEquals("READY", awaitJob(token, first.jobId()).get("status").asText());
+        var previous = rag.publicationForMedia("movie-3").orElseThrow();
+        var oldOutline = rag.outline("movie-3");
+        jdbc.execute("ALTER TABLE video_index_jobs ADD CONSTRAINT reject_new_ready CHECK "
+            + "(media_id <> 'movie-3' OR status <> 'READY' OR id = '" + first.jobId() + "')");
+        try {
+            var replacement = indexService.submitReindex("movie-3", true);
+            assertEquals("FAILED", awaitJob(token, replacement.jobId()).get("status").asText());
+            assertEquals(previous, rag.publicationForMedia("movie-3").orElseThrow());
+            assertEquals(oldOutline, rag.outline("movie-3"));
+            assertEquals(6, rag.knowledgeStatus("movie-3").chunkCount());
+            verify(realtime, times(0)).publishKnowledgeChanged("READY", "movie-3", replacement.jobId());
+        } finally {
+            jdbc.execute("ALTER TABLE video_index_jobs DROP CONSTRAINT reject_new_ready");
+        }
+    }
+
+    private byte[] jpeg() throws java.io.IOException {
+        var bytes = new java.io.ByteArrayOutputStream();
+        var image = new java.awt.image.BufferedImage(64, 32, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        javax.imageio.ImageIO.write(image, "jpg", bytes);
+        return bytes.toByteArray();
+    }
+
+    @Test
+    void completedAnalysisSelectsOneCoverAndSavesItUnlessAnEditorChoosesAnother() throws Exception {
+        String token = loginAdmin();
+        stubAgentJob("poster-test", false);
+        when(aiAgentClient.videoPoster(any())).thenReturn(jpeg());
+        byte[] content = java.util.UUID.randomUUID().toString().getBytes();
+        var upload = upload(token, "cover.mp4", content);
+        var ready = awaitJob(token, upload.get("jobId").asText());
+        String cover = ready.at("/upload/posterUrl").asText();
+        assertEquals("/uploads/posters/auto-" + digest.get() + ".jpg", cover);
+        var request = ArgumentCaptor.forClass(AiAgentClient.AgentPosterRequest.class);
+        verify(aiAgentClient).videoPoster(request.capture());
+        assertTrue(request.getValue().summary().contains("极地科考站的一天"));
+        assertEquals(70, request.getValue().highlights().get(0).startSeconds());
+        assertEquals("极光观测", request.getValue().chapters().get(1).title());
+        mockMvc.perform(get(cover)).andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().bytes(jpeg()));
+
+        String payload = mediaPayload(upload.get("url").asText());
+        String created = mockMvc.perform(post("/api/admin/media").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content(payload.replace("\"posterUrl\": \"/images/poster-cosmic.svg\",", "")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.posterUrl").value(cover))
+            .andReturn().getResponse().getContentAsString();
+        String mediaId = objectMapper.readTree(created).get("id").asText();
+        String custom = "/uploads/posters/editor.jpg";
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/admin/media/" + mediaId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token).contentType(MediaType.APPLICATION_JSON)
+                .content(payload.replace("/images/poster-cosmic.svg", custom)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.posterUrl").value(custom));
+        mockMvc.perform(post("/api/admin/media/" + mediaId + "/poster").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.posterUrl").value(custom));
+        mockMvc.perform(post("/api/admin/media/" + mediaId + "/poster")).andExpect(status().isUnauthorized());
+        var copy = upload(token, "copy.mp4", content);
+        var duplicate = awaitJob(token, copy.get("jobId").asText());
+        assertTrue(duplicate.get("reused").asBoolean());
+        assertEquals(cover, duplicate.at("/upload/posterUrl").asText());
+        verify(aiAgentClient, times(1)).videoPoster(any());
+    }
+
+    @Test
+    void badImageDoesNotFailIndexAndRepairUsesStoredOutlineWithoutChangingPublication() throws Exception {
+        String token = loginAdmin();
+        stubAgentJob("repair-test", false);
+        when(aiAgentClient.videoPoster(any())).thenReturn(new byte[]{1, 2, 3});
+        var upload = upload(token, "repair.mp4", java.util.UUID.randomUUID().toString().getBytes());
+        var ready = awaitJob(token, upload.get("jobId").asText());
+        assertEquals("READY", ready.get("status").asText());
+        assertTrue(ready.at("/upload/posterUrl").asText("").isBlank());
+        String payload = mediaPayload(upload.get("url").asText()).replace("PUBLISHED", "DRAFT");
+        String created = mockMvc.perform(post("/api/admin/media").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content(payload))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String id = objectMapper.readTree(created).get("id").asText();
+        var previous = rag.publicationForMedia(id);
+        when(aiAgentClient.videoPoster(any())).thenReturn(jpeg());
+        String expected = "/uploads/posters/auto-" + digest.get() + ".jpg";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(post("/api/admin/media/" + id + "/poster").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.posterUrl").value(expected));
+        }
+        assertEquals(previous, rag.publicationForMedia(id));
+        assertEquals("DRAFT", jdbc.queryForObject("select status from media_items where id=?", String.class, id));
+        assertEquals(expected, jdbc.queryForObject("select poster_url from media_items where id=?", String.class, id));
+        var calls = ArgumentCaptor.forClass(AiAgentClient.AgentPosterRequest.class);
+        verify(aiAgentClient, times(3)).videoPoster(calls.capture());
+        assertEquals("极光爆发", calls.getValue().highlights().get(0).title());
+        assertTrue(calls.getValue().highlights().get(0).posterCandidate());
+        assertEquals(2, calls.getValue().chapters().size());
+        verify(aiAgentClient, times(1)).submitIndexJob(any());
+    }
+
     private static AiAgentClient.AgentIndexJobResponse storyJob(String status, String error) {
         return new AiAgentClient.AgentIndexJobResponse("story-index-test", status, status, 0, "", error, null);
     }
@@ -325,7 +480,7 @@ class VideoIndexPipelineTests {
                 );
             }
             return new AiAgentClient.AgentIndexJobResponse(
-                agentJobId, "SUCCEEDED", "DONE", 100, "完成", "", indexResult()
+                agentJobId, "SUCCEEDED", "DONE", 100, "完成", "", indexResult(), digest.get(), "c".repeat(64)
             );
         });
     }
@@ -350,7 +505,7 @@ class VideoIndexPipelineTests {
                 new AiAgentClient.AgentVideoChapter(0, 60, "白天检修", "工程师在机房检查发电机和通讯设备。"),
                 new AiAgentClient.AgentVideoChapter(60, 120, "极光观测", "夜晚队员在站外记录极光。")
             ),
-            List.of(new AiAgentClient.AgentVideoHighlight(70, 85, "极光爆发", "全片最壮观的画面")),
+            List.of(new AiAgentClient.AgentVideoHighlight(70, 85, "极光爆发", "全片最壮观的画面", true)),
             List.of("科考站白天在做什么？", "极光是什么时候出现的？", "影片的时间线是怎样的？"),
             chunks,
             120,

@@ -12,6 +12,7 @@ import tempfile
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -32,6 +33,7 @@ from .chunking import (
     plan_windows,
 )
 from .media_sampling import frame_target_count, frame_targets
+from .jobs import JobCancelled, check_cancelled
 from .story_media import AgentInputError, allowed_media_roots, local_media_path, open_media
 from .models import (
     AudioSummarySegment,
@@ -52,6 +54,7 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[str, int, str], None]
+_index_cancelled: ContextVar[Callable[[], bool] | None] = ContextVar("index_cancelled", default=None)
 
 
 def _no_progress(stage: str, percent: int, message: str) -> None:
@@ -95,6 +98,7 @@ class VideoFrameTool:
             frames: list[tuple[float, str]] = []
 
             for target in targets:
+                check_cancelled(_index_cancelled.get())
                 container.seek(
                     int(target * av.time_base),
                     any_frame=False,
@@ -184,6 +188,7 @@ class AudioTrackTool:
                 rate=self.sample_rate,
             )
             for frame in container.decode(audio_stream):
+                check_cancelled(_index_cancelled.get())
                 for resampled in resampler.resample(frame):
                     pending.extend(resampled.to_ndarray().tobytes())
                     while len(pending) >= target_bytes:
@@ -447,6 +452,17 @@ class StreamFlexAgent:
         request: IndexVideoRequest,
         progress: ProgressCallback | None = None,
     ) -> IndexVideoResponse:
+        # The agent is shared across requests. Only workers for this index inherit its cancellation.
+        token = _index_cancelled.set(getattr(progress, "cancelled", None))
+        try:
+            check_cancelled(_index_cancelled.get())
+            result = self._index_video(request, progress or _no_progress)
+            check_cancelled(_index_cancelled.get())
+            return result
+        finally:
+            _index_cancelled.reset(token)
+
+    def _index_video(self, request: IndexVideoRequest, report: ProgressCallback) -> IndexVideoResponse:
         """Full ingestion: understand per time window, fuse, chunk, embed.
 
         1. Probe the file and summarize the audio track in temporary chunks.
@@ -457,7 +473,6 @@ class StreamFlexAgent:
         5. Embed every chunk (text or text + key frame) in batches.
         """
 
-        report = progress or _no_progress
         if request.evidence_version:
             from .dialogue import catalog_material, frame_asset
             source, segments, frames = catalog_material(request)
@@ -465,6 +480,7 @@ class StreamFlexAgent:
             keyframes = {}
             if self.embedding_keyframes and self.embedding_multimodal and frames:
                 for segment in segments:
+                    check_cancelled(_index_cancelled.get())
                     center = 500 * (segment["start_seconds"] + segment["end_seconds"])
                     _, frame = min(frames, key=lambda item: abs(item[0] - center))
                     keyframes[segment["index"]] = "data:image/jpeg;base64," + base64.b64encode(frame_asset(frame).read_bytes()).decode()
@@ -668,6 +684,7 @@ class StreamFlexAgent:
         ) as pool:
             futures = {
                 pool.submit(
+                    copy_context().run,
                     self._describe_window,
                     title,
                     window,
@@ -794,10 +811,13 @@ class StreamFlexAgent:
                     '"chapters":[{"start_seconds":0,"end_seconds":60,"title":"章节名",'
                     '"summary":"这一章发生的内容"}],'
                     '"highlights":[{"start_seconds":0,"end_seconds":20,"title":"看点标题",'
-                    '"reason":"为什么值得看"}],'
+                    '"reason":"为什么值得看","poster_candidate":false}],'
                     '"suggested_questions":["观众可能会问的3个问题"]}。'
                     "chapters 必须按时间排序、首尾相接并覆盖全片，相邻且主题相同的片段应合并为一章；"
                     "highlights 最多 5 个，时间必须落在视频时长内。"
+                    "请在看点中选择一个适合截取封面的短场景，将它的 poster_candidate 设为 true。"
+                    "依据画面描述选择能一眼看出主角、核心场景或主题的镜头，避开字幕卡、转场、结局与剧透。"
+                    "其余看点设为 false，没有可靠候选时可以都为 false。"
                 ),
             }
         )
@@ -870,12 +890,18 @@ class StreamFlexAgent:
                     raise RuntimeError("方舟向量化结果数量或维度不一致")
                 multimodal = self.embedding_multimodal and any(images or [])
                 return vectors, self.embedding_model, dimensions, multimodal
+            except JobCancelled:
+                raise
             except Exception:
+                check_cancelled(_index_cancelled.get())
                 if os.environ.get("EMBEDDING_STRICT", "false").lower() == "true":
                     raise
                 logger.warning("方舟向量化失败，整批回退到本地向量", exc_info=True)
 
-        vectors = [self._local_vector(text) for text in texts]
+        vectors = []
+        for text in texts:
+            check_cancelled(_index_cancelled.get())
+            vectors.append(self._local_vector(text))
         notify(len(texts), len(texts))
         return (
             vectors,
@@ -913,6 +939,7 @@ class StreamFlexAgent:
         image_list = images if images and len(images) == len(texts) else [None] * len(texts)
 
         def embed_one(position: int) -> list[float]:
+            check_cancelled(_index_cancelled.get())
             parts: list[dict[str, Any]] = [{"type": "text", "text": texts[position]}]
             if image_list[position]:
                 parts.append(
@@ -933,7 +960,7 @@ class StreamFlexAgent:
             max_workers=min(self.embedding_concurrency, max(1, len(texts))),
             thread_name_prefix="embedding",
         ) as pool:
-            futures = {pool.submit(embed_one, index): index for index in range(len(texts))}
+            futures = {pool.submit(copy_context().run, embed_one, index): index for index in range(len(texts))}
             for future in as_completed(futures):
                 vectors[futures[future]] = future.result()
                 done += 1
@@ -948,9 +975,13 @@ class StreamFlexAgent:
 
         last_error: Exception | None = None
         for attempt in range(1, max(1, attempts) + 1):
+            check_cancelled(_index_cancelled.get())
             try:
                 return operation()
+            except JobCancelled:
+                raise
             except Exception as exception:  # noqa: BLE001 - re-raised below
+                check_cancelled(_index_cancelled.get())
                 last_error = exception
                 message = str(exception)
                 if (
@@ -1118,12 +1149,16 @@ class StreamFlexAgent:
                 if not chunks:
                     raise RuntimeError("检测到音轨但未能提取音频数据")
                 for position, chunk in enumerate(chunks, start=1):
+                    check_cancelled(_index_cancelled.get())
                     summaries.extend(self._summarize_audio_chunk(chunk))
                     if on_progress is not None:
                         on_progress(position, len(chunks))
             if not summaries:
                 raise RuntimeError("音轨已提取，但模型未返回有效剧情概要")
+        except JobCancelled:
+            raise
         except Exception:
+            check_cancelled(_index_cancelled.get())
             if self.audio_summary_strict:
                 raise
             logger.warning("音轨概要失败，降级为仅画面理解", exc_info=True)
@@ -1278,6 +1313,7 @@ class StreamFlexAgent:
                     end_seconds=min(end, duration) if duration > 0 else end,
                     title=title[:60],
                     reason=str(item.get("reason", "")).strip()[:200],
+                    poster_candidate=item.get("poster_candidate") is True,
                 )
             )
         highlights.sort(key=lambda highlight: highlight.start_seconds)

@@ -27,6 +27,11 @@ public class KnowledgeDocumentEntity {
     @Column(length = 128, nullable = false)
     private String checksum;
 
+    @Column(length = 64)
+    private String evidenceVersion;
+
+    private Long sourceGeneration;
+
     @Column(length = 255, nullable = false)
     private String sourceFilename;
 
@@ -130,6 +135,23 @@ public class KnowledgeDocumentEntity {
 
     public String getChecksum() {
         return checksum;
+    }
+
+    public String getEvidenceVersion() {
+        return evidenceVersion;
+    }
+
+    public Long getSourceGeneration() {
+        return sourceGeneration;
+    }
+
+    public void pinEvidence(String evidenceVersion, long sourceGeneration) {
+        if (checksum == null || !checksum.matches("[0-9a-f]{64}")
+            || evidenceVersion == null || !evidenceVersion.matches("[0-9a-f]{64}") || sourceGeneration < 0) {
+            throw new IllegalArgumentException("无效的片源或剧情证据版本");
+        }
+        this.evidenceVersion = evidenceVersion;
+        this.sourceGeneration = sourceGeneration;
     }
 
     public String getSourceFilename() {

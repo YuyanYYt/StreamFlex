@@ -4,8 +4,6 @@ import com.streamflex.backend.config.AiProperties;
 import com.streamflex.backend.dto.SearchSuggestionResponse;
 import com.streamflex.backend.dto.SemanticSearchResponse;
 import com.streamflex.backend.model.MediaItem;
-import com.streamflex.backend.model.SearchKeywordEntity;
-import com.streamflex.backend.repository.SearchKeywordRepository;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -14,31 +12,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-/** Search box support: suggestions, hot keywords and content-level semantic search. */
+/** Search suggestions, popular catalog titles and content-level semantic search. */
 @Service
 public class SearchService {
 
-    private static final int MAX_KEYWORD_LENGTH = 40;
-
     private final ContentService contentService;
     private final RagKnowledgeService ragKnowledgeService;
-    private final SearchKeywordRepository searchKeywordRepository;
     private final AiProperties aiProperties;
     private final ViewMapper viewMapper;
 
     public SearchService(
         ContentService contentService,
         RagKnowledgeService ragKnowledgeService,
-        SearchKeywordRepository searchKeywordRepository,
         AiProperties aiProperties,
         ViewMapper viewMapper
     ) {
         this.contentService = contentService;
         this.ragKnowledgeService = ragKnowledgeService;
-        this.searchKeywordRepository = searchKeywordRepository;
         this.aiProperties = aiProperties;
         this.viewMapper = viewMapper;
     }
@@ -46,12 +38,12 @@ public class SearchService {
     public SearchSuggestionResponse suggest(String rawQuery) {
         String query = rawQuery == null ? "" : rawQuery.trim();
         List<SearchSuggestionResponse.Suggestion> suggestions = new ArrayList<>();
+        List<MediaItem> published = contentService.listMediaItems().stream()
+            .filter(item -> item.status().isPubliclyVisible())
+            .toList();
         if (!query.isEmpty()) {
             var catalogQuery = new CatalogQuery(query);
             String needle = CatalogQuery.normalizeTitle(query);
-            List<MediaItem> published = contentService.listMediaItems().stream()
-                .filter(item -> contentService.findPublicMedia(item.id()).isPresent())
-                .toList();
             contentService.findCatalogMatches(catalogQuery).stream()
                 .filter(item -> catalogQuery.score(item) > 1)
                 .sorted(Comparator.comparing((MediaItem item) -> !CatalogQuery.normalizeTitle(item.title()).startsWith(needle)))
@@ -76,41 +68,15 @@ public class SearchService {
                     "keyword", facet, null, "分类 / 标签"
                 )));
         }
-        return new SearchSuggestionResponse(query, suggestions, hotKeywords());
-    }
-
-    public List<String> hotKeywords() {
-        List<String> keywords = new ArrayList<>(
-            searchKeywordRepository.findTop10ByOrderByHitsDescUpdatedAtDesc().stream()
-                .map(SearchKeywordEntity::getKeyword)
-                .toList()
-        );
-        if (keywords.size() < 6) {
-            // A new site has no search history yet: fall back to the most popular titles.
-            contentService.listMediaItems().stream()
-                .filter(item -> contentService.findPublicMedia(item.id()).isPresent())
-                .sorted(Comparator.comparingDouble(MediaItem::rankScore).reversed())
-                .map(MediaItem::title)
-                .filter(title -> !keywords.contains(title))
-                .limit(6L - keywords.size())
-                .forEach(keywords::add);
-        }
-        return keywords;
-    }
-
-    @Transactional
-    public void recordSearch(String rawQuery) {
-        if (!StringUtils.hasText(rawQuery)) {
-            return;
-        }
-        String keyword = rawQuery.trim().replaceAll("\\s+", " ");
-        if (keyword.length() < 2 || keyword.length() > MAX_KEYWORD_LENGTH) {
-            return;
-        }
-        SearchKeywordEntity entity = searchKeywordRepository.findById(keyword)
-            .orElseGet(() -> new SearchKeywordEntity(keyword));
-        entity.hit();
-        searchKeywordRepository.save(entity);
+        List<String> popularTitles = published.stream()
+            .sorted(Comparator.comparingDouble(MediaItem::rankScore).reversed().thenComparing(MediaItem::id))
+            .map(MediaItem::title)
+            .filter(StringUtils::hasText)
+            .map(String::trim)
+            .distinct()
+            .limit(6)
+            .toList();
+        return new SearchSuggestionResponse(query, suggestions, popularTitles);
     }
 
     /**

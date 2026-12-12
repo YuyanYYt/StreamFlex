@@ -2,12 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs from 'node:fs'
 import vm from 'node:vm'
-import { watch } from 'vue'
+import { computed, effectScope, reactive, ref, watch } from 'vue'
 import { useRealtimeStore } from '../src/stores/realtime.js'
 import { createPinia, setActivePinia } from 'pinia'
 import http from '../src/api/http.js'
 import { useAuthStore } from '../src/stores/auth.js'
-import { clearToken, loginRedirect, readToken, resolveAuthAudience, writeToken } from '../src/utils/auth-session.js'
+import { useWatchStore } from '../src/stores/watch.js'
+import { useProfileStore } from '../src/stores/profile.js'
+import { USER_TOKEN_STORAGE_KEY, clearToken, loginRedirect, readToken, resolveAuthAudience, writeToken } from '../src/utils/auth-session.js'
 
 function browserSession(t) {
   const storage = new Map()
@@ -26,13 +28,180 @@ function browserSession(t) {
       else delete globalThis[key]
     }
   })
-  setActivePinia(createPinia())
+  browser.pinia = createPinia()
+  setActivePinia(browser.pinia)
   return browser
 }
 
 test('administration paths match case-insensitively at a path boundary', () => {
   assert.equal(resolveAuthAudience('/flex/ADMIN/dashboard'), 'admin')
   assert.equal(resolveAuthAudience('/Flex/administrator'), 'user')
+})
+
+const tick = () => new Promise(setImmediate)
+
+test('an old queue cannot write into a new account or block its first progress update', async t => {
+  browserSession(t).location.pathname = '/Flex/watch/a'
+  const auth = useAuthStore()
+  const store = useWatchStore()
+  const writes = []
+  let release
+  http.defaults.adapter = async config => {
+    writes.push([config.headers.Authorization, JSON.parse(config.data)])
+    if (writes.length === 1) await new Promise(resolve => { release = resolve })
+    return { config, status: 200, headers: {}, data: {} }
+  }
+  const sample = { mediaId: 'a', progressSeconds: 15, durationSeconds: 120 }
+  auth.setSession('token-a', { id: 'A' })
+  const previous = auth.viewerSession
+  const first = store.saveHistory(sample, previous)
+  const queued = store.saveHistory({ ...sample, progressSeconds: 20 }, previous)
+  await tick()
+  assert.equal(writes.length, 1)
+  auth.logout()
+  auth.setSession('token-b', { id: 'B' })
+  const next = { ...sample, progressSeconds: 4 }
+  const fresh = store.saveHistory(next, auth.viewerSession)
+  await tick()
+  assert.deepEqual(writes, [['Bearer token-a', sample], ['Bearer token-b', next]])
+  // Reusing a credential after logout must not revive an old generation.
+  auth.logout()
+  auth.setSession('token-a', { id: 'A' })
+  release()
+  await Promise.all([first, queued, fresh])
+  assert.equal(writes.length, 2)
+  assert.equal(store.savingHistory, false)
+})
+
+test('a storage change before the browser event invalidates sampled and dispatching requests', async t => {
+  browserSession(t).location.pathname = '/Flex/watch/a'
+  const auth = useAuthStore()
+  auth.setSession('token-a', { id: 'A' })
+  const session = auth.viewerSession
+  let sent = 0
+  http.defaults.adapter = async config => {
+    sent++
+    return { config, status: 200, headers: {}, data: {} }
+  }
+  const sample = { mediaId: 'a', progressSeconds: 20, durationSeconds: 100 }
+  const queued = useWatchStore().saveHistory(sample, session)
+  localStorage.setItem(USER_TOKEN_STORAGE_KEY, 'token-b')
+  await queued
+  assert.equal(auth.user.id, 'A')
+  assert.equal(session.isCurrent(), false)
+  await assert.rejects(http.post('/users/me/history', sample, { isSessionCurrent: session.isCurrent }),
+    { code: 'ERR_CANCELED' })
+  assert.equal(sent, 0)
+})
+
+test('one viewer’s saves finish before remove and clear, and an old list cannot delete new history', async t => {
+  const browser = browserSession(t)
+  browser.location.pathname = '/Flex/history'
+  browser.setTimeout = () => {}
+  const auth = useAuthStore()
+  const store = useWatchStore()
+  const profile = useProfileStore()
+  auth.setSession('token-a', { id: 'A' })
+  const requests = []
+  let release
+  http.defaults.adapter = async config => {
+    requests.push([config.method, config.url, config.headers.Authorization])
+    if (config.method === 'post') await new Promise(resolve => { release = resolve })
+    return { config, status: 200, headers: {}, data: [{ mediaId: 'a' }, { mediaId: 'b' }] }
+  }
+  await profile.fetchHistory()
+  const save = store.saveHistory({ mediaId: 'a', progressSeconds: 27, durationSeconds: 100 }, auth.viewerSession)
+  const remove = profile.removeHistory('a')
+  const clear = profile.clearHistory()
+  await tick()
+  assert.deepEqual(requests.map(([method]) => method), ['get', 'post'])
+  release()
+  await Promise.all([save, remove, clear])
+  assert.deepEqual(requests.slice(2), [
+    ['delete', '/users/me/history/a', 'Bearer token-a'],
+    ['delete', '/users/me/history', 'Bearer token-a']
+  ])
+  assert.equal(profile.history.length, 0)
+  await profile.fetchHistory()
+  const pendingSave = store.saveHistory({ mediaId: 'a', progressSeconds: 6, durationSeconds: 100 }, auth.viewerSession)
+  const pendingRemove = profile.removeHistory('a')
+  const pendingClear = profile.clearHistory()
+  await tick()
+  localStorage.setItem(USER_TOKEN_STORAGE_KEY, 'token-b')
+  release()
+  await Promise.all([pendingSave, pendingRemove, pendingClear])
+  auth.setSession('token-b', { id: 'B' })
+  await profile.removeHistory('a')
+  await profile.clearHistory()
+  assert.equal(requests.filter(([method]) => method === 'delete').length, 2)
+  assert.equal(profile.history.length, 2)
+})
+
+test('a tab switching viewers discards the old player sample and reloads the correct resume position', async t => {
+  const browser = browserSession(t)
+  browser.location.pathname = '/Flex/watch/a'
+  const authStore = useAuthStore()
+  const watchStore = useWatchStore()
+  authStore.setSession('token-a', { id: 'A' })
+  authStore.initialized = true
+  const route = reactive({ params: { id: 'a' }, query: {}, meta: {} })
+  const router = { currentRoute: ref(route) }
+  const writes = []
+  http.defaults.adapter = async config => {
+    let data
+    if (config.url === '/auth/me') data = { id: 'B' }
+    else if (config.url === '/users/me/history') {
+      writes.push([config.headers.Authorization, JSON.parse(config.data)])
+    } else if (config.url.endsWith('/comments')) data = []
+    else if (config.url.endsWith('/outline')) data = { ready: false }
+    else data = { media: { id: config.url.split('/').at(-1) }, resumeSeconds: config.headers.Authorization === 'Bearer token-b' ? 42 : 0 }
+    return { config, status: 200, headers: {}, data }
+  }
+  const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  const listener = main.slice(main.indexOf("window.addEventListener('storage'"), main.indexOf("window.addEventListener('streamflex:unauthorized'"))
+  vm.runInNewContext(listener, {
+    window: browser, authStore, readToken, USER_TOKEN_STORAGE_KEY, router, useProfileStore, pinia: browser.pinia
+  })
+  const source = fs.readFileSync(new URL('../src/views/WatchView.vue', import.meta.url), 'utf8')
+  const setup = source.slice(source.indexOf('const route = useRoute()'), source.indexOf('</script>'))
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  let unmount
+  const page = scope.run(() => vm.runInNewContext(setup + '\n({ handleProgress, flushHistory, startSeconds })', {
+    computed, ref, watch, useRoute: () => route, useRouter: () => router,
+    useAuthStore: () => authStore, useWatchStore: () => watchStore,
+    useProfileStore: () => ({}), useToastStore: () => ({}), useScrollReveal() {},
+    useRealtimeRefresh() {}, debounceRefresh: fn => fn, onBeforeUnmount: fn => { unmount = fn }
+  }))
+  const progress = (seconds, owner = authStore.user?.id) => page.handleProgress({ target: { currentTime: seconds, duration: 120 } }, owner)
+  await tick()
+  progress(3)
+  useProfileStore().history = [{ mediaId: 'a' }]
+  localStorage.setItem(USER_TOKEN_STORAGE_KEY, 'token-b')
+  browser.dispatchEvent(Object.assign(new Event('storage'), { key: USER_TOKEN_STORAGE_KEY }))
+  assert.equal(authStore.user, null)
+  assert.equal(useProfileStore().history.length, 0)
+  await page.flushHistory()
+  await tick()
+  assert.equal(authStore.user.id, 'B')
+  assert.equal(page.startSeconds.value, 42)
+  progress(30, 'A')
+  await tick()
+  assert.deepEqual(writes, [])
+  progress(3)
+  route.params.id = 'b'
+  await tick()
+  assert.deepEqual(writes, [['Bearer token-b', { mediaId: 'a', progressSeconds: 3, durationSeconds: 120 }]])
+  progress(2)
+  unmount()
+  await tick()
+  assert.deepEqual(writes[1], ['Bearer token-b', { mediaId: 'b', progressSeconds: 2, durationSeconds: 120 }])
+  localStorage.removeItem(USER_TOKEN_STORAGE_KEY)
+  browser.dispatchEvent(Object.assign(new Event('storage'), { key: null }))
+  assert.equal(authStore.viewerSession, null)
+  progress(10)
+  await tick()
+  assert.equal(writes.length, 2)
 })
 
 test('admin job requests retain their session when the page changes and ignore an old credential error', async t => {

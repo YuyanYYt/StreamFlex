@@ -54,6 +54,19 @@ class RealtimeAudienceTests {
     }
 
     @Test
+    void failedIdentityLookupWithholdsPrivatePayloadAndDoesNotBlockOtherAdmins() throws Exception {
+        var failed = connect("failed", true, true);
+        var healthy = connect("healthy", true, true);
+        var guest = connect("guest", false, false);
+        when(users.findAuthIdentity("failed")).thenThrow(new IllegalStateException("lookup failed"));
+
+        realtime.publishKnowledgeChanged("READY", "movie", "internal-job");
+        verify(failed, never()).sendMessage(any());
+        verify(guest, never()).sendMessage(any());
+        verify(healthy).sendMessage(any());
+    }
+
+    @Test
     void brokenSocketCannotInterruptOtherDeliveries() throws Exception {
         var broken = connect("one", true, true);
         var healthy = connect("two", true, true);

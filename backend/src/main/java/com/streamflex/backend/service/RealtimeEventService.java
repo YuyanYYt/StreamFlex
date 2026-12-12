@@ -158,14 +158,27 @@ public class RealtimeEventService extends TextWebSocketHandler {
                 if (identity != null && identity.expiresAt().isAfter(Instant.now())) {
                     boolean own = identity.userId().equals(payload.get("userId"));
                     if (own || identity.admin()) {
-                        privileged = accounts.computeIfAbsent(identity.userId(), userService::findAuthIdentity)
+                        privileged = accounts.computeIfAbsent(identity.userId(), this::resolveAudience)
                             .filter(account -> own || account.isAdmin()).isPresent();
                     }
                 }
                 if (privileged || visible != null) deliver(session, privileged ? full : visible);
             }
         } catch (JsonProcessingException error) {
+            if (KNOWLEDGE_CHANGED.equals(type)) {
+                throw new IllegalStateException("无法序列化知识库状态通知", error);
+            }
             log.warn("Realtime event serialization failed for {}", type, error);
+        }
+    }
+
+    private Optional<AuthIdentity> resolveAudience(String userId) {
+        try {
+            return userService.findAuthIdentity(userId);
+        } catch (RuntimeException error) {
+            // Fail closed for this account, without dropping notifications for other sessions.
+            log.warn("Realtime audience verification failed", error);
+            return Optional.empty();
         }
     }
 

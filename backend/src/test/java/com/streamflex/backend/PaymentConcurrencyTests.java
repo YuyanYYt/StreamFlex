@@ -10,6 +10,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +20,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -46,6 +48,51 @@ class PaymentConcurrencyTests {
         assertEquals(paid.getVipExpireAt(), paymentService.purchaseDefaultPlanForLocalUi(user).getVipExpireAt());
         assertEquals(1, jdbc.queryForObject(
             "select count(*) from payment_orders where user_id=? and status='PAID'", Integer.class, user));
+    }
+
+    @Test
+    void concurrentRetriesOfOneCheckoutReserveOnlyOneUnitAndReplayTheCommittedOrder() throws Exception {
+        String user = "u-demo";
+        String key = "same-checkout";
+        String planId = "shared-retry-plan";
+        var request = new CreatePaymentOrderRequest(planId);
+        int stock = 10;
+        planRepository.save(new VipPlanEntity(planId, "重复下单测试", 100, "CNY", 30, stock, true));
+
+        int callers = 8;
+        var executor = Executors.newFixedThreadPool(callers);
+        var ready = new CountDownLatch(callers);
+        var start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try {
+            for (int index = 0; index < callers; index++) {
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    try {
+                        return paymentService.createOrder(user, request, key).id();
+                    } catch (ResponseStatusException race) {
+                        // A uniqueness conflict rolls back its reservation before the caller retries.
+                        assertEquals(409, race.getStatusCode().value());
+                        return paymentService.createOrder(user, request, key).id();
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            String orderId = results.get(0).get(30, TimeUnit.SECONDS);
+            for (Future<String> result : results) {
+                assertEquals(orderId, result.get(30, TimeUnit.SECONDS));
+            }
+            assertEquals(orderId, paymentService.createOrder(user, request, key).id());
+            assertEquals(planId, paymentService.getOrder(user, orderId).planId());
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertEquals(1, jdbc.queryForObject(
+            "select count(*) from payment_orders where user_id = ? and idempotency_key = ?", Integer.class, user, key));
+        assertEquals(stock - 1, planRepository.findById(planId).orElseThrow().getAvailableStock());
     }
 
     @Test

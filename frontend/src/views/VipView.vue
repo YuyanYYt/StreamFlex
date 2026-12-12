@@ -85,6 +85,7 @@ useRealtimeRefresh((event) => {
 })
 
 async function handleAction() {
+  if (!authStore.isVip && vipData.value?.checkoutAvailable !== true) return
   if (!authStore.isAuthenticated) {
     router.push({
       name: 'login',

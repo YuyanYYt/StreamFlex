@@ -19,6 +19,8 @@ public interface MediaRecordRepository extends JpaRepository<MediaRecordEntity, 
 
     Optional<MediaRecordEntity> findByIdAndStatus(String id, MediaStatus status);
 
+    boolean existsByVideoUrl(String videoUrl);
+
     List<MediaRecordEntity> findAllByIdInAndStatus(Collection<String> ids, MediaStatus status);
 
     boolean existsByVideoUrlAndIdNotAndVipOnlyAndStatus(String videoUrl, String id, boolean vipOnly, MediaStatus status);

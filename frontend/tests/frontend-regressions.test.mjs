@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import test from 'node:test'
 import { buildPayloadMessages } from '../src/utils/chat.js'
+import { queueHistoryRequest } from '../src/api/history.js'
 
 const read = (path) => fs.readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
 const tick = () => new Promise(setImmediate)
@@ -14,7 +15,7 @@ function deferred() {
 function loadStore(path, http) {
   const source = read(path).replace(/^import .*\n/gm, '')
     .replace(/export const \w+ =/, 'globalThis.config =')
-  const context = { http, setTimeout, clearTimeout, defineStore: (_id, config) => config }
+  const context = { http, queueHistoryRequest, setTimeout, clearTimeout, defineStore: (_id, config) => config }
   vm.runInNewContext(source, context)
   return Object.assign(context.config.state(), context.config.actions)
 }
@@ -144,9 +145,10 @@ test('history saves rewinds including zero and skips duplicate positions', async
     watchStore: { saveHistory: async (data) => writes.push(data) }
   }
   vm.runInNewContext(functionSource('views/WatchView.vue', 'saveProgress') + ';globalThis.save = saveProgress', context)
-  await context.save('A', 100, 600)
-  await context.save('A', 100, 600)
-  await context.save('A', 0, 600)
+  const sample = { mediaId: 'A', durationSeconds: 600, session: { isCurrent: () => true } }
+  await context.save({ ...sample, progressSeconds: 100 })
+  await context.save({ ...sample, progressSeconds: 100 })
+  await context.save({ ...sample, progressSeconds: 0 })
   assert.deepEqual(writes.map((item) => item.progressSeconds), [100, 0])
 })
 
@@ -155,8 +157,9 @@ test('history requests are serialized and a failed old write does not block a ne
   const store = loadStore('stores/watch.js', { post: (_url, data) => {
     const d = deferred(); requests.push({ ...d, data }); return d.promise
   } })
-  const old = store.saveHistory({ mediaId: 'A', progressSeconds: 300 }).catch(() => {})
-  const newer = store.saveHistory({ mediaId: 'A', progressSeconds: 100 })
+  const session = { isCurrent: () => true }
+  const old = store.saveHistory({ mediaId: 'A', progressSeconds: 300 }, session).catch(() => {})
+  const newer = store.saveHistory({ mediaId: 'A', progressSeconds: 100 }, session)
   await tick()
   assert.equal(requests.length, 1)
   assert.equal(store.savingHistory, true)
@@ -269,4 +272,43 @@ test('missing duration metadata cannot create a duration label or history write'
   })
   handle({ target: { duration: Infinity, currentTime: 1 } })
   handle({ target: { duration: 1000, currentTime: NaN } })
+})
+
+test('returning to a running rebuild observes its job without a second submission', async () => {
+  for (const stage of ['CANCELLING', 'RECONCILING', 'CATALOG']) {
+    const active = { jobId: 'original', status: 'RUNNING', stage, progress: 80 }
+    let posts = 0
+    const store = loadStore('stores/admin.js', {
+      get: async () => ({ data: active }),
+      post: async () => { posts++; throw new Error('unexpected submission') }
+    })
+    store.waitForIndexJob = async (id, update) => {
+      assert.equal(id, 'original')
+      update(active)
+      assert.equal(store.reindexJobs.m.stage, stage)
+      return { ...active, status: 'READY' }
+    }
+    assert.equal((await store.reindexKnowledge('m')).jobId, 'original')
+    assert.equal(posts, 0)
+    assert.equal(store.reindexJobs.m, undefined)
+  }
+})
+
+test('stopping and reconciliation take precedence over the original polling error', () => {
+  const format = vm.runInNewContext('(' + functionSource('components/admin/AdminUploadsPanel.vue', 'formatIndexProgress') + ')',
+    { INDEX_STAGE_LABELS: { CANCELLING: '正在停止解析', RECONCILING: '正在核对任务状态' } })
+  const job = { status: 'RUNNING', error: 'lost', message: 'previous', progress: 73 }
+  assert.equal(format({ ...job, stage: 'CANCELLING' }), '正在停止解析 · 73%')
+  assert.equal(format({ ...job, stage: 'RECONCILING' }), '正在核对任务状态 · 73%')
+  assert.equal(format({ ...job, status: 'FAILED' }), 'lost')
+})
+
+test('leaving the editor retains an upload ID and resumption only observes that job', async () => {
+  const store = loadStore('stores/admin.js', {})
+  store.pendingUploadId = 'j'
+  store.clearVideoIndexJob()
+  assert.equal(store.pendingUploadId, 'j')
+  store.waitForIndexJob = async id => ({ jobId: id, status: 'READY', upload: { url: 'stored' } })
+  assert.equal((await store.resumeUpload('j')).url, 'stored')
+  assert.equal(store.pendingUploadId, null)
 })

@@ -113,6 +113,8 @@ def answer(index, output, provider, model, review_model, intent, relations, ques
         return vector
 
     hits, embedding_seconds, _ = retrieve(index, query, embed)
+    record("three_valves_base_retrieved", seconds=round(monotonic() - began, 3),
+           embedding_seconds=round(embedding_seconds, 3))
     evidence, base_refs, graph_refs, required, sequence_count = prepare(
         index, hits, vector_holder[0], relations, query, question, user_times, intent.scope)
     search_seconds = monotonic() - began
@@ -228,10 +230,21 @@ def answer(index, output, provider, model, review_model, intent, relations, ques
             prompt += ("直接回答本轮的问题。问某句的发言人时，已有原话称呼和场景线索能共同确认姓名就给出姓名；"
                        "用该句的同期原话或核验记录作为引用。只在身份关键而依据有歧义时请求回看。")
         prompt += "\n" + ATTRIBUTION_INSTRUCTIONS
+        pass_number = attempt + 1
+        record("three_valves_synthesis_started", pass_number=pass_number)
+        first_content_seen = False
+
+        def first_content(seconds):
+            # A dropped HTTP stream can retry within the same synthesis pass.
+            nonlocal first_content_seen
+            if not first_content_seen:
+                first_content_seen = True
+                record("three_valves_first_content", pass_number=pass_number, first_content_seconds=round(seconds, 3))
+
         starting = monotonic()
         try:
             reply = provider.chat(model, prompt, stage="valves_final", synthesis_effort=REASONING_EFFORT,
-                                  explain_change=bool(explain_change))
+                                  explain_change=bool(explain_change), on_first_content=first_content)
             response = json_object(reply["text"], reject_arrays=True)
             save(output / f"three-valves-response-{attempt+1}.json", {"response":response,
                  "request_id":reply.get("request_id"),"model":reply.get("model"),"usage":reply.get("usage")})

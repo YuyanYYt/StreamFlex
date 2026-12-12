@@ -43,9 +43,30 @@ class MediaSourceRequest(ApiModel):
         return self
 
 
-class StoryIndexRequest(MediaSourceRequest):
-    force: bool = False
+class IndexRequest(MediaSourceRequest):
+    client_job_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$")
+    timeout_seconds: int | None = Field(default=None, ge=1, le=604800)
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    evidence_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_source_version(self):
+        if self.client_job_id == "capabilities" or (self.client_job_id or "").startswith("job-"):
+            raise ValueError("请使用非保留的解析任务标识")
+        if self.source_sha256 and not self.evidence_version:
+            raise ValueError("指定片源摘要时必须提供证据版本")
+        return self
+
+
+class StoryIndexRequest(IndexRequest):
     title: str
+    force: bool = False
+
+    @model_validator(mode="after")
+    def validate_version_pair(self):
+        if self.evidence_version and not self.source_sha256:
+            raise ValueError("指定剧情证据版本时必须提供片源摘要")
+        return self
 
 
 class StoryChatRequest(StoryIndexRequest):
@@ -143,8 +164,9 @@ class VectorizeResponse(ApiModel):
     dimensions: int
 
 
-class IndexVideoRequest(MediaSourceRequest):
-    evidence_version: str = ""
+class IndexVideoRequest(IndexRequest):
+    # Older callers explicitly send an empty value when no story projection is available.
+    evidence_version: str | None = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
     knowledge_id: str
     title: str
     description: str = ""
@@ -156,6 +178,14 @@ class VideoHighlight(ApiModel):
     end_seconds: float = Field(default=0, ge=0)
     title: str
     reason: str = ""
+    poster_candidate: bool = False
+
+
+class VideoPosterRequest(MediaSourceRequest):
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    summary: str = ""
+    highlights: list[VideoHighlight] = Field(default_factory=list)
+    chapters: list[VideoChapter] = Field(default_factory=list)
 
 
 class IndexedChunk(ApiModel):
@@ -202,8 +232,9 @@ class IndexJobResponse(ApiModel):
     message: str = ""
     error: str = ""
     result: IndexVideoResponse | None = None
+    source_sha256: str | None = None
+    evidence_version: str | None = None
 
 
 class StoryIndexJobResponse(IndexJobResponse):
-    source_sha256: str | None = None
-    evidence_version: str | None = None
+    """Story jobs carry only the version receipt, without catalog chunks."""

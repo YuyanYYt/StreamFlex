@@ -34,12 +34,15 @@ http.interceptors.request.use((config) => {
   config.authAudience = audience
   if (path !== '/auth/login' && path !== '/auth/register') {
     const token = readToken(audience)
+    if (config.isSessionCurrent && !config.isSessionCurrent(token)) {
+      throw new axios.CanceledError('登录会话已变更')
+    }
     if (token) config.headers.Authorization = `Bearer ${token}`
   }
 
   config.headers['X-StreamFlex-Viewer'] = resolveViewerId()
   return config
-}, undefined, { synchronous: true })
+}, (error) => { throw error }, { synchronous: true })
 
 http.interceptors.response.use(
   (response) => response,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
 import test from 'node:test'
+import { computed, reactive, ref, shallowRef } from 'vue'
 
 test('LivePipelineWorkbench contains zero fixed/simulated review window heuristics', () => {
   const vueSource = fs.readFileSync(
@@ -15,9 +16,9 @@ test('LivePipelineWorkbench contains zero fixed/simulated review window heuristi
 })
 
 function pending() {
-  let resolve
-  const promise = new Promise(done => { resolve = done })
-  return { promise, resolve }
+  let resolve, reject
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function workbench() {
@@ -31,7 +32,11 @@ function workbench() {
   const context = {
     setInterval: schedule, clearInterval: id => timers.delete(id),
     setTimeout: schedule, clearTimeout: id => timers.delete(id),
-    crypto, AbortController, performance, emit() {}, seekVideo: seconds => seeks.push(seconds),
+    crypto, AbortController, performance, computed, ref, shallowRef,
+    defineEmits: () => () => {}, usePlaybackAccess: () => ({ url: ref('') }),
+    LAB_FILMS: ['film-a', 'film-b'].map(id => ({ id, quickQuestions: [] })),
+    PRESET_TRACES: [{ filmId: 'film-a', id: 'replay' }],
+    recordSeek: seconds => seeks.push(seconds),
     chatWithStoryAi(payload, signal) {
       const req = pending()
       chats.push({ payload, signal, ...req })
@@ -43,19 +48,12 @@ function workbench() {
       return req.promise
     }
   }
-  for (const name of ['liveDraft', 'liveBusy', 'liveError', 'liveElapsed', 'liveQuestion', 'liveResult', 'liveTrace',
-    'liveStageIdx', 'lastSeekedReviewKey', 'bypassedModuleInfo', 'inspectedStepIndex', 'selectedFilmId', 'currentFilm',
-    'playbackDigest', 'currentTime', 'videoDuration', 'displayedSteps', 'autoSeekVideo', 'displayedReviewWindows', 'runMode']) {
-    context[name] = { value: null }
-  }
-  context.runMode.value = 'live'
-  context.selectedFilmId.value = 'film-a'
-  context.currentFilm.value = { quickQuestions: [] }
-  context.autoSeekVideo.value = true
-  context.displayedReviewWindows.value = []
-  context.displayedSteps.value = [{ moduleId: 'Q8' }]
-  vm.runInNewContext('let liveController, liveTracePoller, firstTraceTimer, liveTicker, pendingSeek; ' +
-    source.slice(source.indexOf('function stopLivePolling()'), source.indexOf('watch(playbackUrl, () =>')), context)
+  vm.runInNewContext(source.slice(source.indexOf('const emit ='), source.indexOf('watch(playbackUrl, () =>')) + `
+    seekVideo = recordSeek
+    switchMode('live')
+    Object.assign(globalThis, { liveBusy, liveElapsed, liveResult, liveTrace, liveStageIdx,
+      liveStageStarted, liveStageSeconds, liveStatus, inspectedStepIndex, displayedSteps })
+  `, context)
   return { context, chats, polls, seeks, timers }
 }
 
@@ -99,5 +97,91 @@ test('switching films cancels the previous trace and late replies cannot seek or
   context.cancelLiveRequest()
   chats[1].resolve({ reply: 'cancelled' })
   await next
+  assert.equal(timers.size, 0)
+})
+
+function signalGraph(props) {
+  const source = fs.readFileSync(new URL('../src/components/lab/architecture/WorkbenchSignalGraph.vue', import.meta.url), 'utf8')
+  return vm.runInNewContext(source.slice(source.indexOf('const props ='), source.indexOf('onMounted(() =>')) +
+    '\n;({ activeStatusLabel, nodeBadgeText, nodeSubText, nodeState, wires })',
+  { defineProps: () => props, defineEmits: () => () => {}, computed, reactive, ref })
+}
+
+test('idle, live, first content and cancellation are driven by snapshots, not a simulated clock', async () => {
+  const { context, chats, polls, timers } = workbench()
+  const graph = signalGraph({
+    get steps() { return context.displayedSteps.value },
+    get activeStepIndex() { return context.liveStageIdx.value },
+    get liveStatus() { return context.liveStatus.value },
+    get stageSeconds() { return context.liveStageSeconds.value }
+  })
+  assert.equal(graph.activeStatusLabel.value, '等待提问')
+  assert.equal(graph.nodeBadgeText('Q1'), 'STANDBY')
+  const answer = context.submitLiveQuestion('他们是怎么认识的？')
+  const poll = [...timers.values()].at(-1)
+  assert.match(graph.activeStatusLabel.value, /等待片源与索引就绪/)
+  const first = poll()
+  assert.equal(first, poll(), 'only one network poll can run at a time')
+  const snapshot = stage => ({
+    found: true, activeStepIndex: 4, activeModuleId: 'Q5',
+    steps: ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q8'].map(moduleId => ({
+      moduleId, packet: { stage: moduleId === 'Q5' ? stage : moduleId }
+    }))
+  })
+  polls[0].resolve(snapshot('three_valves_synthesis_started'))
+  await first
+  const started = context.liveStageStarted.value
+  assert.equal(graph.nodeSubText({ id: 'Q1' }), `首条进度 ${started.toFixed(2)}s`)
+  context.liveElapsed.value = started + 18.3
+  assert.equal(graph.nodeBadgeText('Q5'), '等待首字 18.3s')
+  assert.equal(graph.nodeState('Q8'), 'queued')
+  assert.equal(graph.wires.value.find(w => w.id === 'Q4-Q5').state, 'active')
+  context.inspectedStepIndex.value = 1
+  const next = poll()
+  polls[1].resolve(snapshot('three_valves_first_content'))
+  await next
+  assert.equal(graph.nodeSubText({ id: 'Q1' }), `首条进度 ${started.toFixed(2)}s`)
+  assert.equal(context.inspectedStepIndex.value, 1)
+  assert.equal(graph.nodeBadgeText('Q5'), '生成中 18.3s')
+  assert.equal(graph.activeStatusLabel.value, 'Q5 · 正在生成回答')
+  context.cancelLiveRequest()
+  chats[0].resolve({ reply: 'cancelled' })
+  await answer
+  assert.match(graph.activeStatusLabel.value, /已中止/)
+  assert.equal(graph.nodeBadgeText('Q1'), 'STANDBY')
+  assert.equal(graph.nodeBadgeText('Q5'), 'STANDBY')
+  assert.equal(timers.size, 0)
+})
+
+test('trace failures are visible, recovery resumes automatically, and a finished snapshot is reused', async () => {
+  const { context, chats, polls, timers } = workbench()
+  const answer = context.submitLiveQuestion('第一幕发生了什么？')
+  const poll = [...timers.values()].at(-1)
+  const failed = poll()
+  polls[0].reject(new Error('timeout'))
+  await failed
+  assert.match(context.liveStatus.value, /正在重试/)
+  const retry = poll()
+  polls[1].resolve({ found: true, finished: true, activeModuleId: 'Q8', activeStepIndex: 1,
+    steps: [{ moduleId: 'Q1' }, { moduleId: 'Q8' }] })
+  await retry
+  assert.match(context.liveStatus.value, /接收回答/)
+  chats[0].resolve({ reply: 'done' })
+  await answer
+  assert.equal(polls.length, 2)
+  assert.equal(context.liveStatus.value, '')
+  context.selectFilm('film-b')
+  assert.equal(context.liveStageIdx.value, -1)
+  assert.equal(context.liveStatus.value, '等待提问')
+})
+
+test('a failed question clears active nodes and permits another submission', async () => {
+  const { context, chats, timers } = workbench()
+  const answer = context.submitLiveQuestion('第一幕发生了什么？')
+  chats[0].reject(new Error('service unavailable'))
+  await answer
+  assert.match(context.liveStatus.value, /请求失败/)
+  assert.equal(context.liveStageIdx.value, -1)
+  assert.equal(context.liveBusy.value, false)
   assert.equal(timers.size, 0)
 })

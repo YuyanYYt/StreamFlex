@@ -43,6 +43,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class PaymentService {
 
     public static final String DEFAULT_PLAN_ID = "pro-year";
+    private static final String MOCK_PROVIDER = "mock";
 
     private final VipPlanRepository planRepository;
     private final PaymentOrderRepository orderRepository;
@@ -79,6 +80,16 @@ public class PaymentService {
             .toList();
     }
 
+    public boolean isCheckoutAvailable() {
+        return paymentProperties.isMockEnabled() && MOCK_PROVIDER.equals(paymentProperties.getProvider());
+    }
+
+    private void requireCheckoutAvailable() {
+        if (!isCheckoutAvailable()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "支付渠道暂不可用，暂时无法开通会员");
+        }
+    }
+
     @Transactional
     public PaymentOrderResponse createOrder(
         String userId,
@@ -91,9 +102,13 @@ public class PaymentService {
             .findByUserIdAndIdempotencyKey(userId, normalizedKey)
             .orElse(null);
         if (existing != null) {
+            if (!existing.getPlanId().equals(request.planId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该幂等键已用于其他会员方案");
+            }
             return toOrderResponse(existing);
         }
 
+        requireCheckoutAvailable();
         VipPlanEntity plan = planRepository.findById(request.planId())
             .filter(VipPlanEntity::isActive)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会员方案不存在"));
@@ -130,11 +145,12 @@ public class PaymentService {
 
     @Transactional
     public PaymentOrderResponse mockPay(String userId, String orderId) {
-        if (!paymentProperties.isMockEnabled()) {
+        if (!isCheckoutAvailable()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "模拟支付仅在本地开发环境开放");
         }
         PaymentOrderEntity order = orderRepository.findLockedById(orderId)
             .filter(item -> item.getUserId().equals(userId))
+            .filter(item -> MOCK_PROVIDER.equals(item.getProvider()))
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "订单不存在"));
         if (order.getStatus() == PaymentOrderStatus.PENDING && !order.getExpiresAt().isAfter(Instant.now())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "订单已过期，请重新创建订单");
@@ -145,12 +161,7 @@ public class PaymentService {
 
     @Transactional
     public UserAccount purchaseDefaultPlanForLocalUi(String userId) {
-        if (!paymentProperties.isMockEnabled()) {
-            throw new ResponseStatusException(
-                HttpStatus.PAYMENT_REQUIRED,
-                "生产环境请先创建支付订单并在支付平台完成付款"
-            );
-        }
+        requireCheckoutAvailable();
         String idempotencyKey = "legacy-vip-" + LocalDate.now(ZoneOffset.UTC);
         var previous = orderRepository.findFirstByUserIdAndIdempotencyKeyStartingWithOrderByCreatedAtDesc(userId, idempotencyKey);
         PaymentOrderResponse order;
@@ -301,7 +312,8 @@ public class PaymentService {
     }
 
     private PaymentOrderResponse toOrderResponse(PaymentOrderEntity order) {
-        String checkoutUrl = paymentProperties.isMockEnabled() && order.getStatus() == PaymentOrderStatus.PENDING
+        String checkoutUrl = isCheckoutAvailable() && MOCK_PROVIDER.equals(order.getProvider())
+            && order.getStatus() == PaymentOrderStatus.PENDING
             ? "/api/payments/orders/" + order.getId() + "/mock-pay"
             : null;
         return new PaymentOrderResponse(
@@ -325,7 +337,8 @@ public class PaymentService {
             plan.getAmountCents(),
             plan.getCurrency(),
             plan.getDurationDays(),
-            plan.getAvailableStock()
+            plan.getAvailableStock(),
+            isCheckoutAvailable()
         );
     }
 

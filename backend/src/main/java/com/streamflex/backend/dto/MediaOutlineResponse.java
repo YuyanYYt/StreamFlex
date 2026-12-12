@@ -21,6 +21,7 @@ public record MediaOutlineResponse(
     public record Chapter(double startSeconds, double endSeconds, String title, String summary) {
     }
 
-    public record Highlight(double startSeconds, double endSeconds, String title, String reason) {
+    public record Highlight(double startSeconds, double endSeconds, String title, String reason,
+                            @com.fasterxml.jackson.annotation.JsonIgnore boolean posterCandidate) {
     }
 }

@@ -3,6 +3,7 @@
     <div v-if="watchStore.loading" class="page-status" role="status">正在加载影片…</div>
     <template v-else-if="watchStore.detail">
       <VideoPlayerPanel
+        :key="authStore.sessionGeneration"
         :detail="watchStore.detail"
         :is-authenticated="authStore.isAuthenticated"
         :viewer-id="authStore.user?.id || ''"
@@ -132,17 +133,14 @@ let selectionGeneration = 0
 let mounted = true
 const trackedViewMediaId = ref('')
 const completionTrackedMediaId = ref('')
-const latestPlayback = ref({
-  mediaId: '',
-  progressSeconds: 0,
-  durationSeconds: 0
-})
+const latestPlayback = ref(null)
+let playbackSession = null
 const refreshDetail = debounceRefresh((mediaId) => {
   if (mediaId) {
     watchStore.fetchDetail(mediaId).catch(() => {})
   }
 })
-watch([() => authStore.user?.id, () => authStore.isVip], () => {
+watch(() => authStore.isVip, () => {
   const mediaId = route.params.id
   refreshDetail(mediaId)
   watchStore.outline = null
@@ -174,14 +172,14 @@ useRealtimeRefresh((event) => {
 })
 
 watch(
-  () => route.params.id,
-  async (mediaId) => {
+  [() => route.params.id, () => authStore.sessionGeneration, () => authStore.user?.id],
+  async ([mediaId]) => {
     const generation = ++selectionGeneration
     if (!mediaId) {
       return
     }
 
-    if (latestPlayback.value.mediaId && latestPlayback.value.mediaId !== mediaId) {
+    if (latestPlayback.value && latestPlayback.value.mediaId !== mediaId) {
       await flushHistory()
     }
 
@@ -190,11 +188,8 @@ watch(
     lastRequestedSecond.value = 0
     trackedViewMediaId.value = ''
     completionTrackedMediaId.value = ''
-    latestPlayback.value = {
-      mediaId: '',
-      progressSeconds: 0,
-      durationSeconds: 0
-    }
+    latestPlayback.value = null
+    playbackSession = authStore.viewerSession
     await loadMedia(mediaId)
   },
   { immediate: true }
@@ -348,7 +343,7 @@ function handlePlayStarted() {
   }).catch(() => {})
 }
 
-function handleProgress(event) {
+function handleProgress(event, viewerId) {
   if (!authStore.isAuthenticated || !watchStore.detail || watchStore.detail.locked) {
     return
   }
@@ -360,7 +355,9 @@ function handleProgress(event) {
 
   const currentSecond = Math.floor(video.currentTime)
   const durationSeconds = Math.floor(video.duration)
+  if (!playbackSession?.isCurrent() || viewerId !== playbackSession.userId) return
   latestPlayback.value = {
+    session: playbackSession,
     mediaId: watchStore.detail.media.id,
     progressSeconds: currentSecond,
     durationSeconds
@@ -383,23 +380,18 @@ function handleProgress(event) {
     return
   }
 
-  persistHistory(currentSecond, durationSeconds)
+  saveProgress(latestPlayback.value).catch(() => {})
 }
 
-function persistHistory(progressSeconds, durationSeconds) {
-  if (!watchStore.detail) return
-  saveProgress(watchStore.detail.media.id, progressSeconds, durationSeconds).catch(() => {})
-}
-
-async function saveProgress(mediaId, progressSeconds, durationSeconds) {
-  if (progressSeconds < 0 || progressSeconds === lastRequestedSecond.value) return
+async function saveProgress({ mediaId, progressSeconds, durationSeconds, session }) {
+  if (!session.isCurrent() || progressSeconds < 0 || progressSeconds === lastRequestedSecond.value) return
   const previous = lastRequestedSecond.value
   const generation = selectionGeneration
   lastRequestedSecond.value = progressSeconds
   try {
-    await watchStore.saveHistory({ mediaId, progressSeconds, durationSeconds })
+    await watchStore.saveHistory({ mediaId, progressSeconds, durationSeconds }, session)
   } catch (error) {
-    if (generation === selectionGeneration && lastRequestedSecond.value === progressSeconds) {
+    if (session.isCurrent() && generation === selectionGeneration && lastRequestedSecond.value === progressSeconds) {
       lastRequestedSecond.value = previous
     }
     throw error
@@ -407,10 +399,9 @@ async function saveProgress(mediaId, progressSeconds, durationSeconds) {
 }
 
 async function flushHistory() {
-  if (!authStore.isAuthenticated || !latestPlayback.value.mediaId) return
-  const { mediaId, progressSeconds, durationSeconds } = latestPlayback.value
+  if (!latestPlayback.value) return
   try {
-    await saveProgress(mediaId, progressSeconds, durationSeconds)
+    await saveProgress(latestPlayback.value)
   } catch (error) {
     // The next playback event can retry failed history writes.
   }

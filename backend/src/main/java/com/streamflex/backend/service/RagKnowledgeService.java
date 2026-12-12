@@ -20,12 +20,16 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
@@ -60,6 +64,7 @@ public class RagKnowledgeService {
     private final AiAgentClient aiAgentClient;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate snapshotRead;
     private volatile IndexSnapshot snapshot;
 
     public RagKnowledgeService(
@@ -74,6 +79,9 @@ public class RagKnowledgeService {
         this.aiAgentClient = aiAgentClient;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
+        this.snapshotRead = new TransactionTemplate(transactionTemplate.getTransactionManager());
+        this.snapshotRead.setReadOnly(true);
+        this.snapshotRead.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     }
 
     // ---------------------------------------------------------------- ingestion
@@ -90,6 +98,18 @@ public class RagKnowledgeService {
         AiAgentClient.AgentIndexVideoResponse result,
         String replaceMediaId
     ) {
+        return persistIndexResult(uploadUrl, sourceFilename, checksum, result, replaceMediaId, null, 0);
+    }
+
+    public IngestedKnowledge persistIndexResult(
+        String uploadUrl,
+        String sourceFilename,
+        String checksum,
+        AiAgentClient.AgentIndexVideoResponse result,
+        String replaceMediaId,
+        String evidenceVersion,
+        long sourceGeneration
+    ) {
         List<AiAgentClient.AgentIndexedChunk> indexed = result.chunks() == null ? List.of() : result.chunks();
         if (indexed.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "视频解析未生成任何知识分块");
@@ -98,7 +118,8 @@ public class RagKnowledgeService {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "向量化结果缺少模型或维度信息");
         }
         for (AiAgentClient.AgentIndexedChunk chunk : indexed) {
-            if (chunk.vector() == null || chunk.vector().size() != result.embeddingDimensions()) {
+            if (chunk.vector() == null || chunk.vector().size() != result.embeddingDimensions()
+                    || chunk.vector().stream().anyMatch(value -> value == null || !Double.isFinite(value))) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "向量维度与知识分块不一致");
             }
             if (!StringUtils.hasText(chunk.content())) {
@@ -143,6 +164,9 @@ public class RagKnowledgeService {
             truncate(StringUtils.hasText(result.pipelineVersion()) ? result.pipelineVersion() : PIPELINE_VERSION, 40)
         );
 
+        if (evidenceVersion != null) {
+            document.pinEvidence(evidenceVersion, sourceGeneration);
+        }
         List<KnowledgeChunkEntity> chunks = new ArrayList<>();
         for (int index = 0; index < indexed.size(); index++) {
             AiAgentClient.AgentIndexedChunk chunk = indexed.get(index);
@@ -170,6 +194,7 @@ public class RagKnowledgeService {
      * Reuses the knowledge of an identical file (same checksum, pipeline and embedding
      * space) for a new upload, so re-uploading a video costs no model calls.
      */
+    @Transactional
     public Optional<IngestedKnowledge> reuseByChecksum(
         String uploadUrl,
         String sourceFilename,
@@ -178,12 +203,27 @@ public class RagKnowledgeService {
         int embeddingDimensions,
         String replaceMediaId
     ) {
-        Optional<KnowledgeDocumentEntity> match = documentRepository
-            .findByChecksumAndPipelineVersionOrderByCreatedAtDesc(checksum, PIPELINE_VERSION)
-            .stream()
-            .filter(document -> document.getEmbeddingModel().equals(embeddingModel))
-            .filter(document -> document.getEmbeddingDimensions() == embeddingDimensions)
-            .findFirst();
+        return reuseByChecksum(uploadUrl, sourceFilename, checksum, embeddingModel, embeddingDimensions,
+            replaceMediaId, null, 0);
+    }
+
+    @Transactional
+    public Optional<IngestedKnowledge> reuseByChecksum(
+        String uploadUrl,
+        String sourceFilename,
+        String checksum,
+        String embeddingModel,
+        int embeddingDimensions,
+        String replaceMediaId,
+        String evidenceVersion,
+        long sourceGeneration
+    ) {
+        var target = documentRepository.findLockedByUploadUrl(uploadUrl);
+        if (target.isPresent() && target.get().getMediaId() != null
+            && !target.get().getMediaId().equals(replaceMediaId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该知识库已绑定其他影片");
+        }
+        var match = reusableDocument(checksum, evidenceVersion, embeddingModel, embeddingDimensions);
         if (match.isEmpty()) {
             return Optional.empty();
         }
@@ -193,16 +233,35 @@ public class RagKnowledgeService {
             return Optional.empty();
         }
         if (source.getUploadUrl().equals(uploadUrl)) {
+            // A concurrent first publication may have appeared after the lock query.
+            if (target.isEmpty() || !source.getId().equals(target.get().getId())) return Optional.empty();
+            if (evidenceVersion != null) {
+                source.pinEvidence(evidenceVersion, sourceGeneration);
+            }
             return Optional.of(describe(source, sourceChunks.size(), true));
         }
 
         String knowledgeId = newKnowledgeId();
         KnowledgeDocumentEntity document = source.copyFor(knowledgeId, uploadUrl, truncate(sourceFilename, 255));
+        if (evidenceVersion != null) {
+            document.pinEvidence(evidenceVersion, sourceGeneration);
+        }
         List<KnowledgeChunkEntity> chunks = sourceChunks.stream()
             .map(chunk -> chunk.copyFor(newChunkId(), knowledgeId))
             .toList();
         replaceKnowledge(uploadUrl, replaceMediaId, document, chunks);
         return Optional.of(describe(document, chunks.size(), true));
+    }
+
+    Optional<KnowledgeDocumentEntity> reusableDocument(String checksum, String evidenceVersion,
+                                                          String embeddingModel, int embeddingDimensions) {
+        return documentRepository
+            .findByChecksumAndPipelineVersionOrderByCreatedAtDesc(checksum, PIPELINE_VERSION)
+            .stream()
+            .filter(document -> Objects.equals(document.getEvidenceVersion(), evidenceVersion))
+            .filter(document -> document.getEmbeddingModel().equals(embeddingModel))
+            .filter(document -> document.getEmbeddingDimensions() == embeddingDimensions)
+            .findFirst();
     }
 
     private void replaceKnowledge(
@@ -235,6 +294,14 @@ public class RagKnowledgeService {
     }
 
     public void bindToMedia(String uploadUrl, String mediaId, String title) {
+        bindToMediaInternal(uploadUrl, mediaId, title, null);
+    }
+
+    public void bindToMedia(String uploadUrl, String mediaId, String title, long sourceGeneration) {
+        bindToMediaInternal(uploadUrl, mediaId, title, sourceGeneration);
+    }
+
+    private void bindToMediaInternal(String uploadUrl, String mediaId, String title, Long sourceGeneration) {
         transactionTemplate.executeWithoutResult(status -> {
             KnowledgeDocumentEntity document = documentRepository.findLockedByUploadUrl(uploadUrl)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -243,6 +310,9 @@ public class RagKnowledgeService {
                 ));
             if (document.getMediaId() != null && !mediaId.equals(document.getMediaId())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "该上传已绑定其他影片，请重新上传以复用其解析结果");
+            }
+            if (sourceGeneration != null && document.getEvidenceVersion() != null) {
+                document.pinEvidence(document.getEvidenceVersion(), sourceGeneration);
             }
             // A media item owns exactly one knowledge document: drop the one of a replaced video.
             documentRepository.findAllByMediaId(mediaId).stream()
@@ -264,6 +334,7 @@ public class RagKnowledgeService {
         return documentRepository.findByUploadUrl(uploadUrl).isPresent();
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<IngestedKnowledge> describeUpload(String uploadUrl, boolean reused) {
         return documentRepository.findByUploadUrl(uploadUrl)
             .map(document -> describe(document, (int) chunkRepository.countByKnowledgeId(document.getId()), reused));
@@ -289,6 +360,34 @@ public class RagKnowledgeService {
 
     // ------------------------------------------------------------------ lookups
 
+    public record Publication(String knowledgeId, String sourceSha256, String evidenceVersion, Long sourceGeneration) {}
+
+    record PublicationState(Publication publication, boolean awaitingPublication) {}
+
+    public Optional<Publication> publicationForMedia(String mediaId) {
+        return Optional.ofNullable(publicationState(mediaId).publication());
+    }
+
+    PublicationState publicationState(String mediaId) {
+        var binding = documentRepository.findPublicationByMediaId(mediaId).orElse(null);
+        if (binding == null) return new PublicationState(null, false);
+        if (binding.getKnowledgeId() == null) {
+            // Never borrow another film's URL manifest for a new source waiting for its first publication.
+            return new PublicationState(null, binding.getActiveIndexJobId() != null);
+        }
+        if (binding.getEvidenceVersion() == null && binding.getSourceGeneration() == null) {
+            return new PublicationState(null, false);
+        }
+        if (binding.getSourceSha256() == null || !binding.getSourceSha256().matches("[0-9a-f]{64}")
+            || binding.getEvidenceVersion() == null || !binding.getEvidenceVersion().matches("[0-9a-f]{64}")
+            || binding.getSourceGeneration() == null || binding.getSourceGeneration() < 0
+            || !binding.getSourceGeneration().equals(binding.getMediaGeneration())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "这部影片的证据版本无效，请重建知识库");
+        }
+        return new PublicationState(new Publication(binding.getKnowledgeId(), binding.getSourceSha256(),
+            binding.getEvidenceVersion(), binding.getSourceGeneration()), false);
+    }
+
     public Optional<String> summaryForMedia(String mediaId) {
         return documentRepository.findByMediaId(mediaId).map(KnowledgeDocumentEntity::getSummary);
     }
@@ -307,6 +406,7 @@ public class RagKnowledgeService {
         return documentRepository.findByMediaId(mediaId).isPresent();
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public KnowledgeStatusResponse knowledgeStatus(String mediaId) {
         KnowledgeDocumentEntity document = documentRepository.findByMediaId(mediaId)
             .orElseThrow(() -> new ResponseStatusException(
@@ -348,12 +448,18 @@ public class RagKnowledgeService {
     }
 
     /** Viewer-facing outline: summary, chapter navigation, highlights and starter questions. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public MediaOutlineResponse outline(String mediaId) {
         Optional<KnowledgeDocumentEntity> found = documentRepository.findByMediaId(mediaId);
         if (found.isEmpty()) {
             return MediaOutlineResponse.unavailable(mediaId);
         }
-        KnowledgeDocumentEntity document = found.get();
+        return outlineForDocument(found.get());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public MediaOutlineResponse outlineForDocument(KnowledgeDocumentEntity document) {
+        String mediaId = document.getMediaId();
         Map<String, Object> metadata = readMetadata(document);
         List<KnowledgeChunkEntity> chunks = chunkRepository.findByKnowledgeIdOrderBySequenceNumber(document.getId());
 
@@ -386,7 +492,8 @@ public class RagKnowledgeService {
                         doubleValue(item.get("startSeconds")),
                         doubleValue(item.get("endSeconds")),
                         String.valueOf(item.get("title")),
-                        item.get("reason") == null ? "" : String.valueOf(item.get("reason"))
+                        item.get("reason") == null ? "" : String.valueOf(item.get("reason")),
+                        Boolean.TRUE.equals(item.get("posterCandidate"))
                     ));
                 }
             }
@@ -426,16 +533,16 @@ public class RagKnowledgeService {
         }
         String normalizedQuery = query.trim();
         int boundedLimit = Math.max(1, Math.min(limit, 30));
-        // Bind cached chunk data to the currently published catalog on every request.
-        Map<String, KnowledgeBinding> bindings = new LinkedHashMap<>();
-        documentRepository.findBindingsByMediaStatus(MediaStatus.PUBLISHED, mediaId, includeVip)
-            .forEach(binding -> bindings.put(binding.getKnowledgeId(), binding));
-        if (bindings.isEmpty()) {
-            return List.of();
-        }
-        List<IndexedChunk> candidates = currentIndex(bindings.keySet()).stream()
-            .filter(item -> bindings.containsKey(item.chunk().knowledgeId()))
-            .toList();
+        // Take one database snapshot for the binding and its chunks; release it before embedding the query.
+        List<IndexedChunk> candidates = snapshotRead.execute(status -> {
+            Set<String> visible = new HashSet<>();
+            documentRepository.findBindingsByMediaStatus(MediaStatus.PUBLISHED, mediaId, includeVip)
+                .forEach(binding -> visible.add(binding.getKnowledgeId()));
+            if (visible.isEmpty()) return List.of();
+            return currentIndex(visible).stream()
+                .filter(item -> visible.contains(item.chunk().knowledgeId()))
+                .toList();
+        });
         if (candidates.isEmpty()) {
             return List.of();
         }
@@ -472,7 +579,15 @@ public class RagKnowledgeService {
         }
         ranked.sort(Comparator.comparingDouble(ScoredChunk::score).reversed());
 
-        return diversify(ranked, boundedLimit).stream()
+        // A rebuild, withdrawal or VIP restriction can commit while the embedding request is in flight.
+        var selected = diversify(ranked, boundedLimit);
+        if (selected.isEmpty()) return List.of();
+        var ids = selected.stream().map(item -> item.indexed().chunk().knowledgeId()).distinct().toList();
+        Map<String, KnowledgeBinding> bindings = new LinkedHashMap<>();
+        documentRepository.findVisibleMatches(MediaStatus.PUBLISHED, mediaId, includeVip, ids)
+            .forEach(binding -> bindings.put(binding.getKnowledgeId(), binding));
+        return selected.stream()
+            .filter(item -> bindings.containsKey(item.indexed().chunk().knowledgeId()))
             .map(item -> {
                 VectorChunk chunk = item.indexed().chunk();
                 KnowledgeBinding binding = bindings.get(chunk.knowledgeId());
@@ -603,6 +718,14 @@ public class RagKnowledgeService {
                 HttpStatus.CONFLICT,
                 "当前视频尚未完成 RAG 解析，剧情 AI 暂不可用"
             ));
+        StoryEvidence result = buildStoryEvidence(document, query, limit);
+        if (documentRepository.findByMediaId(mediaId).filter(current -> current.getId().equals(document.getId())).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前影片的知识版本已变更，请重新提问");
+        }
+        return result;
+    }
+
+    private StoryEvidence buildStoryEvidence(KnowledgeDocumentEntity document, String query, int limit) {
         StringBuilder context = new StringBuilder();
         context.append("当前视频：").append(document.getTitle()).append("\n");
         if (document.getDurationSeconds() > 0) {
@@ -627,7 +750,7 @@ public class RagKnowledgeService {
             context.append("本地摘要：").append(document.getSummary()).append("\n")
                 .append("本地完整梗概：").append(document.getPlot()).append("\n")
                 .append("与问题最相关的当前视频证据（按相关度排序）：\n");
-            evidence = retrieveForMedia(mediaId, query, limit);
+            evidence = retrieveForMedia(document.getMediaId(), query, limit);
         }
         if (evidence.isEmpty()) {
             context.append("没有额外命中片段，只能依据上面的摘要与梗概回答。\n");

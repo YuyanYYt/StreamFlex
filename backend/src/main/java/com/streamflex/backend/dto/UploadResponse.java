@@ -18,13 +18,14 @@ public record UploadResponse(
     Integer segmentCount,
     Double durationSeconds,
     Boolean reused,
-    AiMetadataSuggestion suggestion
+    AiMetadataSuggestion suggestion,
+    String posterUrl
 ) {
 
     public static UploadResponse storedOnly(String url, String filename, String contentType, long size) {
         return new UploadResponse(
             url, filename, contentType, size, false,
-            null, null, null, null, null, null, null, null, null, null, null, null, null
+            null, null, null, null, null, null, null, null, null, null, null, null, null, null
         );
     }
 }

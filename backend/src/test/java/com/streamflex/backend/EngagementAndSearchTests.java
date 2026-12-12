@@ -2,6 +2,11 @@ package com.streamflex.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.streamflex.backend.dto.AdminMediaUpsertRequest;
+import com.streamflex.backend.model.SearchKeywordEntity;
+import com.streamflex.backend.repository.SearchKeywordRepository;
+import com.streamflex.backend.service.ContentService;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,6 +21,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -36,6 +42,12 @@ class EngagementAndSearchTests {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private SearchKeywordRepository historicalSearches;
+
+    @Autowired
+    private ContentService contentService;
 
     @Test
     void userCanLikeAndUnlikeAVideo() throws Exception {
@@ -139,23 +151,57 @@ class EngagementAndSearchTests {
     }
 
     @Test
-    void searchSuggestionsMatchTitlesAndTrackHotKeywords() throws Exception {
+    void searchSuggestionsMatchTitlesWithoutRecordingOrPublishingQueries() throws Exception {
+        var legacy = new SearchKeywordEntity("旧版个人搜索词");
+        legacy.hit();
+        historicalSearches.saveAndFlush(legacy);
+
         mockMvc.perform(get("/api/search/suggestions").queryParam("q", "星际"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.suggestions[0].kind").value("media"))
             .andExpect(jsonPath("$.suggestions[0].text").value("星际漫游者"))
             .andExpect(jsonPath("$.suggestions[0].mediaId").value("movie-1"))
-            .andExpect(jsonPath("$.hotKeywords", hasSize(greaterThan(0))));
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("旧版个人搜索词"))));
 
-        mockMvc.perform(get("/api/search/suggestions"))
-            .andExpect(jsonPath("$.suggestions", hasSize(0)))
-            .andExpect(jsonPath("$.hotKeywords", not(hasItem("深海纪录片"))));
-
-        for (int index = 0; index < 2; index++) {
-            mockMvc.perform(get("/api/media").queryParam("keyword", "深海纪录片")).andExpect(status().isOk());
+        for (String query : List.of("深海纪录片", "旧版个人搜索词", "深海纪录片", "《星际漫游者》")) {
+            mockMvc.perform(get("/api/media").queryParam("keyword", query)).andExpect(status().isOk());
         }
+        assertEquals(1L, historicalSearches.count());
+        assertEquals(1L, historicalSearches.findById(legacy.getKeyword()).orElseThrow().getHits());
         mockMvc.perform(get("/api/search/suggestions"))
-            .andExpect(jsonPath("$.hotKeywords[0]").value("深海纪录片"));
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.suggestions", hasSize(0)))
+            .andExpect(jsonPath("$.hotKeywords", hasSize(6)))
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("旧版个人搜索词"))))
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("《星际漫游者》"))))
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("深海纪录片"))));
+    }
+
+    @Test
+    void popularTitlesRespectPublicationRankAndDuplicateTitles() throws Exception {
+        contentService.createMedia(rankedFilm("待发布影片", "DRAFT", 500, false));
+        contentService.createMedia(rankedFilm("重复片名", "PUBLISHED", 400, false));
+        contentService.createMedia(rankedFilm("重复片名", "PUBLISHED", 300, false));
+        var featured = contentService.createMedia(rankedFilm("公开会员片名", "PUBLISHED", 200, true));
+
+        mockMvc.perform(get("/api/search/suggestions"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.hotKeywords[0]").value("重复片名"))
+            .andExpect(jsonPath("$.hotKeywords[1]").value("公开会员片名"))
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("待发布影片"))));
+
+        contentService.updateMedia(featured.id(), rankedFilm("公开会员片名", "HIDDEN", 200, true));
+        mockMvc.perform(get("/api/search/suggestions"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.hotKeywords", not(hasItem("公开会员片名"))));
+    }
+
+    private AdminMediaUpsertRequest rankedFilm(String title, String status, double rank, boolean vipOnly) {
+        return new AdminMediaUpsertRequest(
+            "movie", title, "", List.of("纪录片"), 2026, "中国大陆", 8, "00:30", "1080P",
+            vipOnly, "/images/poster-cosmic.svg", "/media/demo.mp4", "测试影片", List.of(), status,
+            rank, "2026-11-01", "2026-11-01", "", "", ""
+        );
     }
 
     @Test

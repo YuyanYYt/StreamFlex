@@ -1,13 +1,23 @@
 import { defineStore } from 'pinia'
-import http from '@/api/http'
-import { useAuthStore } from '@/stores/auth'
-import { useToastStore } from '@/stores/toast'
+import http from '../api/http.js'
+import { queueHistoryRequest } from '../api/history.js'
+import { checkoutVip } from '../api/vip-checkout.js'
+import { useAuthStore } from './auth.js'
+import { useToastStore } from './toast.js'
+
+async function historyReader() {
+  const auth = useAuthStore()
+  // A protected deep link can mount while the initial /auth/me is still in flight.
+  if (auth.audience === 'user' && auth.token && !auth.user) await auth.initialize('user')
+  return auth.viewerSession
+}
 
 export const useProfileStore = defineStore('profile', {
   state: () => ({
     profile: null,
     favorites: [],
     history: [],
+    historySession: null,
     loading: false,
     historyLoading: false,
     removingHistoryIds: [],
@@ -21,14 +31,19 @@ export const useProfileStore = defineStore('profile', {
       this.profile = null
       this.favorites = []
       this.history = []
+      this.historySession = null
       this.saveError = ''
     },
     async fetchProfile() {
       this.loading = true
       try {
-        const { data } = await http.get('/users/me/profile')
+        const session = await historyReader()
+        const response = await queueHistoryRequest(session, config => http.get('/users/me/profile', config))
+        if (!response || !session.isCurrent()) return
+        const { data } = response
         this.profile = data
         this.favorites = data.favorites || []
+        this.historySession = session
         this.history = data.continueWatching || []
         return data
       } finally {
@@ -43,7 +58,11 @@ export const useProfileStore = defineStore('profile', {
     async fetchHistory() {
       this.historyLoading = true
       try {
-        const { data } = await http.get('/users/me/history')
+        const session = await historyReader()
+        const response = await queueHistoryRequest(session, config => http.get('/users/me/history', config))
+        if (!response || !session.isCurrent()) return
+        const { data } = response
+        this.historySession = session
         this.applyHistory(data)
         return data
       } finally {
@@ -74,13 +93,17 @@ export const useProfileStore = defineStore('profile', {
       }
     },
     async removeHistory(mediaId) {
+      const session = this.historySession
+      if (!session?.isCurrent()) return
       const toastStore = useToastStore()
       this.removingHistoryIds = [...this.removingHistoryIds, mediaId]
       try {
-        await http.delete(`/users/me/history/${mediaId}`)
+        await queueHistoryRequest(session, config => http.delete(`/users/me/history/${mediaId}`, config))
+        if (!session.isCurrent()) return
         this.applyHistory(this.history.filter((item) => item.mediaId !== mediaId))
         toastStore.success('已删除这条观看记录', '记录已更新')
       } catch (error) {
+        if (!session.isCurrent()) return
         toastStore.error(error.response?.data?.message || '删除观看记录失败，请稍后再试')
         throw error
       } finally {
@@ -88,13 +111,17 @@ export const useProfileStore = defineStore('profile', {
       }
     },
     async clearHistory() {
+      const session = this.historySession
+      if (!session?.isCurrent()) return
       const toastStore = useToastStore()
       this.clearingHistory = true
       try {
-        await http.delete('/users/me/history')
+        await queueHistoryRequest(session, config => http.delete('/users/me/history', config))
+        if (!session.isCurrent()) return
         this.applyHistory([])
         toastStore.success('观看记录已清空', '记录已更新')
       } catch (error) {
+        if (!session.isCurrent()) return
         toastStore.error(error.response?.data?.message || '清空观看记录失败，请稍后再试')
         throw error
       } finally {
@@ -102,35 +129,14 @@ export const useProfileStore = defineStore('profile', {
       }
     },
     async activateVip() {
+      if (this.activatingVip) return
       const authStore = useAuthStore()
+      const session = authStore.viewerSession
       const toastStore = useToastStore()
       this.activatingVip = true
       try {
-        const { data: plans } = await http.get('/payments/plans')
-        const plan = plans.find((item) => item.availableStock > 0)
-        if (!plan) {
-          throw new Error('会员方案当前已售罄')
-        }
-
-        const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `vip-${Date.now()}-${Math.random().toString(16).slice(2)}`
-        const { data: order } = await http.post(
-          '/payments/orders',
-          { planId: plan.id },
-          { headers: { 'Idempotency-Key': idempotencyKey } }
-        )
-
-        if (!order.checkoutUrl) {
-          throw new Error('订单已创建，但支付平台地址尚未配置')
-        }
-        const checkoutPath = order.checkoutUrl.replace(/^\/api/, '')
-        const { data: paidOrder } = await http.post(checkoutPath)
-        if (paidOrder.status !== 'PAID') {
-          throw new Error(`支付未完成，当前状态：${paidOrder.status}`)
-        }
-
-        const data = await authStore.fetchMe()
+        const data = await checkoutVip(session, () => authStore.fetchMe())
+        if (!session.isCurrent()) return
         if (this.profile) {
           this.profile = {
             ...this.profile,
@@ -140,6 +146,7 @@ export const useProfileStore = defineStore('profile', {
         toastStore.success('StreamFlex Pro 已开通', '支付成功')
         return data
       } catch (error) {
+        if (!session?.isCurrent()) return
         toastStore.error(
           error.response?.data?.message || error.message || '会员支付失败，请稍后重试'
         )

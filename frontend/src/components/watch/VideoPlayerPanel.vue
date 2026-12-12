@@ -519,7 +519,7 @@ function handleLoadedMetadata(event) {
       })
     }
   }
-  emit('progress', event)
+  emit('progress', event, props.viewerId)
 }
 
 function handleTimelinePointer(event) {
@@ -587,23 +587,23 @@ function handlePlay() {
 function handlePause(event) {
   isPlaying.value = false
   stopAmbilight()
-  emit('progress', event)
+  emit('progress', event, props.viewerId)
 }
 
 function handleTimeUpdate(event) {
   currentTime.value = event.target.currentTime
-  emit('progress', event)
+  emit('progress', event, props.viewerId)
 }
 
 function handleSeeking(event) {
   currentTime.value = event.target.currentTime
-  emit('progress', event)
+  emit('progress', event, props.viewerId)
 }
 
 function handleEnded(event) {
   isPlaying.value = false
   stopAmbilight()
-  emit('progress', event)
+  emit('progress', event, props.viewerId)
 }
 
 function seekTo(seconds, autoplay = false) {
